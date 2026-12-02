@@ -3,21 +3,16 @@ import SwiftUI
 struct ToolsSheetView: View {
     @ObservedObject var browser: WebBrowserStore
     @ObservedObject var settings: AppSettings
-    @ObservedObject var otaManager: OTAManager
-    @ObservedObject var leakStore: UnblockedAdStore
     let onStartBlackout: () -> Void
-    var onOpenShield: (() -> Void)? = nil
-    var onReturnHome: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
 
     @StateObject private var updater = AppUpdater()
     @State private var copiedSource = false
 
-    private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
-    private let bgCard = Color(red: 24/255, green: 24/255, blue: 24/255)
-    private let bgBtn = Color(red: 39/255, green: 39/255, blue: 39/255)
-    private let border = Color(red: 46/255, green: 46/255, blue: 46/255)
-    private let crimson = Color(red: 249/255, green: 36/255, blue: 60/255)
-    private let crimsonBg = Color(red: 56/255, green: 20/255, blue: 25/255)
+    private let bgDark = Color(red: 13/255, green: 17/255, blue: 23/255)
+    private let bgCard = Color(red: 20/255, green: 25/255, blue: 34/255)
+    private let bgBtn = Color(red: 30/255, green: 36/255, blue: 48/255)
+    private let border = Color(red: 38/255, green: 46/255, blue: 58/255)
     private let emeraldBg = Color(red: 22/255, green: 54/255, blue: 34/255)
     private let emeraldFg = Color(red: 74/255, green: 222/255, blue: 128/255)
     private let blueBg = Color(red: 22/255, green: 44/255, blue: 72/255)
@@ -36,336 +31,250 @@ struct ToolsSheetView: View {
     ]
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                HStack {
-                    Text("ตั้งค่า & เครื่องมือ KONG_TUBE")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundColor(.white)
-                    Spacer()
-                }
-                .padding(.top, 4)
-
-                // Futuristic KONG SHIELD Hero Entry Card
-                Button {
-                    onOpenShield?()
-                } label: {
-                    HStack(spacing: 12) {
-                        ZStack {
-                            Circle()
-                                .fill((settings.adBlockEnabled ? emeraldFg : Color.gray).opacity(0.18))
-                                .frame(width: 46, height: 46)
-                            Image(systemName: settings.adBlockEnabled ? "shield.lefthalf.filled" : "shield.slash.fill")
-                                .font(.system(size: 22, weight: .bold))
-                                .foregroundColor(settings.adBlockEnabled ? (settings.shieldLevel == "nuclear" ? crimson : emeraldFg) : .gray)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text("KONG SHIELD")
-                                    .font(.system(size: 14, weight: .heavy, design: .rounded))
-                                    .foregroundColor(.white)
-                                Text(settings.adBlockEnabled ? settings.shieldLevel.uppercased() : "OFF")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(settings.adBlockEnabled ? emeraldBg : bgBtn)
-                                    .foregroundColor(settings.adBlockEnabled ? emeraldFg : .gray)
-                                    .clipShape(Capsule())
-                            }
-                            Text("บล็อก 5 ชั้น: \(settings.lifetimeBlockedCount) ครั้ง • โฆษณาหลุด: \(leakStore.activeLeakCount)")
-                                .font(.system(size: 11))
-                                .foregroundColor(.gray)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.gray)
-                    }
-                    .padding(12)
-                    .background(
-                        LinearGradient(
-                            colors: [bgCard, settings.adBlockEnabled ? emeraldBg.opacity(0.45) : bgCard],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14)
-                            .stroke(settings.adBlockEnabled ? emeraldFg.opacity(0.4) : border, lineWidth: 1)
-                    )
-                }
-
-                // Quick Action Cards: OLED Blackout / Fullscreen Video / PiP / Clean Cache
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                    actionCard(title: "จอดำ OLED", icon: "moon.fill", bg: Color.black, fg: emeraldFg) {
-                        onStartBlackout()
-                    }
-                    actionCard(title: "เต็มจอ HD", icon: "arrow.up.left.and.arrow.down.right", bg: crimsonBg, fg: crimson) {
-                        onReturnHome?()
-                        browser.enterFullscreenVideo()
-                    }
-                    actionCard(title: "จอลอย PiP", icon: "pip.enter", bg: blueBg, fg: blueFg) {
-                        onReturnHome?()
-                        browser.togglePiP()
-                    }
-                    actionCard(title: "ล้างแคช", icon: "sparkles", bg: amberBg, fg: amberFg) {
-                        browser.cleanCache()
-                    }
-                }
-
-                // Playback & Gaming Modes
-                sectionCard(title: "โหมดการเล่น & ประหยัดแบต", badge: settings.audioOnlyEco ? "AUDIO" : "VIDEO HD") {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        modeToggleBtn(
-                            title: settings.audioOnlyEco ? "🎧 Audio-Only (เปิด)" : "📺 ดูวิดีโอ HD (เปิด)",
-                            active: true,
-                            bg: settings.audioOnlyEco ? emeraldBg : crimsonBg,
-                            fg: settings.audioOnlyEco ? emeraldFg : crimson
-                        ) { browser.toggleAudioOnly() }
-
-                        modeToggleBtn(
-                            title: settings.adBlockEnabled ? "● AdBlock (เปิด)" : "○ AdBlock (ปิด)",
-                            active: settings.adBlockEnabled,
-                            bg: emeraldBg, fg: emeraldFg
-                        ) { browser.toggleAdBlock() }
-
-                        modeToggleBtn(
-                            title: settings.mixWithGames ? "● GameMix (เล่นพร้อมเกม)" : "○ LockCtrl (คุมหน้าจอล็อก)",
-                            active: settings.mixWithGames,
-                            bg: blueBg, fg: blueFg
-                        ) { browser.toggleMixWithGames() }
-
-                        modeToggleBtn(
-                            title: settings.blockImages ? "● No-Img (ซ่อนรูป)" : "○ แสดงรูปปกปกติ",
-                            active: settings.blockImages,
-                            bg: amberBg, fg: amberFg
-                        ) { browser.toggleBlockImages() }
-                    }
-                }
-
-                // Sleep Timer
-                sectionCard(title: "ตั้งเวลาปิดเพลงอัตโนมัติ (Sleep Timer)", badge: browser.sleepTimerBadge) {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        timerBtn("ปิด", active: browser.sleepTimerBadge == nil) { browser.cancelSleepTimer() }
-                        timerBtn("จบเพลงนี้", active: browser.sleepAtEndOfTrack) { browser.setSleepAtEndOfTrack() }
-                        timerBtn("15 นาที", active: false) { browser.setSleepTimer(minutes: 15) }
-                        timerBtn("30 นาที", active: false) { browser.setSleepTimer(minutes: 30) }
-                        timerBtn("45 นาที", active: false) { browser.setSleepTimer(minutes: 45) }
-                        timerBtn("60 นาที", active: false) { browser.setSleepTimer(minutes: 60) }
-                    }
-                }
-
-                // Playback Speed
-                sectionCard(
-                    title: "ความเร็วเพลง / วิดีโอ (Slowed / Nightcore)",
-                    badge: String(format: "%.2fx", settings.playbackSpeed)
-                ) {
-                    VStack(spacing: 10) {
-                        Slider(
-                            value: Binding(
-                                get: { settings.playbackSpeed },
-                                set: { browser.setPlaybackSpeed($0) }
-                            ),
-                            in: 0.5...2.0,
-                            step: 0.05
-                        )
-                        .tint(crimson)
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(speedPresets, id: \.value) { item in
-                                    let active = abs(settings.playbackSpeed - item.value) < 0.01
-                                    Button {
-                                        browser.setPlaybackSpeed(item.value)
-                                    } label: {
-                                        Text(item.label)
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .background(active ? crimson : bgBtn)
-                                            .foregroundColor(.white)
-                                            .clipShape(Capsule())
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Browser Mode (Mobile / Desktop)
-                sectionCard(title: "โหมดหน้าเว็บ (Mobile / Desktop)", badge: settings.userAgentMode.uppercased()) {
-                    HStack(spacing: 8) {
-                        uaModeBtn("Auto", subtitle: "แนะนำ", mode: "auto")
-                        uaModeBtn("Desktop", subtitle: "ไม่เด้งไปแอป", mode: "desktop")
-                        uaModeBtn("Mobile", subtitle: "พอดีจอมือถือ", mode: "mobile")
-                    }
-                }
-
-                // In-App Live OTA Hot-Update (No .ipa needed) + GitHub Release Updater
-                sectionCard(title: "อัปเดต KONG_TUBE จาก GitHub", badge: "v\(updater.currentVersion) • OTA \(otaManager.installedVersion)") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Button {
-                            Task { await browser.syncOTAAndReload() }
-                        } label: {
-                            HStack {
-                                if otaManager.isUpdating {
-                                    ProgressView().tint(emeraldFg)
-                                    Text("กำลังดึง OTA Pack จาก GitHub...")
-                                } else {
-                                    Image(systemName: "bolt.horizontal.circle.fill")
-                                    Text("อัปเดตสดในแอป (OTA — ไม่ต้องลง .ipa)")
-                                }
-                            }
-                            .font(.system(size: 13, weight: .bold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(emeraldBg)
-                            .foregroundColor(emeraldFg)
-                            .clipShape(RoundedRectangle(cornerRadius: 9))
-                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(emeraldFg.opacity(0.5), lineWidth: 1))
-                        }
-                        .disabled(otaManager.isUpdating)
-
-                        if let otaMsg = otaManager.statusMessage {
-                            Text(otaMsg)
-                                .font(.system(size: 11))
-                                .foregroundColor(emeraldFg)
-                        }
-
-                        Button {
-                            Task { await updater.checkForUpdates() }
-                        } label: {
-                            HStack {
-                                if updater.isChecking {
-                                    ProgressView().tint(.white)
-                                    Text("กำลังตรวจสอบเวอร์ชัน .ipa ล่าสุด...")
-                                } else {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
-                                    Text("เช็คเวอร์ชัน .ipa เต็ม (GitHub Release)")
-                                }
-                            }
-                            .font(.system(size: 12, weight: .bold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(crimson)
-                            .foregroundColor(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 9))
-                        }
-                        .disabled(updater.isChecking)
-
-                        if let err = updater.errorMessage {
-                            Text(err)
-                                .font(.system(size: 11))
-                                .foregroundColor(amberFg)
-                        }
-
-                        if let info = updater.updateInfo {
-                            if info.isUpdateAvailable {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("พบเวอร์ชันใหม่ v\(info.latestVersion) (ปัจจุบัน v\(info.currentVersion))")
-                                        .font(.system(size: 12, weight: .bold))
-                                        .foregroundColor(emeraldFg)
-
-                                    HStack(spacing: 6) {
-                                        Button { updater.openInSideStore(ipaUrl: info.ipaDownloadUrl) } label: {
-                                            Text("SideStore")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 8)
-                                                .background(emeraldBg)
-                                                .foregroundColor(emeraldFg)
-                                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        }
-                                        Button { updater.openInAltStore(ipaUrl: info.ipaDownloadUrl) } label: {
-                                            Text("AltStore")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 8)
-                                                .background(blueBg)
-                                                .foregroundColor(blueFg)
-                                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        }
-                                        Button { updater.openDirectDownload(ipaUrl: info.ipaDownloadUrl) } label: {
-                                            Text("โหลด .ipa")
-                                                .font(.system(size: 12, weight: .semibold))
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.vertical, 8)
-                                                .background(bgBtn)
-                                                .foregroundColor(.white)
-                                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        }
-                                    }
-                                }
-                                .padding(10)
-                                .background(bgDark)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(emeraldFg.opacity(0.4), lineWidth: 1))
-                            } else {
-                                Text("คุณใช้เวอร์ชันล่าสุดแล้ว (v\(info.latestVersion))")
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundColor(emeraldFg)
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 14) {
+                    // Quick Action Cards: Blackout / PiP / Clean Cache
+                    HStack(spacing: 10) {
+                        actionCard(
+                            title: "จอดำ OLED",
+                            subtitle: "ประหยัดแบตสุด",
+                            icon: "moon.fill",
+                            bg: Color.black,
+                            fg: emeraldFg
+                        ) {
+                            dismiss()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                onStartBlackout()
                             }
                         }
 
-                        Button {
-                            UIPasteboard.general.string = AppUpdater.sideStoreSourceUrl
-                            copiedSource = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                                copiedSource = false
+                        actionCard(
+                            title: "จอลอย PiP",
+                            subtitle: "ดู MV มุมจอ",
+                            icon: "pip.enter",
+                            bg: blueBg,
+                            fg: blueFg
+                        ) {
+                            browser.togglePiP()
+                            dismiss()
+                        }
+
+                        actionCard(
+                            title: "ล้างแคช",
+                            subtitle: "คืน RAM ทันที",
+                            icon: "sparkles",
+                            bg: amberBg,
+                            fg: amberFg
+                        ) {
+                            browser.cleanCache()
+                            dismiss()
+                        }
+                    }
+
+                    // Sleep Timer section
+                    sectionCard(title: "ตั้งเวลาปิดเพลงอัตโนมัติ (Sleep Timer)", badge: browser.sleepTimerBadge) {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                            timerBtn("ปิด", active: browser.sleepTimerBadge == nil) {
+                                browser.cancelSleepTimer()
                             }
-                        } label: {
-                            Label(
-                                copiedSource ? "คัดลอกลิงก์ Source แล้ว!" : "คัดลอกลิงก์ Source (SideStore / AltStore)",
-                                systemImage: copiedSource ? "checkmark.circle.fill" : "doc.on.doc"
+                            timerBtn("จบเพลงนี้", active: browser.sleepAtEndOfTrack) {
+                                browser.setSleepAtEndOfTrack()
+                            }
+                            timerBtn("15 นาที", active: false) { browser.setSleepTimer(minutes: 15) }
+                            timerBtn("30 นาที", active: false) { browser.setSleepTimer(minutes: 30) }
+                            timerBtn("45 นาที", active: false) { browser.setSleepTimer(minutes: 45) }
+                            timerBtn("60 นาที", active: false) { browser.setSleepTimer(minutes: 60) }
+                        }
+                    }
+
+                    // Playback Speed section
+                    sectionCard(
+                        title: "ความเร็วเพลง (Slowed / Nightcore)",
+                        badge: String(format: "%.2fx", settings.playbackSpeed)
+                    ) {
+                        VStack(spacing: 10) {
+                            Slider(
+                                value: Binding(
+                                    get: { settings.playbackSpeed },
+                                    set: { browser.setPlaybackSpeed($0) }
+                                ),
+                                in: 0.5...2.0,
+                                step: 0.05
                             )
-                            .font(.system(size: 11, weight: .medium))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .background(bgBtn)
-                            .foregroundColor(copiedSource ? emeraldFg : .white.opacity(0.8))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .tint(emeraldFg)
+
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    ForEach(speedPresets, id: \.value) { item in
+                                        let active = abs(settings.playbackSpeed - item.value) < 0.01
+                                        Button {
+                                            browser.setPlaybackSpeed(item.value)
+                                        } label: {
+                                            Text(item.label)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .padding(.horizontal, 10)
+                                                .padding(.vertical, 6)
+                                                .background(active ? emeraldBg : bgBtn)
+                                                .foregroundColor(active ? emeraldFg : .white)
+                                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? emeraldFg.opacity(0.6) : border, lineWidth: 1))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
+
+                    // Browser User-Agent Mode section
+                    sectionCard(title: "โหมดหน้าเว็บ (Mobile / Desktop)", badge: settings.userAgentMode.uppercased()) {
+                        HStack(spacing: 8) {
+                            uaModeBtn("Auto", subtitle: "แนะนำ", mode: "auto")
+                            uaModeBtn("Desktop", subtitle: "ไม่เด้งไปแอป", mode: "desktop")
+                            uaModeBtn("Mobile", subtitle: "พอดีจอมือถือ", mode: "mobile")
+                        }
+                    }
+
+                    // In-App GitHub Updater + SideStore/AltStore Source
+                    sectionCard(title: "อัปเดตแอปจาก GitHub", badge: "v\(updater.currentVersion)") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Button {
+                                Task { await updater.checkForUpdates() }
+                            } label: {
+                                HStack {
+                                    if updater.isChecking {
+                                        ProgressView().tint(emeraldFg)
+                                        Text("กำลังตรวจสอบเวอร์ชันล่าสุด...")
+                                    } else {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                        Text("ตรวจสอบอัปเดตล่าสุดจาก GitHub")
+                                    }
+                                }
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(blueBg)
+                                .foregroundColor(blueFg)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(blueFg.opacity(0.5), lineWidth: 1))
+                            }
+                            .disabled(updater.isChecking)
+
+                            if let err = updater.errorMessage {
+                                Text(err)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(amberFg)
+                            }
+
+                            if let info = updater.updateInfo {
+                                if info.isUpdateAvailable {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("พบเวอร์ชันใหม่ v\(info.latestVersion) (ปัจจุบัน v\(info.currentVersion))")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundColor(emeraldFg)
+
+                                        HStack(spacing: 6) {
+                                            Button {
+                                                updater.openInSideStore(ipaUrl: info.ipaDownloadUrl)
+                                            } label: {
+                                                Text("SideStore")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 8)
+                                                    .background(emeraldBg)
+                                                    .foregroundColor(emeraldFg)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                            }
+
+                                            Button {
+                                                updater.openInAltStore(ipaUrl: info.ipaDownloadUrl)
+                                            } label: {
+                                                Text("AltStore")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 8)
+                                                    .background(blueBg)
+                                                    .foregroundColor(blueFg)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                            }
+
+                                            Button {
+                                                updater.openDirectDownload(ipaUrl: info.ipaDownloadUrl)
+                                            } label: {
+                                                Text("โหลด .ipa")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 8)
+                                                    .background(bgBtn)
+                                                    .foregroundColor(.white)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                            }
+                                        }
+                                    }
+                                    .padding(10)
+                                    .background(bgDark)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(emeraldFg.opacity(0.4), lineWidth: 1))
+                                } else {
+                                    Text("คุณใช้เวอร์ชันล่าสุดแล้ว (v\(info.latestVersion))")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundColor(emeraldFg)
+                                }
+                            }
+
+                            Button {
+                                UIPasteboard.general.string = AppUpdater.sideStoreSourceUrl
+                                copiedSource = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                    copiedSource = false
+                                }
+                            } label: {
+                                Label(
+                                    copiedSource ? "คัดลอกลิงก์ Source แล้ว!" : "คัดลอกลิงก์ Source สำหรับ SideStore / AltStore",
+                                    systemImage: copiedSource ? "checkmark.circle.fill" : "doc.on.doc"
+                                )
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(bgBtn)
+                                .foregroundColor(copiedSource ? emeraldFg : .gray)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(bgDark.ignoresSafeArea())
+            .navigationTitle("เครื่องมือ LiteTune")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("ปิด") { dismiss() }
                 }
             }
-            .padding(14)
         }
-        .background(bgDark)
+        .preferredColorScheme(.dark)
     }
 
-    private func actionCard(title: String, icon: String, bg: Color, fg: Color, action: @escaping () -> Void) -> some View {
+    private func actionCard(title: String, subtitle: String, icon: String, bg: Color, fg: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundColor(fg)
                 Text(title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(.white)
-                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 10))
+                    .foregroundColor(.gray)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
             .background(bg)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(border, lineWidth: 1))
-        }
-    }
-
-    private func modeToggleBtn(title: String, active: Bool, bg: Color, fg: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 9)
-                .background(active ? bg : bgBtn)
-                .foregroundColor(active ? fg : .gray)
-                .clipShape(RoundedRectangle(cornerRadius: 9))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(border, lineWidth: 1))
         }
     }
 
@@ -382,8 +291,8 @@ struct ToolsSheetView: View {
                         .monospacedDigit()
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(crimsonBg)
-                        .foregroundColor(crimson)
+                        .background(emeraldBg)
+                        .foregroundColor(emeraldFg)
                         .clipShape(Capsule())
                 }
             }
@@ -391,7 +300,8 @@ struct ToolsSheetView: View {
         }
         .padding(12)
         .background(bgCard)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(border, lineWidth: 1))
     }
 
     private func timerBtn(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
@@ -400,9 +310,10 @@ struct ToolsSheetView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-                .background(active ? crimson : bgBtn)
-                .foregroundColor(.white)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .background(active ? emeraldBg : bgBtn)
+                .foregroundColor(active ? emeraldFg : .white)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(active ? emeraldFg.opacity(0.6) : border, lineWidth: 1))
         }
     }
 
@@ -414,15 +325,16 @@ struct ToolsSheetView: View {
             VStack(spacing: 2) {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(active ? blueFg : .white)
                 Text(subtitle)
                     .font(.system(size: 10))
-                    .foregroundColor(active ? .white.opacity(0.85) : .gray)
+                    .foregroundColor(.gray)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
-            .background(active ? crimson : bgBtn)
-            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .background(active ? blueBg : bgBtn)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? blueFg.opacity(0.6) : border, lineWidth: 1))
         }
     }
 }
