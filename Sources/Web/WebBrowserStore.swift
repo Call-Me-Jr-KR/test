@@ -20,6 +20,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
     @Published var currentUrl: String = ""
     @Published var nowPlayingTitle: String = "KONG_TUBE"
     @Published var isPlaying: Bool = false
+    @Published var playbackProgress: Double = 0.0
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
     @Published var isLoading: Bool = false
@@ -90,8 +91,8 @@ final class WebBrowserStore: NSObject, ObservableObject {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.isOpaque = false
-        webView.backgroundColor = UIColor(red: 13/255, green: 17/255, blue: 23/255, alpha: 1)
-        webView.scrollView.backgroundColor = UIColor(red: 13/255, green: 17/255, blue: 23/255, alpha: 1)
+        webView.backgroundColor = UIColor(red: 15/255, green: 15/255, blue: 15/255, alpha: 1)
+        webView.scrollView.backgroundColor = UIColor(red: 15/255, green: 15/255, blue: 15/255, alpha: 1)
         webView.allowsBackForwardNavigationGestures = true
 
         setupKVO()
@@ -343,6 +344,21 @@ final class WebBrowserStore: NSObject, ObservableObject {
     func toggleAudioOnly() {
         settings.audioOnlyEco.toggle()
         pushEcoConfigToPage()
+        showToast(settings.audioOnlyEco ? "โหมด Audio-Only (ประหยัดแบต)" : "โหมดวิดีโอ HD (ไม่มีโฆษณา)")
+    }
+
+    func enterFullscreenVideo() {
+        if settings.audioOnlyEco {
+            settings.audioOnlyEco = false
+            pushEcoConfigToPage()
+        }
+        webView.evaluateJavaScript("window.__ltEnterFullscreen && window.__ltEnterFullscreen();") { [weak self] result, _ in
+            Task { @MainActor in
+                if let ok = result as? Bool, !ok {
+                    self?.showToast("เปิดวิดีโอก่อนเพื่อขยายเต็มจอ")
+                }
+            }
+        }
     }
 
     func toggleAdBlock() {
@@ -475,8 +491,10 @@ extension WebBrowserStore: WKScriptMessageHandler {
             if type == "nowPlaying" {
                 let title = (dict["title"] as? String) ?? ""
                 let playing = (dict["playing"] as? Bool) ?? false
-                self.nowPlayingTitle = title.isEmpty ? "LiteTune" : title
+                let progress = (dict["progress"] as? Double) ?? 0.0
+                self.nowPlayingTitle = title.isEmpty ? "KONG_TUBE" : title
                 self.isPlaying = playing
+                self.playbackProgress = max(0.0, min(1.0, progress))
                 AudioSessionManager.shared.updateNowPlaying(title: self.nowPlayingTitle, isPlaying: playing)
             } else if type == "trackEnded" {
                 if self.sleepAtEndOfTrack {

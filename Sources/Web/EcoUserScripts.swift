@@ -44,6 +44,7 @@ enum EcoUserScripts {
           let inAd = false;
           let lastReported = '';
           let lastEndedUrl = '';
+          let wasAudioOnly = \(a);
           const boundMedia = new WeakSet();
 
           function postToNative(payload) {
@@ -62,7 +63,13 @@ enum EcoUserScripts {
             const isYT = host.includes('youtube.com') && !host.startsWith('music.');
             const isYTM = host.startsWith('music.youtube.com');
 
-            let css = '';
+            // Hide YouTube mobile bottom pivot bar so it doesn't double-stack with KONG_TUBE's native tab bar
+            let css = `
+              ytm-pivot-bar-renderer,
+              ytmusic-pivot-bar-renderer {
+                display: none !important;
+              }
+            `;
 
             if (cfg.adBlock) {
               css += `
@@ -98,16 +105,16 @@ enum EcoUserScripts {
                     opacity: 0.001 !important;
                   }
                   .html5-video-player::before {
-                    content: "Audio-Only Eco Mode";
+                    content: "KONG_TUBE • Audio-Only Mode (แตะปุ่ม Video ด้านบนเพื่อดูภาพ)";
                     position: absolute;
                     inset: 0;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    color: #9ca3af;
+                    color: #aaaaaa;
                     font-family: -apple-system, sans-serif;
                     font-size: 13px;
-                    background: #0d1117;
+                    background: #0f0f0f;
                     pointer-events: none;
                     z-index: 1;
                   }
@@ -124,10 +131,6 @@ enum EcoUserScripts {
               }
             }
 
-            if (!css.trim()) {
-              if (el) el.remove();
-              return;
-            }
             if (!el) {
               el = document.createElement('style');
               el.id = id;
@@ -197,19 +200,33 @@ enum EcoUserScripts {
             const player = document.getElementById('movie_player');
             const video = document.querySelector('video');
 
-            if (cfg.audioOnly && player && typeof player.getPlaybackQuality === 'function') {
+            if (player && typeof player.getPlaybackQuality === 'function') {
               try {
-                const q = player.getPlaybackQuality();
-                if (q && q !== 'tiny' && q !== 'unknown') {
+                if (cfg.audioOnly) {
+                  const q = player.getPlaybackQuality();
+                  if (q && q !== 'tiny' && q !== 'unknown') {
+                    if (typeof player.setPlaybackQualityRange === 'function') {
+                      player.setPlaybackQualityRange('tiny', 'tiny');
+                    }
+                    if (typeof player.setPlaybackQuality === 'function') {
+                      player.setPlaybackQuality('tiny');
+                    }
+                  }
+                } else if (wasAudioOnly && !cfg.audioOnly) {
+                  // Switching back to Video Mode: restore crisp Auto/HD video quality immediately!
                   if (typeof player.setPlaybackQualityRange === 'function') {
-                    player.setPlaybackQualityRange('tiny', 'tiny');
+                    player.setPlaybackQualityRange('small', 'hd1080');
                   }
                   if (typeof player.setPlaybackQuality === 'function') {
-                    player.setPlaybackQuality('tiny');
+                    player.setPlaybackQuality('default');
+                  }
+                  if (video) {
+                    video.style.removeProperty('opacity');
                   }
                 }
               } catch {}
             }
+            wasAudioOnly = cfg.audioOnly;
 
             if (cfg.adBlock && player) {
               const adShowing = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
@@ -240,8 +257,15 @@ enum EcoUserScripts {
             const host = location.hostname || '';
             let title = document.title || '';
             let playing = false;
+            let progress = 0;
+
             const media = document.querySelector('audio, video');
-            if (media) playing = !media.paused && !media.ended;
+            if (media) {
+              playing = !media.paused && !media.ended;
+              if (Number.isFinite(media.duration) && media.duration > 0) {
+                progress = Math.max(0, Math.min(1, media.currentTime / media.duration));
+              }
+            }
 
             if (host.startsWith('music.youtube.com')) {
               const t = document.querySelector('ytmusic-player-bar .title')?.textContent?.trim();
@@ -249,10 +273,11 @@ enum EcoUserScripts {
               if (t) title = a ? `${t} — ${a}` : t;
             }
 
-            const key = `${playing ? '1' : '0'}|${title}`;
+            const pctBucket = Math.round(progress * 200);
+            const key = `${playing ? '1' : '0'}|${pctBucket}|${title}`;
             if (key !== lastReported) {
               lastReported = key;
-              postToNative({ type: 'nowPlaying', title, playing });
+              postToNative({ type: 'nowPlaying', title, playing, progress });
             }
           }
 
@@ -299,6 +324,23 @@ enum EcoUserScripts {
               }
               if (typeof v.requestPictureInPicture === 'function') {
                 v.requestPictureInPicture().catch(() => {});
+                return true;
+              }
+            } catch {}
+            return false;
+          };
+
+          window.__ltEnterFullscreen = () => {
+            const v = document.querySelector('video');
+            if (!v) return false;
+            try {
+              v.style.setProperty('opacity', '1', 'important');
+              if (typeof v.webkitEnterFullscreen === 'function') {
+                v.webkitEnterFullscreen();
+                return true;
+              }
+              if (typeof v.requestFullscreen === 'function') {
+                v.requestFullscreen().catch(() => {});
                 return true;
               }
             } catch {}
@@ -357,7 +399,7 @@ enum EcoUserScripts {
             applyAudioAndSpeed();
             bindMediaEvents();
             reportState();
-          }, 1200);
+          }, 1000);
         })();
         """
     }
