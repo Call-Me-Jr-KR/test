@@ -60,7 +60,7 @@ final class AppUpdater: ObservableObject {
             let notes = (json["body"] as? String) ?? ""
             let pageUrl = (json["html_url"] as? String) ?? "https://github.com/\(Self.githubRepo)/releases/latest"
 
-            var ipaUrl = "https://github.com/\(Self.githubRepo)/releases/latest/download/KONG_TUBE.ipa"
+            var ipaUrl = "https://github.com/\(Self.githubRepo)/releases/latest/download/LiteTune.ipa"
             if let assets = json["assets"] as? [[String: Any]],
                let ipaAsset = assets.first(where: { (($0["name"] as? String) ?? "").lowercased().hasSuffix(".ipa") }),
                let dl = ipaAsset["browser_download_url"] as? String {
