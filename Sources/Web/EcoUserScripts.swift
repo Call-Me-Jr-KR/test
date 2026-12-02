@@ -84,10 +84,7 @@ enum EcoUserScripts {
 
             if (cfg.audioOnly) {
               css += `
-                *, *::before, *::after {
-                  animation-duration: 0.001ms !important;
-                  animation-iteration-count: 1 !important;
-                  transition-duration: 0.001ms !important;
+                * {
                   backdrop-filter: none !important;
                   -webkit-backdrop-filter: none !important;
                 }
