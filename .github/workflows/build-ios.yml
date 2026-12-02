@@ -1,4 +1,4 @@
-name: Build & Release LiteTune iOS (.ipa)
+name: Build & Release KONG_TUBE iOS (.ipa)
 
 on:
   push:
@@ -44,35 +44,35 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             clean build
 
-      - name: Package LiteTune.ipa & SideStore/AltStore apps.json
+      - name: Package KONG_TUBE.ipa & SideStore/AltStore apps.json
         env:
           APP_VER: 1.0.${{ github.run_number }}
           REPO: ${{ github.repository }}
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/LiteTune.app Payload/LiteTune.app
-          zip -qry LiteTune.ipa Payload
-          IPA_SIZE=$(stat -f%z LiteTune.ipa)
+          zip -qry KONG_TUBE.ipa Payload
+          IPA_SIZE=$(stat -f%z KONG_TUBE.ipa)
           BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           cat <<EOF > apps.json
           {
-            "name": "LiteTune Source",
+            "name": "KONG_TUBE Source",
             "identifier": "com.litetune.source",
             "sourceURL": "https://github.com/${REPO}/releases/latest/download/apps.json",
             "apps": [
               {
-                "name": "LiteTune",
+                "name": "KONG_TUBE",
                 "bundleIdentifier": "com.litetune.browser",
-                "developerName": "LiteTune",
+                "developerName": "KONG_TUBE",
                 "localizedDescription": "Ultra-light music browser for gaming with AdBlock, Audio-Only mode, multi-playlists, OLED Blackout, Sleep Timer, and 1% fine volume slider.",
                 "iconURL": "https://raw.githubusercontent.com/${REPO}/main/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
-                "tintColor": "#3FB950",
+                "tintColor": "#F9243C",
                 "versions": [
                   {
                     "version": "${APP_VER}",
                     "date": "${BUILD_DATE}",
-                    "localizedDescription": "Automated GitHub Release v${APP_VER}",
-                    "downloadURL": "https://github.com/${REPO}/releases/download/v${APP_VER}/LiteTune.ipa",
+                    "localizedDescription": "KONG_TUBE iOS v${APP_VER}",
+                    "downloadURL": "https://github.com/${REPO}/releases/download/v${APP_VER}/KONG_TUBE.ipa",
                     "size": ${IPA_SIZE},
                     "minOSVersion": "16.0"
                   }
@@ -81,21 +81,21 @@ jobs:
             ]
           }
           EOF
-          ls -lh LiteTune.ipa apps.json
+          ls -lh KONG_TUBE.ipa apps.json
 
       - name: Publish GitHub Release (Auto-Update Endpoint)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VER: 1.0.${{ github.run_number }}
         run: |
-          gh release create "v${APP_VER}" LiteTune.ipa apps.json \
-            --title "LiteTune iOS v${APP_VER}" \
-            --notes "LiteTune iOS v${APP_VER} — อัปเดตอัตโนมัติผ่าน GitHub Actions (รองรับ SideStore / AltStore / Sideloadly)" \
+          gh release create "v${APP_VER}" KONG_TUBE.ipa apps.json \
+            --title "KONG_TUBE iOS v${APP_VER}" \
+            --notes "KONG_TUBE iOS v${APP_VER} — อัปเดตอัตโนมัติผ่าน GitHub Actions (รองรับ SideStore / AltStore / Sideloadly)" \
             --latest
 
-      - name: Upload LiteTune.ipa Artifact
+      - name: Upload KONG_TUBE.ipa Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LiteTune-iOS-IPA
-          path: LiteTune.ipa
+          name: KONG_TUBE-iOS-IPA
+          path: KONG_TUBE.ipa
           if-no-files-found: error

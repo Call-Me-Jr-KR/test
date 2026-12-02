@@ -18,7 +18,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
 
     @Published var urlText: String = ""
     @Published var currentUrl: String = ""
-    @Published var nowPlayingTitle: String = "LiteTune"
+    @Published var nowPlayingTitle: String = "KONG_TUBE"
     @Published var isPlaying: Bool = false
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false

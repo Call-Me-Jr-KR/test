@@ -246,7 +246,7 @@ struct ToolsSheetView: View {
                 .padding(14)
             }
             .background(bgDark.ignoresSafeArea())
-            .navigationTitle("เครื่องมือ LiteTune")
+            .navigationTitle("เครื่องมือ KONG_TUBE")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {

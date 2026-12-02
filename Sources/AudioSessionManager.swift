@@ -56,8 +56,8 @@ final class AudioSessionManager {
 
     func updateNowPlaying(title: String, isPlaying: Bool) {
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: title.isEmpty ? "LiteTune" : title,
-            MPMediaItemPropertyArtist: "LiteTune Music Browser",
+            MPMediaItemPropertyTitle: title.isEmpty ? "KONG_TUBE" : title,
+            MPMediaItemPropertyArtist: "KONG_TUBE Music Browser",
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
         if let existing = MPNowPlayingInfoCenter.default().nowPlayingInfo {
