@@ -4,11 +4,6 @@ enum EcoUserScripts {
     static func buildInitScript(
         audioOnly: Bool,
         adBlock: Bool,
-        ytDeepPruner: Bool,
-        antiAdBlockKiller: Bool,
-        trackerShield: Bool,
-        annoyanceBlocker: Bool,
-        hideShorts: Bool,
         volume: Int,
         muted: Bool,
         speed: Double,
@@ -16,11 +11,6 @@ enum EcoUserScripts {
     ) -> String {
         let a = audioOnly ? "true" : "false"
         let b = adBlock ? "true" : "false"
-        let pruner = ytDeepPruner ? "true" : "false"
-        let antiAd = antiAdBlockKiller ? "true" : "false"
-        let tracker = trackerShield ? "true" : "false"
-        let annoy = annoyanceBlocker ? "true" : "false"
-        let shorts = hideShorts ? "true" : "false"
         let m = muted ? "true" : "false"
         let p = playlistActive ? "true" : "false"
         let v = max(0, min(100, volume))
@@ -44,11 +34,6 @@ enum EcoUserScripts {
           window.__ltConfig = {
             audioOnly: \(a),
             adBlock: \(b),
-            ytDeepPruner: \(pruner),
-            antiAdBlockKiller: \(antiAd),
-            trackerShield: \(tracker),
-            annoyanceBlocker: \(annoy),
-            hideShorts: \(shorts),
             volume: \(v),
             muted: \(m),
             speed: \(s),
@@ -59,7 +44,6 @@ enum EcoUserScripts {
           let inAd = false;
           let lastReported = '';
           let lastEndedUrl = '';
-          let wasAudioOnly = \(a);
           const boundMedia = new WeakSet();
 
           function postToNative(payload) {
@@ -70,202 +54,6 @@ enum EcoUserScripts {
             } catch {}
           }
 
-          function reportShield(category, detail, count = 1) {
-            postToNative({ type: 'shieldEvent', category, detail, count });
-          }
-
-          // ==================== LAYER 1: DEEP YOUTUBE JSON AD PRUNER ====================
-          const AD_OBJECT_KEYS = [
-            'adPlacements',
-            'playerAds',
-            'adSlots',
-            'adBreakHeartbeatParams',
-            'adBreakParams',
-            'adSafetyReason',
-            'endscreen'
-          ];
-
-          const AD_RENDERER_KEYS = new Set([
-            'adSlotRenderer',
-            'promotedSparklesWebRenderer',
-            'promotedSparklesTextSearchRenderer',
-            'promotedVideoRenderer',
-            'displayAdRenderer',
-            'inFeedAdLayoutRenderer',
-            'bannerPromoRenderer',
-            'mealbarPromoRenderer',
-            'statementBannerRenderer',
-            'brandVideoSingletonRenderer',
-            'actionCompanionAdRenderer',
-            'linearAdSequenceRenderer',
-            'instreamVideoAdRenderer',
-            'adBreakServiceRenderer',
-            'enforcementMessageViewModel'
-          ]);
-
-          function pruneYouTubePayload(obj, depth = 0) {
-            if (!obj || typeof obj !== 'object' || depth > 14) return 0;
-            let stripped = 0;
-
-            if (Array.isArray(obj)) {
-              for (let i = obj.length - 1; i >= 0; i--) {
-                const item = obj[i];
-                if (item && typeof item === 'object') {
-                  let isAdItem = false;
-                  for (const k of Object.keys(item)) {
-                    if (AD_RENDERER_KEYS.has(k)) {
-                      isAdItem = true;
-                      break;
-                    }
-                  }
-                  if (isAdItem) {
-                    obj.splice(i, 1);
-                    stripped++;
-                    continue;
-                  }
-                  stripped += pruneYouTubePayload(item, depth + 1);
-                }
-              }
-              return stripped;
-            }
-
-            for (const key of AD_OBJECT_KEYS) {
-              if (key in obj) {
-                if (Array.isArray(obj[key])) {
-                  if (obj[key].length > 0) stripped += obj[key].length;
-                  obj[key] = [];
-                } else if (obj[key]) {
-                  delete obj[key];
-                  stripped++;
-                }
-              }
-            }
-
-            if (obj.playbackTracking && typeof obj.playbackTracking === 'object') {
-              if (obj.playbackTracking.ptrackingUrl) { delete obj.playbackTracking.ptrackingUrl; stripped++; }
-              if (obj.playbackTracking.atrUrl) { delete obj.playbackTracking.atrUrl; stripped++; }
-            }
-
-            for (const k of Object.keys(obj)) {
-              if (AD_RENDERER_KEYS.has(k)) {
-                delete obj[k];
-                stripped++;
-              } else if (obj[k] && typeof obj[k] === 'object') {
-                stripped += pruneYouTubePayload(obj[k], depth + 1);
-              }
-            }
-            return stripped;
-          }
-
-          // Hook JSON.parse for YouTube / YT Music API payloads
-          const origJsonParse = JSON.parse;
-          JSON.parse = function(text, reviver) {
-            const parsed = origJsonParse.call(this, text, reviver);
-            try {
-              const cfg = window.__ltConfig;
-              if (cfg && cfg.adBlock && cfg.ytDeepPruner && parsed && typeof parsed === 'object') {
-                const host = location.hostname || '';
-                if (host.includes('youtube.com')) {
-                  if ('adPlacements' in parsed || 'playerAds' in parsed || 'adSlots' in parsed || 'contents' in parsed || 'responseContext' in parsed) {
-                    const n = pruneYouTubePayload(parsed, 0);
-                    if (n > 0) reportShield('YT-JSON', 'ตัดโฆษณา YouTube ออกจากสตรีม JSON', n);
-                  }
-                }
-              }
-            } catch {}
-            return parsed;
-          };
-
-          // Hook window.fetch to block ad endpoints & prune player JSON
-          if (typeof window.fetch === 'function') {
-            const origFetch = window.fetch;
-            window.fetch = async function(input, init) {
-              const cfg = window.__ltConfig;
-              const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-              if (cfg && cfg.adBlock && url) {
-                if (url.includes('/pagead/') || url.includes('/api/stats/ads') || url.includes('/ptracking') || url.includes('/get_midroll_info') || url.includes('doubleclick.net')) {
-                  reportShield('NETWORK', url.slice(0, 64), 1);
-                  return new Response('', { status: 204 });
-                }
-                if (cfg.trackerShield && (url.includes('/youtubei/v1/log_event') || url.includes('google-analytics.com') || url.includes('/analytics'))) {
-                  reportShield('TRACKER', 'บล็อก Telemetry / Analytics', 1);
-                  return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
-                }
-              }
-
-              const resp = await origFetch.apply(this, arguments);
-              try {
-                if (cfg && cfg.adBlock && cfg.ytDeepPruner && url.includes('/youtubei/v1/') &&
-                    (url.includes('/player') || url.includes('/next') || url.includes('/browse'))) {
-                  const cloned = resp.clone();
-                  const data = await cloned.json();
-                  const n = pruneYouTubePayload(data, 0);
-                  if (n > 0) {
-                    reportShield('YT-API', 'สกัดโฆษณาก่อนเล่น (' + url.split('?')[0].split('/').pop() + ')', n);
-                    return new Response(JSON.stringify(data), {
-                      status: resp.status,
-                      statusText: resp.statusText,
-                      headers: resp.headers
-                    });
-                  }
-                }
-              } catch {}
-              return resp;
-            };
-          }
-
-          // Block tracker beacons (navigator.sendBeacon)
-          if (navigator && typeof navigator.sendBeacon === 'function') {
-            const origBeacon = navigator.sendBeacon.bind(navigator);
-            navigator.sendBeacon = function(url, data) {
-              const cfg = window.__ltConfig;
-              if (cfg && cfg.adBlock && cfg.trackerShield && typeof url === 'string') {
-                if (url.includes('log_event') || url.includes('pagead') || url.includes('analytics') || url.includes('doubleclick') || url.includes('ptracking')) {
-                  reportShield('TRACKER', 'บล็อก Beacon ติดตามผู้ใช้', 1);
-                  return true;
-                }
-              }
-              return origBeacon(url, data);
-            };
-          }
-
-          // Block ad popups (still allow Google / Spotify OAuth login popups)
-          if (typeof window.open === 'function') {
-            const origOpen = window.open.bind(window);
-            window.open = function(url, target, features) {
-              const cfg = window.__ltConfig;
-              const u = String(url || '').toLowerCase();
-              const isAuth = u.includes('accounts.google') || u.includes('accounts.spotify') || u.includes('appleid') || u.includes('oauth') || u.includes('login');
-              if (cfg && cfg.adBlock && cfg.annoyanceBlocker && !isAuth) {
-                reportShield('POPUP', 'บล็อกหน้าต่างป๊อปอัปโฆษณา', 1);
-                return null;
-              }
-              return origOpen(url, target, features);
-            };
-          }
-
-          // Trap ytInitialPlayerResponse as soon as YouTube sets it
-          try {
-            let _ytInitResp = window.ytInitialPlayerResponse;
-            if (_ytInitResp && window.__ltConfig.adBlock && window.__ltConfig.ytDeepPruner) {
-              pruneYouTubePayload(_ytInitResp, 0);
-            }
-            Object.defineProperty(window, 'ytInitialPlayerResponse', {
-              configurable: true,
-              get() { return _ytInitResp; },
-              set(val) {
-                try {
-                  if (val && window.__ltConfig.adBlock && window.__ltConfig.ytDeepPruner) {
-                    const n = pruneYouTubePayload(val, 0);
-                    if (n > 0) reportShield('YT-INIT', 'ลบโฆษณาหน้าวิดีโอตั้งแต่ก่อนโหลด', n);
-                  }
-                } catch {}
-                _ytInitResp = val;
-              }
-            });
-          } catch {}
-
-          // ==================== LAYER 4: COSMETIC & ANNOYANCE CLEANER ====================
           function ensureStyle() {
             const id = 'litetune-eco-style';
             let el = document.getElementById(id);
@@ -274,103 +62,32 @@ enum EcoUserScripts {
             const isYT = host.includes('youtube.com') && !host.startsWith('music.');
             const isYTM = host.startsWith('music.youtube.com');
 
-            let css = `
-              ytm-pivot-bar-renderer,
-              ytmusic-pivot-bar-renderer {
-                display: none !important;
-              }
-            `;
+            let css = '';
 
             if (cfg.adBlock) {
               css += `
                 ytd-ad-slot-renderer,
                 ytd-promoted-sparkles-web-renderer,
-                ytd-promoted-sparkles-text-search-renderer,
                 ytd-display-ad-renderer,
-                ytd-in-feed-ad-layout-renderer,
-                ytd-banner-promo-renderer,
-                ytd-companion-slot-renderer,
-                ytd-merch-shelf-renderer,
                 ytm-promoted-sparkles-web-renderer,
-                ytm-promoted-video-renderer,
                 ytm-companion-ad-renderer,
-                ytm-companion-slot,
-                ytm-in-feed-ad-layout-renderer,
-                ytm-ad-slot-renderer,
-                ytm-statement-banner-renderer,
                 ad-slot-renderer,
                 ytmusic-mealbar-promo-renderer,
-                ytmusic-statement-banner-renderer,
                 .ytp-ad-overlay-container,
                 .ytp-ad-module,
-                .ytp-ad-player-overlay,
-                .ytp-ad-image-overlay,
-                .ytp-ad-action-interstitial,
-                .ytp-ad-action-interstitial-background-container,
-                .ytp-ad-action-interstitial-slot,
-                .ytp-paid-content-overlay,
-                .ytp-suggested-action,
-                .html5-endscreen,
-                .ytp-endscreen-content,
-                .ytp-ce-element,
-                .ytp-ce-covering-overlay,
-                .ytp-videowall-still,
-                .ytp-autonav-endscreen-upnext-container,
-                .ytp-autonav-endscreen-countdown-overlay,
-                .ytp-upnext,
                 #player-ads,
-                #masthead-ad,
-                .ad-container,
-                [class*="sponsored-ad"],
-                [id^="google_ads_iframe"],
-                ins.adsbygoogle {
+                .ad-container {
                   display: none !important;
                 }
               `;
-
-              if (cfg.antiAdBlockKiller) {
-                css += `
-                  ytd-enforcement-message-view-model,
-                  tp-yt-iron-overlay-backdrop,
-                  yt-playability-error-supported-renderers {
-                    display: none !important;
-                  }
-                `;
-              }
-
-              if (cfg.annoyanceBlocker) {
-                css += `
-                  #onetrust-consent-sdk,
-                  #CybotCookiebotDialog,
-                  .cc-window,
-                  .fc-consent-root,
-                  [id*="cookie-banner"],
-                  [class*="cookie-banner"],
-                  [class*="consent-modal"],
-                  ytd-popup-container tp-yt-paper-dialog:has(ytmusic-mealbar-promo-renderer),
-                  ytm-app-promo-banner-renderer,
-                  .open-in-app-banner {
-                    display: none !important;
-                  }
-                `;
-              }
-
-              if (cfg.hideShorts) {
-                css += `
-                  ytm-reel-shelf-renderer,
-                  ytd-reel-shelf-renderer,
-                  ytd-rich-shelf-renderer[is-shorts],
-                  ytm-pivot-bar-item-renderer:has(.pivot-shorts),
-                  a[href^="/shorts"] {
-                    display: none !important;
-                  }
-                `;
-              }
             }
 
             if (cfg.audioOnly) {
               css += `
-                * {
+                *, *::before, *::after {
+                  animation-duration: 0.001ms !important;
+                  animation-iteration-count: 1 !important;
+                  transition-duration: 0.001ms !important;
                   backdrop-filter: none !important;
                   -webkit-backdrop-filter: none !important;
                 }
@@ -384,16 +101,16 @@ enum EcoUserScripts {
                     opacity: 0.001 !important;
                   }
                   .html5-video-player::before {
-                    content: "KONG_TUBE • Audio-Only Mode (แตะปุ่ม Video HD ด้านบนเพื่อดูภาพ)";
+                    content: "Audio-Only Eco Mode";
                     position: absolute;
                     inset: 0;
                     display: flex;
                     align-items: center;
                     justify-content: center;
-                    color: #aaaaaa;
+                    color: #9ca3af;
                     font-family: -apple-system, sans-serif;
                     font-size: 13px;
-                    background: #0f0f0f;
+                    background: #0d1117;
                     pointer-events: none;
                     z-index: 1;
                   }
@@ -410,6 +127,10 @@ enum EcoUserScripts {
               }
             }
 
+            if (!css.trim()) {
+              if (el) el.remove();
+              return;
+            }
             if (!el) {
               el = document.createElement('style');
               el.id = id;
@@ -427,12 +148,12 @@ enum EcoUserScripts {
               try {
                 if (!inAd) {
                   m.muted = !!cfg.muted;
-                  if (Math.abs((m.playbackRate || 1.0) - targetRate) > 0.01) {
-                    m.playbackRate = targetRate;
-                  }
                 }
                 const ratio = Math.max(0, Math.min(1, cfg.volume / 100));
                 m.volume = ratio;
+                if (!inAd && Math.abs((m.playbackRate || 1.0) - targetRate) > 0.01) {
+                  m.playbackRate = targetRate;
+                }
               } catch {}
             }
             const player = document.getElementById('movie_player');
@@ -471,7 +192,6 @@ enum EcoUserScripts {
             }
           }
 
-          // ==================== LAYER 3: 16X INSTANT AD-SKIP & ANTI-ADBLOCK KILLER ====================
           function optimizeYouTube() {
             const cfg = window.__ltConfig;
             const host = location.hostname || '';
@@ -480,30 +200,19 @@ enum EcoUserScripts {
             const player = document.getElementById('movie_player');
             const video = document.querySelector('video');
 
-            if (player && typeof player.getPlaybackQuality === 'function') {
+            if (cfg.audioOnly && player && typeof player.getPlaybackQuality === 'function') {
               try {
-                if (cfg.audioOnly) {
-                  const q = player.getPlaybackQuality();
-                  if (q && q !== 'tiny' && q !== 'unknown') {
-                    if (typeof player.setPlaybackQualityRange === 'function') {
-                      player.setPlaybackQualityRange('tiny', 'tiny');
-                    }
-                    if (typeof player.setPlaybackQuality === 'function') {
-                      player.setPlaybackQuality('tiny');
-                    }
-                  }
-                } else if (wasAudioOnly && !cfg.audioOnly) {
+                const q = player.getPlaybackQuality();
+                if (q && q !== 'tiny' && q !== 'unknown') {
                   if (typeof player.setPlaybackQualityRange === 'function') {
-                    player.setPlaybackQualityRange('small', 'hd1080');
+                    player.setPlaybackQualityRange('tiny', 'tiny');
                   }
                   if (typeof player.setPlaybackQuality === 'function') {
-                    player.setPlaybackQuality('default');
+                    player.setPlaybackQuality('tiny');
                   }
-                  if (video) video.style.removeProperty('opacity');
                 }
               } catch {}
             }
-            wasAudioOnly = cfg.audioOnly;
 
             if (cfg.adBlock && player) {
               const adShowing = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
@@ -511,36 +220,16 @@ enum EcoUserScripts {
                 if (!inAd) {
                   wasMutedBeforeAd = video.muted;
                   inAd = true;
-                  reportShield('AD-SKIP', 'ข้ามโฆษณาวิดีโอ YouTube ทันที', 1);
                 }
                 video.muted = true;
-                try { video.playbackRate = 16; } catch {}
-                if (Number.isFinite(video.duration) && video.duration > 0) {
-                  try { video.currentTime = video.duration; } catch {}
+                if (Number.isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.15) {
+                  try { video.currentTime = video.duration - 0.05; } catch {}
                 }
-                const skipBtns = document.querySelectorAll('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, .ytp-ad-action-interstitial-slot button');
-                skipBtns.forEach(btn => { try { btn.click(); } catch {} });
+                const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
+                if (skipBtn) skipBtn.click();
               } else if (inAd && video) {
                 video.muted = window.__ltConfig.muted || wasMutedBeforeAd;
-                try { video.playbackRate = Number(cfg.speed) || 1.0; } catch {}
                 inAd = false;
-              }
-
-              // Kill post-roll static "Visit Advertiser" interstitial screen immediately
-              const interstitial = document.querySelector('.ytp-ad-action-interstitial');
-              if (interstitial) {
-                interstitial.remove();
-                reportShield('POST-AD', 'ลบหน้าโฆษณาหลังจบวิดีโอทันที', 1);
-              }
-            }
-
-            // Anti-AdBlock wall destroyer
-            if (cfg.adBlock && cfg.antiAdBlockKiller) {
-              const enforcement = document.querySelector('ytd-enforcement-message-view-model');
-              if (enforcement) {
-                enforcement.remove();
-                reportShield('ANTI-WALL', 'ลบหน้าต่างแจ้งเตือนปิด AdBlock', 1);
-                if (video && video.paused) video.play().catch(() => {});
               }
             }
 
@@ -554,15 +243,8 @@ enum EcoUserScripts {
             const host = location.hostname || '';
             let title = document.title || '';
             let playing = false;
-            let progress = 0;
-
             const media = document.querySelector('audio, video');
-            if (media) {
-              playing = !media.paused && !media.ended;
-              if (Number.isFinite(media.duration) && media.duration > 0) {
-                progress = Math.max(0, Math.min(1, media.currentTime / media.duration));
-              }
-            }
+            if (media) playing = !media.paused && !media.ended;
 
             if (host.startsWith('music.youtube.com')) {
               const t = document.querySelector('ytmusic-player-bar .title')?.textContent?.trim();
@@ -570,28 +252,16 @@ enum EcoUserScripts {
               if (t) title = a ? `${t} — ${a}` : t;
             }
 
-            const pctBucket = Math.round(progress * 200);
-            const key = `${playing ? '1' : '0'}|${pctBucket}|${title}`;
+            const key = `${playing ? '1' : '0'}|${title}`;
             if (key !== lastReported) {
               lastReported = key;
-              postToNative({ type: 'nowPlaying', title, playing, progress });
+              postToNative({ type: 'nowPlaying', title, playing });
             }
           }
 
           window.__ltUpdate = (audioOnly, adBlock) => {
             window.__ltConfig.audioOnly = !!audioOnly;
             window.__ltConfig.adBlock = !!adBlock;
-            ensureStyle();
-            optimizeYouTube();
-          };
-
-          window.__ltUpdateShield = (adBlock, ytDeepPruner, antiAdBlockKiller, trackerShield, annoyanceBlocker, hideShorts) => {
-            window.__ltConfig.adBlock = !!adBlock;
-            window.__ltConfig.ytDeepPruner = !!ytDeepPruner;
-            window.__ltConfig.antiAdBlockKiller = !!antiAdBlockKiller;
-            window.__ltConfig.trackerShield = !!trackerShield;
-            window.__ltConfig.annoyanceBlocker = !!annoyanceBlocker;
-            window.__ltConfig.hideShorts = !!hideShorts;
             ensureStyle();
             optimizeYouTube();
           };
@@ -632,23 +302,6 @@ enum EcoUserScripts {
               }
               if (typeof v.requestPictureInPicture === 'function') {
                 v.requestPictureInPicture().catch(() => {});
-                return true;
-              }
-            } catch {}
-            return false;
-          };
-
-          window.__ltEnterFullscreen = () => {
-            const v = document.querySelector('video');
-            if (!v) return false;
-            try {
-              v.style.setProperty('opacity', '1', 'important');
-              if (typeof v.webkitEnterFullscreen === 'function') {
-                v.webkitEnterFullscreen();
-                return true;
-              }
-              if (typeof v.requestFullscreen === 'function') {
-                v.requestFullscreen().catch(() => {});
                 return true;
               }
             } catch {}
@@ -707,7 +360,7 @@ enum EcoUserScripts {
             applyAudioAndSpeed();
             bindMediaEvents();
             reportState();
-          }, 450);
+          }, 1200);
         })();
         """
     }

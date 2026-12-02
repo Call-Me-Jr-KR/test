@@ -62,10 +62,10 @@ struct BlackoutOverlayView: View {
                         Image(systemName: browser.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 32))
                             .frame(width: 82, height: 82)
-                            .foregroundColor(Color(red: 249/255, green: 36/255, blue: 60/255).opacity(0.9))
-                            .background(Color(red: 56/255, green: 20/255, blue: 25/255).opacity(0.55))
+                            .foregroundColor(Color(red: 74/255, green: 222/255, blue: 128/255).opacity(0.85))
+                            .background(Color(red: 22/255, green: 54/255, blue: 34/255).opacity(0.45))
                             .clipShape(Circle())
-                            .overlay(Circle().stroke(Color(red: 249/255, green: 36/255, blue: 60/255).opacity(0.5), lineWidth: 1.5))
+                            .overlay(Circle().stroke(Color(red: 74/255, green: 222/255, blue: 128/255).opacity(0.4), lineWidth: 1.5))
                     }
 
                     Button {
