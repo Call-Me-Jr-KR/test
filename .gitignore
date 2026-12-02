@@ -1,0 +1,7 @@
+*.ipa
+*.zip
+*.xcodeproj/
+build/
+Payload/
+.DS_Store
+Push-To-GitHub.bat

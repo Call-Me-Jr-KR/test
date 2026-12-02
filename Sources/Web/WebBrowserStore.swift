@@ -1,0 +1,549 @@
+import Foundation
+import SwiftUI
+import WebKit
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+@MainActor
+final class WebBrowserStore: NSObject, ObservableObject {
+    let settings: AppSettings
+    let playlistStore: PlaylistStore
+    let webView: WKWebView
+
+    @Published var urlText: String = ""
+    @Published var currentUrl: String = ""
+    @Published var nowPlayingTitle: String = "LiteTune"
+    @Published var isPlaying: Bool = false
+    @Published var canGoBack: Bool = false
+    @Published var canGoForward: Bool = false
+    @Published var isLoading: Bool = false
+    @Published var currentTrackIndex: Int = -1
+    @Published var playlistPlaybackActive: Bool = false
+    @Published var toastMessage: String? = nil
+
+    // Sleep Timer state
+    @Published var sleepRemainingSeconds: Int? = nil
+    @Published var sleepAtEndOfTrack: Bool = false
+    private var sleepTimer: Timer? = nil
+
+    private var adBlockRuleList: WKContentRuleList?
+    private var noImagesRuleList: WKContentRuleList?
+    private var observations: [NSKeyValueObservation] = []
+
+    // Full Safari User-Agents so YouTube Music & Google Sign-In never reject raw WKWebView
+    private static let desktopSafariUA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+    private static let mobileSafariUA =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    var radioFileURL: URL? {
+        Bundle.main.url(forResource: "litetune-radio", withExtension: "html")
+    }
+
+    var sleepTimerBadge: String? {
+        if sleepAtEndOfTrack { return "จบเพลงนี้" }
+        guard let sec = sleepRemainingSeconds, sec > 0 else { return nil }
+        let m = sec / 60
+        let s = sec % 60
+        return String(format: "%d:%02d", m, s)
+    }
+
+    init(settings: AppSettings, playlistStore: PlaylistStore) {
+        self.settings = settings
+        self.playlistStore = playlistStore
+
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.websiteDataStore = .default()
+        config.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
+
+        let ucc = WKUserContentController()
+        let script = WKUserScript(
+            source: EcoUserScripts.buildInitScript(
+                audioOnly: settings.audioOnlyEco,
+                adBlock: settings.adBlockEnabled,
+                volume: settings.musicVolume,
+                muted: settings.isMuted,
+                speed: settings.playbackSpeed,
+                playlistActive: false
+            ),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        ucc.addUserScript(script)
+        config.userContentController = ucc
+
+        self.webView = WKWebView(frame: .zero, configuration: config)
+        super.init()
+
+        ucc.add(WeakScriptMessageHandler(target: self), name: "litetune")
+
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.isOpaque = false
+        webView.backgroundColor = UIColor(red: 13/255, green: 17/255, blue: 23/255, alpha: 1)
+        webView.scrollView.backgroundColor = UIColor(red: 13/255, green: 17/255, blue: 23/255, alpha: 1)
+        webView.allowsBackForwardNavigationGestures = true
+
+        setupKVO()
+        setupAudioSessionCallbacks()
+        compileAndApplyContentBlockers()
+
+        let startUrl = settings.lastUrl.isEmpty ? "https://music.youtube.com" : settings.lastUrl
+        navigateSmart(startUrl)
+    }
+
+    private func setupKVO() {
+        observations.append(webView.observe(\.canGoBack, options: [.new]) { [weak self] wv, _ in
+            Task { @MainActor in self?.canGoBack = wv.canGoBack }
+        })
+        observations.append(webView.observe(\.canGoForward, options: [.new]) { [weak self] wv, _ in
+            Task { @MainActor in self?.canGoForward = wv.canGoForward }
+        })
+        observations.append(webView.observe(\.isLoading, options: [.new]) { [weak self] wv, _ in
+            Task { @MainActor in self?.isLoading = wv.isLoading }
+        })
+        observations.append(webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
+            Task { @MainActor in
+                guard let self, let url = wv.url else { return }
+                let str = url.absoluteString
+                self.currentUrl = str
+                if url.isFileURL && url.lastPathComponent == "litetune-radio.html" {
+                    self.urlText = "litetune://radio"
+                    self.settings.lastUrl = "litetune://radio"
+                } else {
+                    self.urlText = str
+                    self.settings.lastUrl = str
+                }
+            }
+        })
+    }
+
+    private func setupAudioSessionCallbacks() {
+        let audio = AudioSessionManager.shared
+        audio.configure(mixWithGames: settings.mixWithGames)
+        audio.onPlayPause = { [weak self] in self?.sendMediaCommand("playpause") }
+        audio.onNext = { [weak self] in self?.handleNextTrack() }
+        audio.onPrevious = { [weak self] in self?.handlePrevTrack() }
+        audio.onInterruptionEndedResume = { [weak self] in
+            if self?.isPlaying == true {
+                self?.sendMediaCommand("playpause")
+            }
+        }
+    }
+
+    func showToast(_ message: String) {
+        toastMessage = message
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if self.toastMessage == message {
+                self.toastMessage = nil
+            }
+        }
+    }
+
+    // MARK: - Content Blockers
+
+    private func compileAndApplyContentBlockers() {
+        let store = WKContentRuleListStore.default()
+        store?.compileContentRuleList(
+            forIdentifier: ContentBlockerRules.adBlockIdentifier,
+            encodedContentRuleList: ContentBlockerRules.adBlockJSON
+        ) { [weak self] list, _ in
+            Task { @MainActor in
+                self?.adBlockRuleList = list
+                self?.refreshRuleLists()
+            }
+        }
+
+        store?.compileContentRuleList(
+            forIdentifier: ContentBlockerRules.noImagesIdentifier,
+            encodedContentRuleList: ContentBlockerRules.noImagesJSON
+        ) { [weak self] list, _ in
+            Task { @MainActor in
+                self?.noImagesRuleList = list
+                self?.refreshRuleLists()
+            }
+        }
+    }
+
+    func refreshRuleLists() {
+        let ucc = webView.configuration.userContentController
+        ucc.removeAllContentRuleLists()
+        if settings.adBlockEnabled, let ad = adBlockRuleList {
+            ucc.add(ad)
+        }
+        if settings.blockImages, let img = noImagesRuleList {
+            ucc.add(img)
+        }
+    }
+
+    // MARK: - User-Agent & Navigation
+
+    func shouldUseDesktop(for url: URL?) -> Bool {
+        switch settings.userAgentMode {
+        case "desktop":
+            return true
+        case "mobile":
+            return false
+        default:
+            let host = (url?.host ?? "").lowercased()
+            return host == "music.youtube.com" || host.hasSuffix(".music.youtube.com")
+        }
+    }
+
+    private func applyUserAgent(for url: URL?) {
+        webView.customUserAgent = shouldUseDesktop(for: url) ? Self.desktopSafariUA : Self.mobileSafariUA
+    }
+
+    func setUserAgentMode(_ mode: String) {
+        settings.userAgentMode = mode
+        applyUserAgent(for: webView.url)
+        webView.reload()
+        let label = mode == "desktop" ? "Desktop" : (mode == "mobile" ? "Mobile" : "Auto")
+        showToast("Mode: \(label)")
+    }
+
+    func navigateSmart(_ rawInput: String, resetPlaylist: Bool = true) {
+        let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+
+        if resetPlaylist {
+            playlistPlaybackActive = false
+            pushPlaylistStateToPage()
+        }
+
+        if input.caseInsensitiveCompare("litetune://radio") == .orderedSame ||
+           input.caseInsensitiveCompare("radio") == .orderedSame {
+            openRadio()
+            return
+        }
+
+        if input.lowercased().hasPrefix("http://") || input.lowercased().hasPrefix("https://"),
+           let url = URL(string: input) {
+            applyUserAgent(for: url)
+            webView.load(URLRequest(url: url))
+            return
+        }
+
+        if !input.contains(" "), input.contains("."), let url = URL(string: "https://\(input)") {
+            applyUserAgent(for: url)
+            webView.load(URLRequest(url: url))
+            return
+        }
+
+        let encoded = input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? input
+        if let searchUrl = URL(string: "https://music.youtube.com/search?q=\(encoded)") {
+            applyUserAgent(for: searchUrl)
+            webView.load(URLRequest(url: searchUrl))
+        }
+    }
+
+    func openRadio() {
+        guard let fileURL = radioFileURL else { return }
+        webView.loadFileURL(fileURL, allowingReadAccessTo: fileURL.deletingLastPathComponent())
+    }
+
+    func goBack() { if webView.canGoBack { webView.goBack() } }
+    func goForward() { if webView.canGoForward { webView.goForward() } }
+    func reload() { webView.reload() }
+
+    // MARK: - Sleep Timer
+
+    func setSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        guard minutes > 0 else { return }
+        sleepRemainingSeconds = minutes * 60
+        sleepAtEndOfTrack = false
+        showToast("ปิดเพลงใน \(minutes) นาที")
+
+        sleepTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let rem = self.sleepRemainingSeconds else { return }
+                if rem <= 1 {
+                    self.triggerSleepStop()
+                } else {
+                    self.sleepRemainingSeconds = rem - 1
+                }
+            }
+        }
+    }
+
+    func setSleepAtEndOfTrack() {
+        cancelSleepTimer()
+        sleepAtEndOfTrack = true
+        showToast("จะหยุดเมื่อจบเพลงนี้")
+    }
+
+    func cancelSleepTimer() {
+        sleepTimer?.invalidate()
+        sleepTimer = nil
+        sleepRemainingSeconds = nil
+        sleepAtEndOfTrack = false
+    }
+
+    private func triggerSleepStop() {
+        cancelSleepTimer()
+        playlistPlaybackActive = false
+        pushPlaylistStateToPage()
+        sendMediaCommand("pause")
+        showToast("หมดเวลา — หยุดเพลงแล้ว")
+    }
+
+    // MARK: - Clean Cache, Speed, PiP, Eco & Audio Toggles
+
+    func cleanCache() {
+        let cacheTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeOfflineWebApplicationCache,
+            WKWebsiteDataTypeFetchCache
+        ]
+        WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
+            URLCache.shared.removeAllCachedResponses()
+            Task { @MainActor in
+                self?.showToast("ล้างแคช & คืน RAM แล้ว!")
+            }
+        }
+    }
+
+    func setPlaybackSpeed(_ rate: Double) {
+        let clamped = max(0.5, min(2.0, (rate * 20).rounded() / 20))
+        settings.playbackSpeed = clamped
+        let formatted = String(format: "%.2f", clamped)
+        webView.evaluateJavaScript("window.__ltSetSpeed && window.__ltSetSpeed(\(formatted));", completionHandler: nil)
+    }
+
+    func togglePiP() {
+        if settings.audioOnlyEco {
+            // Briefly disable audio-only video opacity hiding so PiP renders cleanly
+            settings.audioOnlyEco = false
+            pushEcoConfigToPage()
+        }
+        webView.evaluateJavaScript("window.__ltTogglePiP && window.__ltTogglePiP();") { [weak self] result, _ in
+            Task { @MainActor in
+                if let ok = result as? Bool, ok {
+                    self?.showToast("สลับโหมดจอลอย PiP")
+                } else {
+                    self?.showToast("ไม่พบวิดีโอสำหรับ PiP ในหน้านี้")
+                }
+            }
+        }
+    }
+
+    func toggleAudioOnly() {
+        settings.audioOnlyEco.toggle()
+        pushEcoConfigToPage()
+    }
+
+    func toggleAdBlock() {
+        settings.adBlockEnabled.toggle()
+        refreshRuleLists()
+        pushEcoConfigToPage()
+    }
+
+    func toggleBlockImages() {
+        settings.blockImages.toggle()
+        refreshRuleLists()
+        webView.reload()
+    }
+
+    func toggleMixWithGames() {
+        settings.mixWithGames.toggle()
+        AudioSessionManager.shared.configure(mixWithGames: settings.mixWithGames)
+    }
+
+    func setVolumeExact(_ percent: Int) {
+        let clamped = max(0, min(100, percent))
+        settings.musicVolume = clamped
+        if clamped > 0 && settings.isMuted {
+            settings.isMuted = false
+            pushMuteToPage()
+        }
+        AudioSessionManager.shared.setFineSystemVolume(percent: clamped)
+        webView.evaluateJavaScript("window.__ltSetVolume && window.__ltSetVolume(\(clamped));", completionHandler: nil)
+    }
+
+    func toggleMute() {
+        settings.isMuted.toggle()
+        pushMuteToPage()
+    }
+
+    func pushEcoConfigToPage() {
+        let a = settings.audioOnlyEco ? "true" : "false"
+        let b = settings.adBlockEnabled ? "true" : "false"
+        webView.evaluateJavaScript("window.__ltUpdate && window.__ltUpdate(\(a), \(b));", completionHandler: nil)
+    }
+
+    private func pushMuteToPage() {
+        let m = settings.isMuted ? "true" : "false"
+        webView.evaluateJavaScript("window.__ltSetMuted && window.__ltSetMuted(\(m));", completionHandler: nil)
+    }
+
+    private func pushSpeedToPage() {
+        let s = String(format: "%.2f", settings.playbackSpeed)
+        webView.evaluateJavaScript("window.__ltSetSpeed && window.__ltSetSpeed(\(s));", completionHandler: nil)
+    }
+
+    private func pushPlaylistStateToPage() {
+        let flag = playlistPlaybackActive ? "true" : "false"
+        webView.evaluateJavaScript("window.__ltSetPlaylistActive && window.__ltSetPlaylistActive(\(flag));", completionHandler: nil)
+    }
+
+    func sendMediaCommand(_ cmd: String) {
+        webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('\(cmd)');", completionHandler: nil)
+    }
+
+    // MARK: - Playlist Control
+
+    func saveCurrentSong() {
+        let url = (urlText == "litetune://radio") ? "litetune://radio" : (webView.url?.absoluteString ?? currentUrl)
+        guard !url.isEmpty else { return }
+        let title = nowPlayingTitle.isEmpty || nowPlayingTitle == "LiteTune"
+            ? (webView.title ?? url)
+            : nowPlayingTitle
+        let added = playlistStore.addTrack(title: title, url: url)
+        showToast(added ? "บันทึกแล้ว!" : "มีในลิสต์แล้ว")
+    }
+
+    func startPlaylistFrom(index: Int) {
+        let tracks = playlistStore.activePlaylist.tracks
+        guard !tracks.isEmpty else { return }
+        let idx = max(0, min(tracks.count - 1, index))
+        currentTrackIndex = idx
+        playlistPlaybackActive = true
+        pushPlaylistStateToPage()
+        navigateSmart(tracks[idx].url, resetPlaylist: false)
+    }
+
+    func handleNextTrack() {
+        let tracks = playlistStore.activePlaylist.tracks
+        if playlistPlaybackActive && !tracks.isEmpty {
+            let nextIdx: Int
+            if settings.shuffleEnabled && tracks.count > 1 {
+                var r = Int.random(in: 0..<tracks.count)
+                while r == currentTrackIndex {
+                    r = Int.random(in: 0..<tracks.count)
+                }
+                nextIdx = r
+            } else {
+                let candidate = currentTrackIndex + 1
+                if candidate >= tracks.count {
+                    guard settings.repeatPlaylist else { return }
+                    nextIdx = 0
+                } else {
+                    nextIdx = candidate
+                }
+            }
+            startPlaylistFrom(index: nextIdx)
+            return
+        }
+        sendMediaCommand("next")
+    }
+
+    func handlePrevTrack() {
+        let tracks = playlistStore.activePlaylist.tracks
+        if playlistPlaybackActive && !tracks.isEmpty {
+            var prevIdx = currentTrackIndex - 1
+            if prevIdx < 0 {
+                prevIdx = settings.repeatPlaylist ? tracks.count - 1 : 0
+            }
+            startPlaylistFrom(index: prevIdx)
+            return
+        }
+        sendMediaCommand("prev")
+    }
+}
+
+// MARK: - Delegates
+
+extension WebBrowserStore: WKScriptMessageHandler {
+    nonisolated func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let dict = message.body as? [String: Any],
+              let type = dict["type"] as? String else { return }
+
+        Task { @MainActor in
+            if type == "nowPlaying" {
+                let title = (dict["title"] as? String) ?? ""
+                let playing = (dict["playing"] as? Bool) ?? false
+                self.nowPlayingTitle = title.isEmpty ? "LiteTune" : title
+                self.isPlaying = playing
+                AudioSessionManager.shared.updateNowPlaying(title: self.nowPlayingTitle, isPlaying: playing)
+            } else if type == "trackEnded" {
+                if self.sleepAtEndOfTrack {
+                    self.triggerSleepStop()
+                } else if self.playlistPlaybackActive {
+                    self.handleNextTrack()
+                }
+            }
+        }
+    }
+}
+
+extension WebBrowserStore: WKNavigationDelegate {
+    nonisolated func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        preferences: WKWebpagePreferences,
+        decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+    ) {
+        let url = navigationAction.request.url
+        let mode = UserDefaults.standard.string(forKey: "lt_uaMode") ?? "auto"
+        let host = (url?.host ?? "").lowercased()
+        let useDesktop: Bool
+        switch mode {
+        case "desktop": useDesktop = true
+        case "mobile": useDesktop = false
+        default: useDesktop = (host == "music.youtube.com" || host.hasSuffix(".music.youtube.com"))
+        }
+
+        preferences.preferredContentMode = useDesktop ? .desktop : .mobile
+        Task { @MainActor in
+            let targetUA = useDesktop ? Self.desktopSafariUA : Self.mobileSafariUA
+            if webView.customUserAgent != targetUA {
+                webView.customUserAgent = targetUA
+            }
+        }
+        decisionHandler(.allow, preferences)
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor in
+            self.pushEcoConfigToPage()
+            self.pushMuteToPage()
+            self.pushSpeedToPage()
+            self.pushPlaylistStateToPage()
+        }
+    }
+}
+
+extension WebBrowserStore: WKUIDelegate {
+    nonisolated func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+            Task { @MainActor in
+                webView.load(URLRequest(url: url))
+            }
+        }
+        return nil
+    }
+}
+
+struct LiteWebViewRepresentable: UIViewRepresentable {
+    let webView: WKWebView
+    func makeUIView(context: Context) -> WKWebView { webView }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
