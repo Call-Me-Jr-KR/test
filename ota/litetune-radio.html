@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>KONG_TUBE Radio</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+    padding: 16px;
+    line-height: 1.45;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #21262d;
+  }
+  .header h1 { font-size: 17px; font-weight: 700; color: #58a6ff; }
+  .badge {
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: #132a1e;
+    color: #4ade80;
+    border: 1px solid #238636;
+  }
+  .player-box {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    padding: 14px;
+    margin-bottom: 16px;
+  }
+  .now-title { font-size: 15px; font-weight: 600; margin-bottom: 3px; color: #fff; }
+  .now-sub { font-size: 12px; color: #8b949e; margin-bottom: 10px; }
+  audio { width: 100%; height: 40px; }
+  .section-title {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #8b949e;
+    margin: 14px 0 8px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+  }
+  .card {
+    background: #161b22;
+    border: 1px solid #262e3a;
+    border-radius: 10px;
+    padding: 11px;
+    cursor: pointer;
+    text-align: left;
+    color: #e6edf3;
+    font-family: inherit;
+  }
+  .card.active { border-color: #3fb950; background: #13231a; }
+  .card .name { font-size: 13px; font-weight: 600; }
+  .card .desc { font-size: 11px; color: #8b949e; margin-top: 2px; }
+  .row { display: flex; gap: 8px; margin-top: 8px; }
+  input[type="text"] {
+    flex: 1;
+    background: #0b0e14;
+    border: 1px solid #30363d;
+    border-radius: 8px;
+    color: #e6edf3;
+    padding: 9px 10px;
+    font-size: 14px;
+  }
+  button.btn {
+    background: #238636;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 9px 14px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .picker {
+    margin-top: 10px;
+    border: 1px dashed #30363d;
+    border-radius: 10px;
+    padding: 14px;
+    text-align: center;
+    color: #8b949e;
+    font-size: 13px;
+  }
+  .playlist { margin-top: 8px; }
+  .track {
+    padding: 10px;
+    border-radius: 8px;
+    font-size: 13px;
+    margin-bottom: 4px;
+    background: #161b22;
+    border: 1px solid transparent;
+  }
+  .track.active { background: #13231a; border-color: #238636; color: #4ade80; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <h1>KONG_TUBE Radio</h1>
+    <span class="badge">Ultra-Light Audio</span>
+  </div>
+
+  <div class="player-box">
+    <div class="now-title" id="nowTitle">เลือกสถานีวิทยุ หรือเปิดไฟล์เพลงในเครื่อง</div>
+    <div class="now-sub" id="nowSub">ไม่มีโฆษณา • ไม่มีวิดีโอ • ประหยัดแบตสูงสุด</div>
+    <audio id="audio" controls playsinline preload="none"></audio>
+  </div>
+
+  <div class="section-title">สถานีวิทยุสตรีมตรง 24 ชม.</div>
+  <div class="grid" id="stations"></div>
+
+  <div class="section-title">ลิงก์สตรีมเสียงโดยตรง (MP3 / AAC / Icecast)</div>
+  <div class="row">
+    <input type="text" id="customUrl" placeholder="https://stream.example/radio.mp3">
+    <button class="btn" id="playCustomBtn">เล่น</button>
+  </div>
+
+  <div class="section-title">ไฟล์เพลงใน iPhone (แอป Files)</div>
+  <div class="picker" id="picker">
+    แตะเพื่อเลือกไฟล์เพลง (MP3 / M4A / FLAC / WAV)
+    <input type="file" id="fileInput" accept="audio/*" multiple hidden>
+  </div>
+  <div class="playlist" id="playlist"></div>
+
+<script>
+const STATIONS = [
+  { name: "SomaFM Groove Salad", desc: "Chillout / Ambient", url: "https://ice1.somafm.com/groovesalad-128-mp3" },
+  { name: "SomaFM Lush", desc: "Mellow Electronic", url: "https://ice1.somafm.com/lush-128-mp3" },
+  { name: "SomaFM Vaporwaves", desc: "Vaporwave / Lo-Fi", url: "https://ice1.somafm.com/vaporwaves-128-mp3" },
+  { name: "SomaFM Drone Zone", desc: "Deep Focus Ambient", url: "https://ice1.somafm.com/dronezone-128-mp3" },
+  { name: "SomaFM DEF CON", desc: "Gaming / Electronic", url: "https://ice1.somafm.com/defcon-128-mp3" },
+  { name: "SomaFM Indie Pop", desc: "Indie Rock", url: "https://ice1.somafm.com/indiepop-128-mp3" },
+  { name: "Nightride FM", desc: "Synthwave 24/7", url: "https://stream.nightride.fm/nightride.mp3" },
+  { name: "Chillsynth FM", desc: "Chill Synthwave", url: "https://stream.nightride.fm/chillsynth.mp3" },
+  { name: "Radio Paradise", desc: "Mellow Mix", url: "https://stream.radioparadise.com/mellow-128" }
+];
+
+const audio = document.getElementById("audio");
+const nowTitle = document.getElementById("nowTitle");
+const nowSub = document.getElementById("nowSub");
+const stationsEl = document.getElementById("stations");
+const playlistEl = document.getElementById("playlist");
+
+let currentMode = "station";
+let currentIndex = -1;
+let localFiles = [];
+
+function renderStations() {
+  stationsEl.innerHTML = "";
+  STATIONS.forEach((s, i) => {
+    const btn = document.createElement("button");
+    btn.className = "card" + (currentMode === "station" && currentIndex === i ? " active" : "");
+    btn.innerHTML = `<div class="name">${s.name}</div><div class="desc">${s.desc}</div>`;
+    btn.onclick = () => playStation(i);
+    stationsEl.appendChild(btn);
+  });
+}
+
+function playStation(i) {
+  const s = STATIONS[i];
+  if (!s) return;
+  currentMode = "station";
+  currentIndex = i;
+  audio.src = s.url;
+  audio.play().catch(() => {});
+  nowTitle.textContent = s.name;
+  nowSub.textContent = s.desc + " • Direct Stream";
+  document.title = s.name + " — LiteTune Radio";
+  renderStations();
+  renderPlaylist();
+}
+
+function renderPlaylist() {
+  playlistEl.innerHTML = "";
+  localFiles.forEach((f, i) => {
+    const row = document.createElement("div");
+    row.className = "track" + (currentMode === "local" && currentIndex === i ? " active" : "");
+    row.textContent = `${i + 1}. ${f.name}`;
+    row.onclick = () => playLocal(i);
+    playlistEl.appendChild(row);
+  });
+}
+
+function playLocal(i) {
+  const f = localFiles[i];
+  if (!f) return;
+  currentMode = "local";
+  currentIndex = i;
+  audio.src = f.url;
+  audio.play().catch(() => {});
+  nowTitle.textContent = f.name;
+  nowSub.textContent = `Local File (${i + 1}/${localFiles.length})`;
+  document.title = f.name + " — LiteTune";
+  renderStations();
+  renderPlaylist();
+}
+
+audio.addEventListener("ended", () => {
+  if (currentMode === "local" && localFiles.length > 0) {
+    playLocal((currentIndex + 1) % localFiles.length);
+  }
+});
+
+window.__ltRadioNext = () => {
+  if (currentMode === "local" && localFiles.length > 0) {
+    playLocal((currentIndex + 1) % localFiles.length);
+  } else {
+    playStation((currentIndex + 1 + STATIONS.length) % STATIONS.length);
+  }
+};
+
+window.__ltRadioPrev = () => {
+  if (currentMode === "local" && localFiles.length > 0) {
+    playLocal((currentIndex - 1 + localFiles.length) % localFiles.length);
+  } else {
+    playStation((currentIndex - 1 + STATIONS.length) % STATIONS.length);
+  }
+};
+
+document.getElementById("playCustomBtn").onclick = () => {
+  const url = document.getElementById("customUrl").value.trim();
+  if (!url) return;
+  currentMode = "custom";
+  currentIndex = -1;
+  audio.src = url;
+  audio.play().catch(() => {});
+  nowTitle.textContent = "Custom Stream";
+  nowSub.textContent = url;
+  document.title = "Custom Stream — LiteTune";
+  renderStations();
+  renderPlaylist();
+};
+
+const picker = document.getElementById("picker");
+const fileInput = document.getElementById("fileInput");
+picker.onclick = () => fileInput.click();
+fileInput.onchange = (e) => {
+  const startIdx = localFiles.length;
+  for (const file of e.target.files) {
+    localFiles.push({ name: file.name.replace(/\.[^.]+$/, ""), url: URL.createObjectURL(file) });
+  }
+  renderPlaylist();
+  if (localFiles.length > startIdx && currentMode !== "local") playLocal(startIdx);
+};
+
+renderStations();
+</script>
+</body>
+</html>

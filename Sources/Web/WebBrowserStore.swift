@@ -22,6 +22,8 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 final class WebBrowserStore: NSObject, ObservableObject {
     let settings: AppSettings
     let playlistStore: PlaylistStore
+    let otaManager: OTAManager
+    let leakStore: UnblockedAdStore
     let webView: WKWebView
 
     @Published var urlText: String = ""
@@ -49,14 +51,32 @@ final class WebBrowserStore: NSObject, ObservableObject {
     private var noImagesRuleList: WKContentRuleList?
     private var observations: [NSKeyValueObservation] = []
 
-    // Full Safari User-Agents so YouTube Music & Google Sign-In never reject raw WKWebView
-    private static let desktopSafariUA =
+    // Full Safari User-Agents (overridable via OTA config.json)
+    private static let defaultDesktopSafariUA =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-    private static let mobileSafariUA =
+    private static let defaultMobileSafariUA =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
+    var desktopSafariUA: String {
+        otaManager.loadConfig()?.desktopSafariUA ?? Self.defaultDesktopSafariUA
+    }
+
+    var mobileSafariUA: String {
+        otaManager.loadConfig()?.mobileSafariUA ?? Self.defaultMobileSafariUA
+    }
+
+    var combinedExtraHideSelectors: [String] {
+        var list = settings.customHiddenSelectors
+        if let otaSel = otaManager.loadConfig()?.extraHideSelectors {
+            for s in otaSel where !list.contains(s) {
+                list.append(s)
+            }
+        }
+        return list
+    }
+
     var radioFileURL: URL? {
-        Bundle.main.url(forResource: "litetune-radio", withExtension: "html")
+        otaManager.otaRadioIfPresent() ?? Bundle.main.url(forResource: "litetune-radio", withExtension: "html")
     }
 
     var sleepTimerBadge: String? {
@@ -70,6 +90,9 @@ final class WebBrowserStore: NSObject, ObservableObject {
     init(settings: AppSettings, playlistStore: PlaylistStore) {
         self.settings = settings
         self.playlistStore = playlistStore
+        let ota = OTAManager()
+        self.otaManager = ota
+        self.leakStore = UnblockedAdStore()
 
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
@@ -80,6 +103,10 @@ final class WebBrowserStore: NSObject, ObservableObject {
         config.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
 
         let ucc = WKUserContentController()
+        var initialSelectors = settings.customHiddenSelectors
+        if let otaSel = ota.loadConfig()?.extraHideSelectors {
+            for s in otaSel where !initialSelectors.contains(s) { initialSelectors.append(s) }
+        }
         let script = WKUserScript(
             source: EcoUserScripts.buildInitScript(
                 audioOnly: settings.audioOnlyEco,
@@ -89,6 +116,9 @@ final class WebBrowserStore: NSObject, ObservableObject {
                 trackerShield: settings.trackerShield,
                 annoyanceBlocker: settings.annoyanceBlocker,
                 hideShorts: settings.hideYouTubeShorts,
+                leakDetector: settings.leakDetectorEnabled,
+                extraHideSelectors: initialSelectors,
+                otaPatchJS: ota.loadPatchJS(),
                 volume: settings.musicVolume,
                 muted: settings.isMuted,
                 speed: settings.playbackSpeed,
@@ -175,7 +205,8 @@ final class WebBrowserStore: NSObject, ObservableObject {
         let store = WKContentRuleListStore.default()
         let shieldJSON = ContentBlockerRules.buildShieldJSON(
             includeTrackers: settings.trackerShield,
-            customDomains: settings.customBlockedDomains
+            customDomains: settings.customBlockedDomains,
+            otaRules: otaManager.loadExtraRules()
         )
         store?.compileContentRuleList(
             forIdentifier: ContentBlockerRules.shieldIdentifier,
@@ -196,6 +227,75 @@ final class WebBrowserStore: NSObject, ObservableObject {
                 self?.refreshRuleLists()
             }
         }
+    }
+
+    func reinstallUserScripts() {
+        let ucc = webView.configuration.userContentController
+        ucc.removeAllUserScripts()
+        let script = WKUserScript(
+            source: EcoUserScripts.buildInitScript(
+                audioOnly: settings.audioOnlyEco,
+                adBlock: settings.adBlockEnabled,
+                ytDeepPruner: settings.ytDeepPruner,
+                antiAdBlockKiller: settings.antiAdBlockKiller,
+                trackerShield: settings.trackerShield,
+                annoyanceBlocker: settings.annoyanceBlocker,
+                hideShorts: settings.hideYouTubeShorts,
+                leakDetector: settings.leakDetectorEnabled,
+                extraHideSelectors: combinedExtraHideSelectors,
+                otaPatchJS: otaManager.loadPatchJS(),
+                volume: settings.musicVolume,
+                muted: settings.isMuted,
+                speed: settings.playbackSpeed,
+                playlistActive: playlistPlaybackActive
+            ),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        ucc.addUserScript(script)
+    }
+
+    func syncOTAAndReload() async {
+        let ok = await otaManager.syncFromGitHub()
+        guard ok else {
+            showToast(otaManager.statusMessage ?? "อัปเดต OTA ไม่สำเร็จ")
+            return
+        }
+        reinstallUserScripts()
+        compileAndApplyContentBlockers()
+        pushExtraSelectorsToPage()
+        applyUserAgent(for: webView.url)
+        if urlText == "litetune://radio" {
+            openRadio()
+        } else {
+            webView.reload()
+        }
+        showToast("อัปเดตสด OTA v\(otaManager.installedVersion) เรียบร้อย!")
+    }
+
+    func quickBlockLeak(_ leak: DetectedAdLeak) {
+        if !leak.domain.isEmpty {
+            addCustomBlockedDomain(leak.domain)
+        } else if !leak.selector.isEmpty {
+            if !settings.customHiddenSelectors.contains(leak.selector) {
+                settings.customHiddenSelectors.append(leak.selector)
+            }
+            reinstallUserScripts()
+            pushExtraSelectorsToPage()
+        }
+        leakStore.markQuickBlocked(leak.id)
+        showToast("บล็อกโฆษณาหลุดนี้ทันทีแล้ว!")
+    }
+
+    func pushExtraSelectorsToPage() {
+        guard let data = try? JSONSerialization.data(withJSONObject: combinedExtraHideSelectors, options: []),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("window.__ltSetExtraSelectors && window.__ltSetExtraSelectors(\(json));", completionHandler: nil)
+    }
+
+    func pushLeakDetectorToPage() {
+        let flag = settings.leakDetectorEnabled ? "true" : "false"
+        webView.evaluateJavaScript("window.__ltSetLeakDetector && window.__ltSetLeakDetector(\(flag));", completionHandler: nil)
     }
 
     func applyShieldChanges() {
@@ -275,7 +375,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
     }
 
     private func applyUserAgent(for url: URL?) {
-        webView.customUserAgent = shouldUseDesktop(for: url) ? Self.desktopSafariUA : Self.mobileSafariUA
+        webView.customUserAgent = shouldUseDesktop(for: url) ? desktopSafariUA : mobileSafariUA
     }
 
     func setUserAgentMode(_ mode: String) {
@@ -578,6 +678,21 @@ extension WebBrowserStore: WKScriptMessageHandler {
                 if self.recentShieldLogs.count > 40 {
                     self.recentShieldLogs.removeLast(self.recentShieldLogs.count - 40)
                 }
+            } else if type == "adLeak" {
+                let kind = (dict["kind"] as? String) ?? "DOM-AD"
+                let pageHost = (dict["pageHost"] as? String) ?? ""
+                let pageUrl = (dict["pageUrl"] as? String) ?? ""
+                let selector = (dict["selector"] as? String) ?? ""
+                let domain = (dict["domain"] as? String) ?? ""
+                let sample = (dict["sampleText"] as? String) ?? ""
+                self.leakStore.recordLeak(
+                    kind: kind,
+                    pageHost: pageHost,
+                    pageUrl: pageUrl,
+                    selector: selector,
+                    domain: domain,
+                    sampleText: sample
+                )
             } else if type == "trackEnded" {
                 if self.sleepAtEndOfTrack {
                     self.triggerSleepStop()
@@ -608,7 +723,7 @@ extension WebBrowserStore: WKNavigationDelegate {
 
         preferences.preferredContentMode = useDesktop ? .desktop : .mobile
         Task { @MainActor in
-            let targetUA = useDesktop ? Self.desktopSafariUA : Self.mobileSafariUA
+            let targetUA = useDesktop ? self.desktopSafariUA : self.mobileSafariUA
             if webView.customUserAgent != targetUA {
                 webView.customUserAgent = targetUA
             }

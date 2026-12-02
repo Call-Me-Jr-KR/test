@@ -3,10 +3,13 @@ import SwiftUI
 struct AdShieldView: View {
     @ObservedObject var browser: WebBrowserStore
     @ObservedObject var settings: AppSettings
+    @ObservedObject var otaManager: OTAManager
+    @ObservedObject var leakStore: UnblockedAdStore
     @Environment(\.dismiss) private var dismiss
 
     @State private var pulse = false
     @State private var newDomainText = ""
+    @State private var copiedLeakReport = false
 
     private let bgDark = Color(red: 11/255, green: 11/255, blue: 14/255)
     private let bgCard = Color(red: 22/255, green: 22/255, blue: 26/255)
@@ -45,7 +48,9 @@ struct AdShieldView: View {
                     heroShieldCore
                     presetPicker
                     telemetryGrid
+                    otaQuickUpdateCard
                     layersSection
+                    leakLabSection
                     customDomainsSection
                     liveRadarSection
                 }
@@ -183,6 +188,198 @@ struct AdShieldView: View {
         .background(bgCard)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(border, lineWidth: 1))
+    }
+
+    // MARK: - Live OTA Hot-Update Card (No .ipa needed!)
+
+    private var otaQuickUpdateCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("OTA Hot-Update (ไม่ต้องลง .ipa ใหม่)")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(.white)
+                    Text("แพ็กปัจจุบัน: \(otaManager.installedVersion) • \(otaManager.statusMessage ?? otaManager.lastNotes)")
+                        .font(.system(size: 11))
+                        .foregroundColor(.gray)
+                        .lineLimit(2)
+                }
+                Spacer()
+                Button {
+                    Task { await browser.syncOTAAndReload() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if otaManager.isUpdating {
+                            ProgressView().tint(.white)
+                        } else {
+                            Image(systemName: "arrow.down.circle.fill")
+                            Text("อัปเดตสด")
+                        }
+                    }
+                    .font(.system(size: 12, weight: .bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(emeraldBg)
+                    .foregroundColor(emerald)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(emerald.opacity(0.6), lineWidth: 1))
+                }
+                .disabled(otaManager.isUpdating)
+            }
+        }
+        .padding(12)
+        .background(bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(emerald.opacity(0.35), lineWidth: 1))
+    }
+
+    // MARK: - Unblocked Ad Leak Detector Lab (For Future Dev & 1-Tap Quick-Block)
+
+    private var leakLabSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                HStack(spacing: 6) {
+                    Text("ตรวจจับโฆษณาหลุดอัตโนมัติ (LEAK LAB)")
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundColor(.gray)
+                    if leakStore.activeLeakCount > 0 {
+                        Text("\(leakStore.activeLeakCount)")
+                            .font(.system(size: 10, weight: .heavy))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(crimson)
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                    }
+                }
+                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { settings.leakDetectorEnabled },
+                    set: { settings.leakDetectorEnabled = $0; browser.pushLeakDetectorToPage() }
+                ))
+                .labelsHidden()
+                .tint(amber)
+            }
+
+            VStack(spacing: 0) {
+                if leakStore.leaks.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "waveform.path.ecg")
+                            .foregroundColor(amber)
+                        Text("ยังไม่พบโฆษณาหลุด — หากมีโฆษณาแบบใหม่หลุดรอดมา ระบบจะเก็บ Selector/โดเมน ไว้ที่นี่ให้กดบล็อกทันทีหรือส่งไปพัฒนาต่อ")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(.gray)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                } else {
+                    ForEach(leakStore.leaks.prefix(20)) { leak in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Text(leak.kind)
+                                    .font(.system(size: 10, weight: .heavy, design: .monospaced))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(amber.opacity(0.2))
+                                    .foregroundColor(amber)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                                Text(leak.pageHost)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.85))
+                                    .lineLimit(1)
+
+                                Text("×\(leak.hitCount)")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(crimson)
+
+                                Spacer()
+
+                                if leak.isQuickBlocked {
+                                    Text("บล็อกแล้ว ✓")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundColor(emerald)
+                                } else {
+                                    Button {
+                                        browser.quickBlockLeak(leak)
+                                    } label: {
+                                        Text("⚡ บล็อกเลย")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(crimson)
+                                            .foregroundColor(.white)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                            }
+
+                            Text(leak.domain.isEmpty ? leak.selector : leak.domain)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(blue)
+                                .lineLimit(1)
+
+                            if !leak.sampleText.isEmpty {
+                                Text(leak.sampleText)
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(.gray)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(10)
+                        Divider().background(border)
+                    }
+
+                    // Export / Copy / Clear footer bar for developer follow-up
+                    HStack(spacing: 8) {
+                        Button {
+                            UIPasteboard.general.string = leakStore.copyableReportText()
+                            copiedLeakReport = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                copiedLeakReport = false
+                            }
+                        } label: {
+                            Label(copiedLeakReport ? "ก๊อปแล้ว!" : "ก๊อปรายงาน", systemImage: copiedLeakReport ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 11, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(bgChip)
+                                .foregroundColor(copiedLeakReport ? emerald : .white)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+
+                        if let fileUrl = leakStore.exportReportFileURL() {
+                            ShareLink(item: fileUrl) {
+                                Label("แชร์ JSON", systemImage: "square.and.arrow.up")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(bgChip)
+                                    .foregroundColor(blue)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+
+                        Button {
+                            leakStore.clearAll()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 12))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(crimsonBg)
+                                .foregroundColor(crimson)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                    .padding(10)
+                }
+            }
+            .background(bgCard)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(amber.opacity(leakStore.activeLeakCount > 0 ? 0.5 : 0.2), lineWidth: 1))
+        }
     }
 
     // MARK: - 5-Layer Engine Switches

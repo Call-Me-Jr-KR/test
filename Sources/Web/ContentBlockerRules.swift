@@ -105,7 +105,11 @@ enum ContentBlockerRules {
         "heapanalytics\\.com"
     ]
 
-    static func buildShieldJSON(includeTrackers: Bool, customDomains: [String]) -> String {
+    static func buildShieldJSON(
+        includeTrackers: Bool,
+        customDomains: [String],
+        otaRules: OTAShieldRules? = nil
+    ) -> String {
         var rules: [[String: Any]] = []
 
         for host in coreAdHosts {
@@ -131,8 +135,22 @@ enum ContentBlockerRules {
             }
         }
 
-        // User custom blocked domains (sanitized to strict ASCII host regex)
-        for raw in customDomains {
+        // Merge OTA extra paths directly
+        for path in (otaRules?.extraAdPaths ?? []) where !path.isEmpty {
+            rules.append([
+                "trigger": ["url-filter": path],
+                "action": ["type": "block"]
+            ])
+        }
+
+        // Merge OTA extra hosts + user custom blocked domains (sanitized to strict ASCII host regex)
+        var allDynamicDomains = customDomains
+        allDynamicDomains.append(contentsOf: otaRules?.extraAdHosts ?? [])
+        if includeTrackers {
+            allDynamicDomains.append(contentsOf: otaRules?.extraTrackerHosts ?? [])
+        }
+
+        for raw in allDynamicDomains {
             let cleaned = raw
                 .lowercased()
                 .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -9,6 +9,9 @@ enum EcoUserScripts {
         trackerShield: Bool,
         annoyanceBlocker: Bool,
         hideShorts: Bool,
+        leakDetector: Bool,
+        extraHideSelectors: [String],
+        otaPatchJS: String,
         volume: Int,
         muted: Bool,
         speed: Double,
@@ -21,10 +24,19 @@ enum EcoUserScripts {
         let tracker = trackerShield ? "true" : "false"
         let annoy = annoyanceBlocker ? "true" : "false"
         let shorts = hideShorts ? "true" : "false"
+        let leak = leakDetector ? "true" : "false"
         let m = muted ? "true" : "false"
         let p = playlistActive ? "true" : "false"
         let v = max(0, min(100, volume))
         let s = String(format: "%.2f", max(0.5, min(2.0, speed)))
+
+        let selectorsJSON: String = {
+            if let data = try? JSONSerialization.data(withJSONObject: extraHideSelectors, options: []),
+               let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+            return "[]"
+        }()
 
         return """
         (() => {
@@ -49,6 +61,8 @@ enum EcoUserScripts {
             trackerShield: \(tracker),
             annoyanceBlocker: \(annoy),
             hideShorts: \(shorts),
+            leakDetector: \(leak),
+            extraSelectors: \(selectorsJSON),
             volume: \(v),
             muted: \(m),
             speed: \(s),
@@ -57,10 +71,12 @@ enum EcoUserScripts {
 
           let wasMutedBeforeAd = false;
           let inAd = false;
+          let adStartedAt = 0;
           let lastReported = '';
           let lastEndedUrl = '';
           let wasAudioOnly = \(a);
           const boundMedia = new WeakSet();
+          const reportedLeaks = new Set();
 
           function postToNative(payload) {
             try {
@@ -366,6 +382,17 @@ enum EcoUserScripts {
                   }
                 `;
               }
+
+              if (Array.isArray(cfg.extraSelectors) && cfg.extraSelectors.length > 0) {
+                const safeSel = cfg.extraSelectors.filter(x => typeof x === 'string' && x.trim().length > 0).join(', ');
+                if (safeSel) {
+                  css += `
+                    ${safeSel} {
+                      display: none !important;
+                    }
+                  `;
+                }
+              }
             }
 
             if (cfg.audioOnly) {
@@ -511,7 +538,11 @@ enum EcoUserScripts {
                 if (!inAd) {
                   wasMutedBeforeAd = video.muted;
                   inAd = true;
+                  adStartedAt = Date.now();
                   reportShield('AD-SKIP', 'ข้ามโฆษณาวิดีโอ YouTube ทันที', 1);
+                } else if (cfg.leakDetector && adStartedAt > 0 && (Date.now() - adStartedAt) > 1800) {
+                  reportAdLeak('VIDEO-LEAK', '.' + Array.from(player.classList).slice(0, 3).join('.'), '', 'Video ad lingered >1.8s: ' + document.title);
+                  adStartedAt = 0;
                 }
                 video.muted = true;
                 try { video.playbackRate = 16; } catch {}
@@ -695,6 +726,110 @@ enum EcoUserScripts {
             }
           };
 
+          function reportAdLeak(kind, selector, domain, sampleText) {
+            if (!window.__ltConfig.leakDetector) return;
+            const host = location.hostname || '';
+            const key = `${kind}|${host}|${selector}|${domain}`;
+            if (reportedLeaks.has(key)) return;
+            reportedLeaks.add(key);
+            postToNative({
+              type: 'adLeak',
+              kind,
+              pageHost: host,
+              pageUrl: location.href || '',
+              selector: String(selector || ''),
+              domain: String(domain || ''),
+              sampleText: String(sampleText || '').slice(0, 140)
+            });
+          }
+
+          function buildCssSelector(el) {
+            if (!el || !el.tagName) return '';
+            const tag = el.tagName.toLowerCase();
+            if (el.id && /^[a-zA-Z0-9_-]{2,40}$/.test(el.id)) {
+              return `${tag}#${el.id}`;
+            }
+            const classes = Array.from(el.classList || [])
+              .filter(c => /^[a-zA-Z0-9_-]{2,40}$/.test(c))
+              .slice(0, 2);
+            return classes.length ? `${tag}.${classes.join('.')}` : tag;
+          }
+
+          function scanForUnblockedAds() {
+            const cfg = window.__ltConfig;
+            if (!cfg || !cfg.adBlock || !cfg.leakDetector) return;
+            const pageHost = (location.hostname || '').toLowerCase();
+
+            // 1. Scan visible DOM elements that look like unblocked ads / sponsored cards
+            try {
+              const suspects = document.querySelectorAll(
+                'ins.adsbygoogle, iframe[src*="ad"], [data-ad-slot], [data-ad-client], ytm-ad-slot-renderer, ytd-ad-slot-renderer, ad-slot-renderer, [class*="sponsored-"], [class*="ad-banner"]'
+              );
+              for (const el of suspects) {
+                const r = el.getBoundingClientRect();
+                if (r.width >= 24 && r.height >= 24) {
+                  const sel = buildCssSelector(el);
+                  if (sel) {
+                    const txt = (el.innerText || el.getAttribute('src') || '').trim().replace(/\\s+/g, ' ');
+                    reportAdLeak('DOM-AD', sel, '', txt || 'Visible ad container');
+                  }
+                }
+              }
+
+              // Detect visible YouTube/YT Music sponsored badge labels that slipped through
+              if (pageHost.includes('youtube.com')) {
+                const badges = document.querySelectorAll('span, div, yt-formatted-string, .badge-shape-wiz__text');
+                let checked = 0;
+                for (const b of badges) {
+                  if (++checked > 300) break;
+                  if (b.children.length > 0) continue;
+                  const txt = (b.textContent || '').trim();
+                  if (txt === 'Sponsored' || txt === 'ได้รับการสนับสนุน' || txt === 'Visit advertiser' || txt === 'ไปที่เว็บไซต์ของผู้ลงโฆษณา') {
+                    const card = b.closest('ytm-rich-item-renderer, ytm-video-with-context-renderer, ytd-rich-item-renderer, ytd-compact-video-renderer, ytm-item-section-renderer') || b.parentElement;
+                    if (card) {
+                      const r = card.getBoundingClientRect();
+                      if (r.width >= 40 && r.height >= 30) {
+                        const sel = buildCssSelector(card);
+                        reportAdLeak('SPONSOR-BADGE', sel, '', `${txt}: ${(card.innerText || '').trim().slice(0, 90)}`);
+                      }
+                    }
+                  }
+                }
+              }
+            } catch {}
+
+            // 2. Scan Performance resource entries for unblocked third-party ad network leaks
+            try {
+              const entries = performance.getEntriesByType('resource');
+              const adHints = ['/pagead/', '/ad_break', 'adservice.', 'adserver.', 'doubleclick.net', 'googlesyndication.com', 'taboola.com', 'outbrain.com', 'popads.', 'criteo.', 'adnxs.', 'get_midroll_info', 'pubads.'];
+              for (let i = Math.max(0, entries.length - 40); i < entries.length; i++) {
+                const e = entries[i];
+                const name = String(e.name || '');
+                const lower = name.toLowerCase();
+                if (!lower.startsWith('http')) continue;
+                if (adHints.some(h => lower.includes(h))) {
+                  try {
+                    const u = new URL(name);
+                    if (u.hostname && u.hostname !== pageHost) {
+                      reportAdLeak('NET-LEAK', '', u.hostname, name.slice(0, 120));
+                    }
+                  } catch {}
+                }
+              }
+            } catch {}
+          }
+
+          window.__ltSetExtraSelectors = (arr) => {
+            if (Array.isArray(arr)) {
+              window.__ltConfig.extraSelectors = arr;
+              ensureStyle();
+            }
+          };
+
+          window.__ltSetLeakDetector = (enabled) => {
+            window.__ltConfig.leakDetector = !!enabled;
+          };
+
           if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', ensureStyle, { once: true });
           } else {
@@ -708,6 +843,15 @@ enum EcoUserScripts {
             bindMediaEvents();
             reportState();
           }, 450);
+
+          setInterval(() => {
+            scanForUnblockedAds();
+          }, 3500);
+
+          // Apply OTA hot-patch script from GitHub (if synced)
+          try {
+            \(otaPatchJS)
+          } catch {}
         })();
         """
     }

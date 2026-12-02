@@ -1,0 +1,28 @@
+{
+  "extraAdHosts": [
+    "adservice.google.co.th",
+    "fundingchoicesmessages.google.com",
+    "ads.youtube.com",
+    "s0.2mdn.net",
+    "adclick.g.doubleclick.net",
+    "googleads.g.doubleclick.net",
+    "pubads.g.doubleclick.net",
+    "securepubads.g.doubleclick.net",
+    "ad.doubleclick.net",
+    "ads.pubmatic.com",
+    "gum.criteo.com",
+    "cdn.taboola.com"
+  ],
+  "extraAdPaths": [
+    "^https?://([^/]*\\.)?youtube\\.com/api/stats/qoe.*(&|\\?)adformat=",
+    "^https?://([^/]*\\.)?youtube\\.com/youtubei/v1/ad_break",
+    "^https?://([^/]*\\.)?youtube\\.com/get_video_info.*ad"
+  ],
+  "extraTrackerHosts": [
+    "stats.g.doubleclick.net",
+    "beacons.gcp.gvt2.com",
+    "beacons.gvt2.com",
+    "app-measurement.com",
+    "firebaseinstallations.googleapis.com"
+  ]
+}

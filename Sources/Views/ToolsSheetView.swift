@@ -3,6 +3,8 @@ import SwiftUI
 struct ToolsSheetView: View {
     @ObservedObject var browser: WebBrowserStore
     @ObservedObject var settings: AppSettings
+    @ObservedObject var otaManager: OTAManager
+    @ObservedObject var leakStore: UnblockedAdStore
     let onStartBlackout: () -> Void
     var onOpenShield: (() -> Void)? = nil
     var onReturnHome: (() -> Void)? = nil
@@ -70,7 +72,7 @@ struct ToolsSheetView: View {
                                     .foregroundColor(settings.adBlockEnabled ? emeraldFg : .gray)
                                     .clipShape(Capsule())
                             }
-                            Text("ระบบบล็อกโฆษณา 5 ชั้น • บล็อกแล้ว \(settings.lifetimeBlockedCount) ครั้ง (รอบนี้ \(browser.sessionBlockedCount))")
+                            Text("บล็อก 5 ชั้น: \(settings.lifetimeBlockedCount) ครั้ง • โฆษณาหลุด: \(leakStore.activeLeakCount)")
                                 .font(.system(size: 11))
                                 .foregroundColor(.gray)
                                 .lineLimit(1)
@@ -201,24 +203,52 @@ struct ToolsSheetView: View {
                     }
                 }
 
-                // In-App GitHub Updater + SideStore/AltStore Source
-                sectionCard(title: "อัปเดต KONG_TUBE จาก GitHub", badge: "v\(updater.currentVersion)") {
+                // In-App Live OTA Hot-Update (No .ipa needed) + GitHub Release Updater
+                sectionCard(title: "อัปเดต KONG_TUBE จาก GitHub", badge: "v\(updater.currentVersion) • OTA \(otaManager.installedVersion)") {
                     VStack(alignment: .leading, spacing: 10) {
+                        Button {
+                            Task { await browser.syncOTAAndReload() }
+                        } label: {
+                            HStack {
+                                if otaManager.isUpdating {
+                                    ProgressView().tint(emeraldFg)
+                                    Text("กำลังดึง OTA Pack จาก GitHub...")
+                                } else {
+                                    Image(systemName: "bolt.horizontal.circle.fill")
+                                    Text("อัปเดตสดในแอป (OTA — ไม่ต้องลง .ipa)")
+                                }
+                            }
+                            .font(.system(size: 13, weight: .bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(emeraldBg)
+                            .foregroundColor(emeraldFg)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9).stroke(emeraldFg.opacity(0.5), lineWidth: 1))
+                        }
+                        .disabled(otaManager.isUpdating)
+
+                        if let otaMsg = otaManager.statusMessage {
+                            Text(otaMsg)
+                                .font(.system(size: 11))
+                                .foregroundColor(emeraldFg)
+                        }
+
                         Button {
                             Task { await updater.checkForUpdates() }
                         } label: {
                             HStack {
                                 if updater.isChecking {
                                     ProgressView().tint(.white)
-                                    Text("กำลังตรวจสอบเวอร์ชันล่าสุด...")
+                                    Text("กำลังตรวจสอบเวอร์ชัน .ipa ล่าสุด...")
                                 } else {
                                     Image(systemName: "arrow.triangle.2.circlepath")
-                                    Text("ตรวจสอบอัปเดตล่าสุดจาก GitHub")
+                                    Text("เช็คเวอร์ชัน .ipa เต็ม (GitHub Release)")
                                 }
                             }
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.system(size: 12, weight: .bold))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
+                            .padding(.vertical, 9)
                             .background(crimson)
                             .foregroundColor(.white)
                             .clipShape(RoundedRectangle(cornerRadius: 9))

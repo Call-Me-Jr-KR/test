@@ -1,44 +1,71 @@
-# LiteTune iOS — เบราว์เซอร์เปิดเพลงประหยัดเครื่องสำหรับ iPhone / iPad
+<p align="center">
+  <img src="Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="110" style="border-radius:24px" alt="KONG_TUBE Icon" />
+</p>
 
-แอป iOS แท้ (SwiftUI + `WKWebView` + `WKContentRuleList`) ออกแบบเฉพาะสำหรับการเปิดเพลงฟังระหว่างเล่นเกมมือถือ
+<h1 align="center">KONG_TUBE iOS 🦍🎧</h1>
 
-## ฟีเจอร์เด่น
-- **`● GameMix` (เปิดไว้เป็นค่าเริ่มต้น):** ใช้ `AVAudioSession (.playback + .mixWithOthers)` ทำให้เปิดเพลงเล่นพร้อมเกมมือถือ (RoV / PUBG / Genshin ฯลฯ) ได้โดยเพลงไม่ตัด และปิดจอก็ยังเล่นต่อได้ *(แตะสลับเป็น `○ LockCtrl` หากต้องการขึ้นปุ่มควบคุมบนหน้าจอล็อก)*
-- **หลายเพลย์ลิสต์ + กด `+ Save` เก็บเพลงทันที:** ผสมเพลงจาก YouTube, YouTube Music, SoundCloud และ Radio ในลิสต์เดียวกันได้ พร้อมเล่นต่ออัตโนมัติ, `Shuffle`, `Repeat`, ลากเรียงลำดับ และปัดลบ
-- **บล็อกโฆษณา & ประหยัดเครื่องระดับ Native:** ใช้ `WKContentRuleList` ของ Apple (กินแบต/RAM ต่ำมาก) + ปุ่ม **`● Audio`** (ซ่อนวิดีโอ + บังคับ 144p + ปิดอนิเมชัน + ป้องกัน YouTube หยุดตอนพับจอ) และ **`○ No-Img`** (บล็อกรูปภาพประหยัด RAM/เน็ตขั้นสุด)
-- **แถบเลื่อนปรับเสียงแนวตั้งละเอียด 1% (`Vol XX% ▴`):** ลากขึ้น-ลงละเอียดทีละ 1% (ละเอียดกว่าปุ่มข้างเครื่อง iPhone 6 เท่า) พร้อมปุ่ม `+` / `−` ทีละ 1% และปุ่ม **Mute เฉพาะเสียงเพลงในแอป**
-- **`Radio` ในตัว:** สถานีวิทยุสตรีมตรง 24 ชม. ไม่มีโฆษณา + เปิดไฟล์เพลงจากแอป Files ใน iPhone ได้
-
----
-
-## วิธีบิลด์ไฟล์ `LiteTune.ipa` ฟรี (ไม่ต้องมีเครื่อง Mac)
-
-### ขั้นที่ 1: อัปโหลดโฟลเดอร์ `LiteTune-iOS` ขึ้น GitHub
-1. สร้าง Repository ใหม่บน [github.com](https://github.com/new) (ตั้งชื่อเช่น `LiteTune-iOS` จะเปิด Public หรือ Private ก็ได้)
-2. เปิด PowerShell ในโฟลเดอร์ `LiteTune-iOS` แล้วรัน:
-   ```powershell
-   git init
-   git add .
-   git commit -m "Initial LiteTune iOS"
-   git branch -M main
-   git remote add origin https://github.com/<ชื่อผู้ใช้ของคุณ>/LiteTune-iOS.git
-   git push -u origin main
-   ```
-
-### ขั้นที่ 2: โหลดไฟล์ `LiteTune.ipa` จาก GitHub Actions
-1. เข้าหน้าเว็บ GitHub ของ Repo -> กดแท็บ **Actions**
-2. รอเวิร์กโฟลว์ **Build LiteTune iOS (.ipa)** รันเสร็จ (ประมาณ 2–3 นาที จะขึ้นเครื่องหมายถูกสีเขียว)
-3. กดเข้าไปดู -> เลื่อนลงมาที่ส่วน **Artifacts** -> กดดาวน์โหลด **`LiteTune-iOS-IPA`** แล้วแตกไฟล์จะได้ **`LiteTune.ipa`**
+<p align="center">
+  <strong>เบราว์เซอร์เปิดเพลง & ดูวิดีโอไร้โฆษณา สไตล์ YouTube สำหรับ iPhone / iPad</strong><br/>
+  ออกแบบเฉพาะสำหรับสายเล่นเกมและฟังเพลงยาว ๆ — เล่นพร้อมเกมไม่ตัด, จอดำ OLED ประหยัดแบต, คุมเสียงละเอียด 1% และอัปเดตสด OTA จาก GitHub ได้ทันที
+</p>
 
 ---
 
-## วิธีลง `LiteTune.ipa` เข้า iPhone จากเครื่อง Windows
+## ✨ ฟีเจอร์หลักทั้งหมด
 
-### วิธีที่ง่ายสุด: ใช้ Sideloadly (ฟรี)
-1. ดาวน์โหลด [Sideloadly](https://sideloadly.io/) บน Windows (และติดตั้ง iTunes เวอร์ชันเว็บ Apple หากยังไม่มี)
-2. เสียบสาย iPhone เข้าคอมพิวเตอร์ -> กด **Trust** บนหน้าจอ iPhone
-3. เปิด Sideloadly -> ลากไฟล์ **`LiteTune.ipa`** ใส่ -> กรอก Apple ID -> กด **Start**
-4. บน iPhone เข้า **การตั้งค่า (Settings) → ทั่วไป (General) → VPN และการจัดการอุปกรณ์ (VPN & Device Management)** -> แตะ Apple ID ของคุณ -> กด **เชื่อถือ (Trust)**
-5. เปิดใช้งานแอป **LiteTune** ได้เลย!
+### 🎨 UX / UI สไตล์ YouTube แท้
+- โทนสี **YouTube Pure Dark (`#0F0F0F`)** ตัดด้วย **แดงกอริลลา (`#F9243C`)** ซ่อนแถบ URL รกตาและซ่อนแถบล่างของเว็บ YouTube ไม่ให้ซ้อนกัน 2 ชั้น
+- **Floating Mini-Player** พร้อมเส้น Progress สีแดงเรียลไทม์ + **Bottom Tab Bar 4 แท็บ** (`Home`, `Radio`, `Library`, `Menu`) สลับจัดการเพลย์ลิสต์หรือตั้งค่าได้โดยเพลงไม่สะดุด
+- **สลับ `📺 Video HD` ↔ `🎧 Audio-Only` ใน 1 แตะ** — ดูวิดีโอ HD เต็มจอ / จอลอย `PiP` แบบไม่มีโฆษณา หรือสลับเป็นโหมดฟังเสียงล้วน (144p Audio Stream) เพื่อประหยัดแบตสูงสุด
 
-*(หมายเหตุ: Apple ID ฟรีจะใช้งานได้รอบละ 7 วันแล้วกดต่ออายุใหม่ หรือใช้ **SideStore** เพื่อต่ออายุอัตโนมัติบน iPhone ผ่าน Wi-Fi โดยไม่ต้องเสียบคอม)*
+### 🛡️ KONG SHIELD — ระบบบล็อกโฆษณา 5 ชั้น + ตรวจจับโฆษณาหลุดอัตโนมัติ (Leak Lab)
+- **Layer 1 — Deep YouTube JSON API Pruner:** ตัด `adPlacements`, `playerAds`, `adSlots`, `endscreen` ออกจากข้อมูลสตรีม YouTube / YT Music ตั้งแต่ก่อนเล่น (ไม่มีโฆษณาต้นคลิป กลางคลิป และหลังจบคลิป)
+- **Layer 2 — Native WebKit C++ Content Blocker:** บล็อก 80+ เครือข่ายโฆษณาและตัวติดตามระดับ Native ของ Apple กินแบตแทบเป็น 0%
+- **Layer 3 — Post-Roll & Anti-AdBlock Killer:** ลบหน้าโฆษณาคั่น *"Visit Advertiser"*, การ์ด Endscreen หลังจบวิดีโอ, และหน้าต่างแจ้งเตือนบังคับปิด AdBlock พร้อมข้ามโฆษณา 16x ทุก 0.45 วิ
+- **Layer 4 — Cosmetic & Annoyance Cleaner:** ซ่อนแบนเนอร์ Premium, แถบ Cookie และมีสวิตช์ซ่อน YouTube Shorts (เลือกความแรงได้ 3 ระดับ: `Standard` / `Aggressive` / `Nuclear`)
+- **Layer 5 — 🔍 Leak Lab (ตรวจจับโฆษณาหลุดอัตโนมัติ):**
+  - สแกนหาโฆษณาแบบใหม่ที่หลุดรอดการบล็อก (`DOM-AD`, `SPONSOR-BADGE`, `VIDEO-LEAK`, `NET-LEAK`) แล้วเก็บลิสต์พร้อม CSS Selector / โดเมนไว้ให้
+  - กด **`⚡ บล็อกเลย`** เพื่อบล็อกโฆษณาหลุดนั้นได้ทันที หรือกด **`ก๊อปรายงาน / แชร์ JSON`** ส่งกลับมาอัปเดตฐานข้อมูลต่อได้
+
+### 🎵 เพลย์ลิสต์ & ฟีเจอร์สำหรับสายเกม
+- **เล่นเพลงพร้อมเกมมือถือไม่ตัด (`● GameMix`):** ใช้ `AVAudioSession (.playback + .mixWithOthers)` เปิด RoV / PUBG / Genshin พร้อมฟังเพลงและปิดจอก็ยังเล่นต่อได้ *(หรือสลับเป็น `○ LockCtrl` เพื่อแสดงปุ่มคุมบนหน้าจอล็อก)*
+- **หลายเพลย์ลิสต์ (`Library`):** ผสมเพลงจาก YouTube, YT Music, SoundCloud และ Radio ในลิสต์เดียวกัน เล่นต่ออัตโนมัติ, `Shuffle`, `Repeat`, ลากเรียงลำดับ และปัดลบ
+- **Import เพลย์ลิสต์ YouTube ทีเดียวทั้งลิสต์** + **Export / Import `playlists.json`** ย้ายเพลย์ลิสต์ข้ามเครื่องระหว่าง **KONG_TUBE Windows ↔ iPhone** ได้
+- **แถบเลื่อนปรับเสียงแนวตั้งละเอียดทีละ 1% (`🔊 XX%`)** พร้อมปุ่ม `+` / `−` และ **Mute เฉพาะเสียงเพลงในแอป**
+- **โหมดจอดำ OLED (`Blackout / Pocket Mode`):** ดับพิกเซลจอ OLED เป็นสีดำสนิท ลดแสงจออัตโนมัติ เหลือเฉพาะปุ่มใหญ่ ๆ และกดค้างเพื่อปลดล็อกกันมือลั่น
+- **Sleep Timer** (`15 / 30 / 45 / 60 นาที` หรือ `จบเพลงนี้`), **ปรับความเร็วเพลง (`0.50x – 2.00x`)**, **สลับโหมด `Auto / Desktop / Mobile`**, **ล้างแคชคืน RAM (`Clean`)**, และ **KONG_TUBE Radio 24 ชม. + เปิดไฟล์เพลงในเครื่อง**
+
+---
+
+## 🔄 ระบบอัปเดต 2 รูปแบบ
+
+### 1. อัปเดตสดในแอปโดยตรง (OTA Hot-Update — ไม่ต้องลง `.ipa` ใหม่!)
+- เข้าแท็บ **`Menu`** หรือ **`KONG SHIELD`** → กด **`อัปเดตสดในแอป (OTA)`**
+- แอปจะดึงไฟล์ล่าสุดจากโฟลเดอร์ [`ota/`](ota/) บน GitHub มาอัปเดตทันทีใน 1 วินาที:
+  - [`ota/shield-rules.json`](ota/shield-rules.json) — รายชื่อโดเมนและกฎบล็อกโฆษณาเพิ่มเติม
+  - [`ota/kong-patch.js`](ota/kong-patch.js) — สคริปต์แก้ทางโฆษณา YouTube แบบใหม่
+  - [`ota/config.json`](ota/config.json) — ค่า User-Agent และ CSS ซ่อนโฆษณาเพิ่มเติม
+  - [`ota/litetune-radio.html`](ota/litetune-radio.html) — หน้าวิทยุและสถานีใหม่ ๆ
+
+### 2. อัปเดตเวอร์ชัน `.ipa` เต็ม (GitHub Releases + SideStore / AltStore)
+- **ดาวน์โหลด `.ipa` ล่าสุด:** https://github.com/Call-Me-Jr-KR/test/releases/latest
+- **ลิงก์ Source สำหรับ SideStore / AltStore (อัปเดตในมือถือได้เลย):**
+  ```
+  https://github.com/Call-Me-Jr-KR/test/releases/latest/download/apps.json
+  ```
+
+---
+
+## 📱 วิธีติดตั้งลง iPhone
+
+### วิธีที่ 1: Sideloadly (ง่ายสุดจาก Windows)
+1. โหลด **`KONG_TUBE.ipa`** จากหน้า [Releases ล่าสุด](https://github.com/Call-Me-Jr-KR/test/releases/latest)
+2. เปิด [Sideloadly](https://sideloadly.io/) → เสียบสาย iPhone → ลาก `KONG_TUBE.ipa` วาง → กรอก Apple ID → กด **Start**
+3. บน iPhone เข้า **Settings → General → VPN & Device Management** → แตะ Apple ID → กด **Trust**
+4. *(ทิปป้องกันหมดอายุ 7 วัน)* เปิด **Wi-Fi Refresh** ใน Sideloadly เพื่อให้ต่ออายุอัตโนมัติเมื่อคอมกับ iPhone อยู่ Wi-Fi เดียวกัน
+
+### วิธีที่ 2: SideStore + แอป Shortcuts (ไม่ต้องเสียบคอมอีกเลย!)
+1. ติดตั้ง **SideStore** บน iPhone → เพิ่ม Source:
+   `https://github.com/Call-Me-Jr-KR/test/releases/latest/download/apps.json`
+2. ติดตั้ง **`KONG_TUBE`** จากหน้า Source
+3. ตั้ง Automation ในแอป **Shortcuts** บน iPhone: *"ทุกวันเวลา 03:00 น. → รันคำสั่ง Refresh All Apps ของ SideStore"* เพื่อต่ออายุอัตโนมัติผ่าน Wi-Fi ตลอดชีพ

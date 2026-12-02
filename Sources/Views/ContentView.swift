@@ -62,6 +62,8 @@ struct ContentView: View {
                         ToolsSheetView(
                             browser: browser,
                             settings: settings,
+                            otaManager: browser.otaManager,
+                            leakStore: browser.leakStore,
                             onStartBlackout: { showBlackout = true },
                             onOpenShield: { showShield = true },
                             onReturnHome: { activeTab = .home }
@@ -108,7 +110,12 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showShield) {
-            AdShieldView(browser: browser, settings: settings)
+            AdShieldView(
+                browser: browser,
+                settings: settings,
+                otaManager: browser.otaManager,
+                leakStore: browser.leakStore
+            )
         }
         .preferredColorScheme(.dark)
     }

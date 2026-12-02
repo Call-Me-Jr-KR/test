@@ -284,6 +284,12 @@ final class AppSettings: ObservableObject {
     @Published var customBlockedDomains: [String] {
         didSet { UserDefaults.standard.set(customBlockedDomains, forKey: "lt_customDomains") }
     }
+    @Published var customHiddenSelectors: [String] {
+        didSet { UserDefaults.standard.set(customHiddenSelectors, forKey: "lt_customSelectors") }
+    }
+    @Published var leakDetectorEnabled: Bool {
+        didSet { UserDefaults.standard.set(leakDetectorEnabled, forKey: "lt_leakDetector") }
+    }
     @Published var lifetimeBlockedCount: Int {
         didSet { UserDefaults.standard.set(lifetimeBlockedCount, forKey: "lt_lifetimeBlocked") }
     }
@@ -309,6 +315,8 @@ final class AppSettings: ObservableObject {
         self.annoyanceBlocker = d.object(forKey: "lt_annoyanceBlocker") as? Bool ?? true
         self.hideYouTubeShorts = d.object(forKey: "lt_hideShorts") as? Bool ?? false
         self.customBlockedDomains = d.stringArray(forKey: "lt_customDomains") ?? []
+        self.customHiddenSelectors = d.stringArray(forKey: "lt_customSelectors") ?? []
+        self.leakDetectorEnabled = d.object(forKey: "lt_leakDetector") as? Bool ?? true
         self.lifetimeBlockedCount = d.integer(forKey: "lt_lifetimeBlocked")
     }
 

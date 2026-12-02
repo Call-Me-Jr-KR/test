@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "updatedAt": "2026-12-03T01:10:00Z",
+  "notes": "KONG SHIELD OTA Pack v1.0.0 — YouTube Zero-Ad + Post-Roll Killer + Radio + Safari 18 Config",
+  "files": {
+    "rules": "ota/shield-rules.json",
+    "patchJs": "ota/kong-patch.js",
+    "config": "ota/config.json",
+    "radioHtml": "ota/litetune-radio.html"
+  }
+}
