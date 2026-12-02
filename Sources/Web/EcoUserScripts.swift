@@ -81,19 +81,25 @@ enum EcoUserScripts {
             'adSlots',
             'adBreakHeartbeatParams',
             'adBreakParams',
-            'adSafetyReason'
+            'adSafetyReason',
+            'endscreen'
           ];
 
           const AD_RENDERER_KEYS = new Set([
             'adSlotRenderer',
             'promotedSparklesWebRenderer',
             'promotedSparklesTextSearchRenderer',
+            'promotedVideoRenderer',
             'displayAdRenderer',
             'inFeedAdLayoutRenderer',
             'bannerPromoRenderer',
             'mealbarPromoRenderer',
             'statementBannerRenderer',
             'brandVideoSingletonRenderer',
+            'actionCompanionAdRenderer',
+            'linearAdSequenceRenderer',
+            'instreamVideoAdRenderer',
+            'adBreakServiceRenderer',
             'enforcementMessageViewModel'
           ]);
 
@@ -286,7 +292,11 @@ enum EcoUserScripts {
                 ytd-companion-slot-renderer,
                 ytd-merch-shelf-renderer,
                 ytm-promoted-sparkles-web-renderer,
+                ytm-promoted-video-renderer,
                 ytm-companion-ad-renderer,
+                ytm-companion-slot,
+                ytm-in-feed-ad-layout-renderer,
+                ytm-ad-slot-renderer,
                 ytm-statement-banner-renderer,
                 ad-slot-renderer,
                 ytmusic-mealbar-promo-renderer,
@@ -295,7 +305,19 @@ enum EcoUserScripts {
                 .ytp-ad-module,
                 .ytp-ad-player-overlay,
                 .ytp-ad-image-overlay,
+                .ytp-ad-action-interstitial,
+                .ytp-ad-action-interstitial-background-container,
+                .ytp-ad-action-interstitial-slot,
+                .ytp-paid-content-overlay,
                 .ytp-suggested-action,
+                .html5-endscreen,
+                .ytp-endscreen-content,
+                .ytp-ce-element,
+                .ytp-ce-covering-overlay,
+                .ytp-videowall-still,
+                .ytp-autonav-endscreen-upnext-container,
+                .ytp-autonav-endscreen-countdown-overlay,
+                .ytp-upnext,
                 #player-ads,
                 #masthead-ad,
                 .ad-container,
@@ -496,12 +518,19 @@ enum EcoUserScripts {
                 if (Number.isFinite(video.duration) && video.duration > 0) {
                   try { video.currentTime = video.duration; } catch {}
                 }
-                const skipBtns = document.querySelectorAll('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button');
+                const skipBtns = document.querySelectorAll('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, .ytp-ad-action-interstitial-slot button');
                 skipBtns.forEach(btn => { try { btn.click(); } catch {} });
               } else if (inAd && video) {
                 video.muted = window.__ltConfig.muted || wasMutedBeforeAd;
                 try { video.playbackRate = Number(cfg.speed) || 1.0; } catch {}
                 inAd = false;
+              }
+
+              // Kill post-roll static "Visit Advertiser" interstitial screen immediately
+              const interstitial = document.querySelector('.ytp-ad-action-interstitial');
+              if (interstitial) {
+                interstitial.remove();
+                reportShield('POST-AD', 'ลบหน้าโฆษณาหลังจบวิดีโอทันที', 1);
               }
             }
 
@@ -678,7 +707,7 @@ enum EcoUserScripts {
             applyAudioAndSpeed();
             bindMediaEvents();
             reportState();
-          }, 900);
+          }, 450);
         })();
         """
     }

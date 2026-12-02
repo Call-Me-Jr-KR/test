@@ -421,7 +421,7 @@ struct AdShieldView: View {
     private func badgeColor(for category: String) -> Color {
         switch category {
         case "YT-JSON", "YT-API", "YT-INIT": return crimson
-        case "AD-SKIP", "ANTI-WALL": return amber
+        case "AD-SKIP", "POST-AD", "ANTI-WALL": return amber
         case "TRACKER": return blue
         default: return emerald
         }
