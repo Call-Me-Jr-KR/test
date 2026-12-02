@@ -4,6 +4,7 @@ struct ToolsSheetView: View {
     @ObservedObject var browser: WebBrowserStore
     @ObservedObject var settings: AppSettings
     let onStartBlackout: () -> Void
+    var onOpenShield: (() -> Void)? = nil
     var onReturnHome: (() -> Void)? = nil
 
     @StateObject private var updater = AppUpdater()
@@ -42,6 +43,57 @@ struct ToolsSheetView: View {
                     Spacer()
                 }
                 .padding(.top, 4)
+
+                // Futuristic KONG SHIELD Hero Entry Card
+                Button {
+                    onOpenShield?()
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill((settings.adBlockEnabled ? emeraldFg : Color.gray).opacity(0.18))
+                                .frame(width: 46, height: 46)
+                            Image(systemName: settings.adBlockEnabled ? "shield.lefthalf.filled" : "shield.slash.fill")
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundColor(settings.adBlockEnabled ? (settings.shieldLevel == "nuclear" ? crimson : emeraldFg) : .gray)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text("KONG SHIELD")
+                                    .font(.system(size: 14, weight: .heavy, design: .rounded))
+                                    .foregroundColor(.white)
+                                Text(settings.adBlockEnabled ? settings.shieldLevel.uppercased() : "OFF")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(settings.adBlockEnabled ? emeraldBg : bgBtn)
+                                    .foregroundColor(settings.adBlockEnabled ? emeraldFg : .gray)
+                                    .clipShape(Capsule())
+                            }
+                            Text("ระบบบล็อกโฆษณา 5 ชั้น • บล็อกแล้ว \(settings.lifetimeBlockedCount) ครั้ง (รอบนี้ \(browser.sessionBlockedCount))")
+                                .font(.system(size: 11))
+                                .foregroundColor(.gray)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.gray)
+                    }
+                    .padding(12)
+                    .background(
+                        LinearGradient(
+                            colors: [bgCard, settings.adBlockEnabled ? emeraldBg.opacity(0.45) : bgCard],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(settings.adBlockEnabled ? emeraldFg.opacity(0.4) : border, lineWidth: 1)
+                    )
+                }
 
                 // Quick Action Cards: OLED Blackout / Fullscreen Video / PiP / Clean Cache
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {

@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var isSearching = false
     @State private var showVolumePopup = false
     @State private var showBlackout = false
+    @State private var showShield = false
     @FocusState private var isUrlFocused: Bool
 
     // YouTube Pure Dark + Gorilla Crimson Palette
@@ -62,6 +63,7 @@ struct ContentView: View {
                             browser: browser,
                             settings: settings,
                             onStartBlackout: { showBlackout = true },
+                            onOpenShield: { showShield = true },
                             onReturnHome: { activeTab = .home }
                         )
                     }
@@ -104,6 +106,9 @@ struct ContentView: View {
                 }
                 .transition(.opacity)
             }
+        }
+        .sheet(isPresented: $showShield) {
+            AdShieldView(browser: browser, settings: settings)
         }
         .preferredColorScheme(.dark)
     }
@@ -321,15 +326,24 @@ struct ContentView: View {
                 }
 
                 Button {
-                    browser.toggleAdBlock()
+                    showShield = true
                 } label: {
-                    Text(settings.adBlockEnabled ? "● AdBlock" : "○ AdBlock")
-                        .font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(settings.adBlockEnabled ? emeraldBg : bgChip)
-                        .foregroundColor(settings.adBlockEnabled ? emeraldFg : textMuted)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    HStack(spacing: 4) {
+                        Image(systemName: settings.adBlockEnabled ? "shield.lefthalf.filled" : "shield.slash.fill")
+                            .font(.system(size: 11, weight: .bold))
+                        Text(browser.sessionBlockedCount > 0 ? "Shield • \(browser.sessionBlockedCount)" : "Shield")
+                            .font(.system(size: 12, weight: .bold))
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(settings.adBlockEnabled ? (settings.shieldLevel == "nuclear" ? crimsonBg : emeraldBg) : bgChip)
+                    .foregroundColor(settings.adBlockEnabled ? (settings.shieldLevel == "nuclear" ? crimson : emeraldFg) : textMuted)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(settings.adBlockEnabled ? (settings.shieldLevel == "nuclear" ? crimson.opacity(0.6) : emeraldBorder) : Color.clear, lineWidth: 1)
+                    )
                 }
 
                 if let timerBadge = browser.sleepTimerBadge {

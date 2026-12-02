@@ -2,6 +2,14 @@ import Foundation
 import SwiftUI
 import WebKit
 
+struct ShieldLogEntry: Identifiable, Equatable {
+    let id = UUID()
+    let category: String
+    let detail: String
+    let count: Int
+    let time: Date = Date()
+}
+
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     weak var target: WKScriptMessageHandler?
     init(target: WKScriptMessageHandler) { self.target = target }
@@ -32,6 +40,10 @@ final class WebBrowserStore: NSObject, ObservableObject {
     @Published var sleepRemainingSeconds: Int? = nil
     @Published var sleepAtEndOfTrack: Bool = false
     private var sleepTimer: Timer? = nil
+
+    // KONG SHIELD Live Telemetry
+    @Published var sessionBlockedCount: Int = 0
+    @Published var recentShieldLogs: [ShieldLogEntry] = []
 
     private var adBlockRuleList: WKContentRuleList?
     private var noImagesRuleList: WKContentRuleList?
@@ -72,6 +84,11 @@ final class WebBrowserStore: NSObject, ObservableObject {
             source: EcoUserScripts.buildInitScript(
                 audioOnly: settings.audioOnlyEco,
                 adBlock: settings.adBlockEnabled,
+                ytDeepPruner: settings.ytDeepPruner,
+                antiAdBlockKiller: settings.antiAdBlockKiller,
+                trackerShield: settings.trackerShield,
+                annoyanceBlocker: settings.annoyanceBlocker,
+                hideShorts: settings.hideYouTubeShorts,
                 volume: settings.musicVolume,
                 muted: settings.isMuted,
                 speed: settings.playbackSpeed,
@@ -152,13 +169,17 @@ final class WebBrowserStore: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Content Blockers
+    // MARK: - Content Blockers (KONG SHIELD Native C++ Engine)
 
     private func compileAndApplyContentBlockers() {
         let store = WKContentRuleListStore.default()
+        let shieldJSON = ContentBlockerRules.buildShieldJSON(
+            includeTrackers: settings.trackerShield,
+            customDomains: settings.customBlockedDomains
+        )
         store?.compileContentRuleList(
-            forIdentifier: ContentBlockerRules.adBlockIdentifier,
-            encodedContentRuleList: ContentBlockerRules.adBlockJSON
+            forIdentifier: ContentBlockerRules.shieldIdentifier,
+            encodedContentRuleList: shieldJSON
         ) { [weak self] list, _ in
             Task { @MainActor in
                 self?.adBlockRuleList = list
@@ -175,6 +196,57 @@ final class WebBrowserStore: NSObject, ObservableObject {
                 self?.refreshRuleLists()
             }
         }
+    }
+
+    func applyShieldChanges() {
+        compileAndApplyContentBlockers()
+        pushShieldConfigToPage()
+    }
+
+    func applyShieldPreset(_ level: String) {
+        settings.applyShieldPreset(level)
+        applyShieldChanges()
+        let title = level == "nuclear" ? "NUCLEAR MAX" : (level == "standard" ? "STANDARD" : "AGGRESSIVE")
+        showToast("KONG SHIELD: \(title)")
+    }
+
+    func addCustomBlockedDomain(_ raw: String) {
+        let cleaned = raw
+            .lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .split(separator: "/").first.map(String.init) ?? ""
+        guard !cleaned.isEmpty, cleaned.contains(".") else { return }
+        if !settings.customBlockedDomains.contains(cleaned) {
+            settings.customBlockedDomains.append(cleaned)
+            applyShieldChanges()
+            showToast("บล็อกโดเมน \(cleaned) แล้ว")
+        }
+    }
+
+    func removeCustomBlockedDomain(_ domain: String) {
+        settings.customBlockedDomains.removeAll { $0 == domain }
+        applyShieldChanges()
+    }
+
+    func resetShieldStats() {
+        sessionBlockedCount = 0
+        settings.lifetimeBlockedCount = 0
+        recentShieldLogs.removeAll()
+    }
+
+    func pushShieldConfigToPage() {
+        let b = settings.adBlockEnabled ? "true" : "false"
+        let p = settings.ytDeepPruner ? "true" : "false"
+        let a = settings.antiAdBlockKiller ? "true" : "false"
+        let t = settings.trackerShield ? "true" : "false"
+        let n = settings.annoyanceBlocker ? "true" : "false"
+        let s = settings.hideYouTubeShorts ? "true" : "false"
+        webView.evaluateJavaScript(
+            "window.__ltUpdateShield && window.__ltUpdateShield(\(b),\(p),\(a),\(t),\(n),\(s));",
+            completionHandler: nil
+        )
     }
 
     func refreshRuleLists() {
@@ -364,7 +436,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
     func toggleAdBlock() {
         settings.adBlockEnabled.toggle()
         refreshRuleLists()
-        pushEcoConfigToPage()
+        pushShieldConfigToPage()
     }
 
     func toggleBlockImages() {
@@ -496,6 +568,16 @@ extension WebBrowserStore: WKScriptMessageHandler {
                 self.isPlaying = playing
                 self.playbackProgress = max(0.0, min(1.0, progress))
                 AudioSessionManager.shared.updateNowPlaying(title: self.nowPlayingTitle, isPlaying: playing)
+            } else if type == "shieldEvent" {
+                let category = (dict["category"] as? String) ?? "AD"
+                let detail = (dict["detail"] as? String) ?? "Blocked ad"
+                let count = max(1, (dict["count"] as? Int) ?? 1)
+                self.sessionBlockedCount += count
+                self.settings.lifetimeBlockedCount += count
+                self.recentShieldLogs.insert(ShieldLogEntry(category: category, detail: detail, count: count), at: 0)
+                if self.recentShieldLogs.count > 40 {
+                    self.recentShieldLogs.removeLast(self.recentShieldLogs.count - 40)
+                }
             } else if type == "trackEnded" {
                 if self.sleepAtEndOfTrack {
                     self.triggerSleepStop()
@@ -537,6 +619,7 @@ extension WebBrowserStore: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
             self.pushEcoConfigToPage()
+            self.pushShieldConfigToPage()
             self.pushMuteToPage()
             self.pushSpeedToPage()
             self.pushPlaylistStateToPage()
