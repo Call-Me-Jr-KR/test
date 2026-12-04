@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 struct BlackoutOverlayView: View {
-    @ObservedObject var browser: WebBrowserStore
+    @ObservedObject var player: NativePlayerController
     let onExit: () -> Void
 
     @State private var savedBrightness: CGFloat = 0.5
@@ -33,14 +33,14 @@ struct BlackoutOverlayView: View {
 
                 // Now playing title + sleep timer badge
                 VStack(spacing: 8) {
-                    Text(browser.nowPlayingTitle)
+                    Text(player.nowPlayingTitle)
                         .font(.system(size: 16, weight: .medium))
                         .foregroundColor(Color.white.opacity(0.65))
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .padding(.horizontal, 28)
 
-                    if let badge = browser.sleepTimerBadge {
+                    if let badge = player.sleepTimerBadge {
                         Label("ปิดอัตโนมัติ: \(badge)", systemImage: "moon.zzz.fill")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundColor(Color(red: 74/255, green: 222/255, blue: 128/255).opacity(0.7))
@@ -50,7 +50,7 @@ struct BlackoutOverlayView: View {
                 // Large pocket-friendly media controls
                 HStack(spacing: 32) {
                     Button {
-                        browser.handlePrevTrack()
+                        player.playPrevious()
                     } label: {
                         Image(systemName: "backward.end.fill")
                             .font(.system(size: 26))
@@ -62,9 +62,9 @@ struct BlackoutOverlayView: View {
                     }
 
                     Button {
-                        browser.sendMediaCommand("playpause")
+                        player.togglePlayPause()
                     } label: {
-                        Image(systemName: browser.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 32))
                             .frame(width: 82, height: 82)
                             .foregroundColor(Color(red: 249/255, green: 36/255, blue: 60/255).opacity(0.9))
@@ -74,7 +74,7 @@ struct BlackoutOverlayView: View {
                     }
 
                     Button {
-                        browser.handleNextTrack()
+                        player.playNext()
                     } label: {
                         Image(systemName: "forward.end.fill")
                             .font(.system(size: 26))

@@ -91,7 +91,11 @@ final class WebBrowserStore: NSObject, ObservableObject {
         return String(format: "%d:%02d", m, s)
     }
 
-    init(settings: AppSettings, playlistStore: PlaylistStore) {
+    var onWebTrackEnded: (() -> Void)? = nil
+    var onWebNowPlayingUpdate: ((String, Bool, Double, Double, Double) -> Void)? = nil
+    var isWebFallbackActive: Bool = false
+
+    init(settings: AppSettings, playlistStore: PlaylistStore, autoLoadInitialUrl: Bool = false) {
         self.settings = settings
         self.playlistStore = playlistStore
         let ota = OTAManager()
@@ -147,12 +151,22 @@ final class WebBrowserStore: NSObject, ObservableObject {
         webView.allowsBackForwardNavigationGestures = true
 
         setupKVO()
-        setupAudioSessionCallbacks()
         setupAppLifecycleObservers()
         compileAndApplyContentBlockers()
 
-        let startUrl = settings.lastUrl.isEmpty ? "https://music.youtube.com" : settings.lastUrl
-        navigateSmart(startUrl)
+        if autoLoadInitialUrl {
+            let startUrl = settings.lastUrl.isEmpty ? "https://music.youtube.com" : settings.lastUrl
+            navigateSmart(startUrl)
+        }
+    }
+
+    func stopAndIdle() {
+        isWebFallbackActive = false
+        userRequestedPause = true
+        sendMediaCommand("pause")
+        if let blank = URL(string: "about:blank") {
+            webView.load(URLRequest(url: blank))
+        }
     }
 
     private func setupKVO() {
@@ -231,14 +245,14 @@ final class WebBrowserStore: NSObject, ObservableObject {
     }
 
     private func handleAppMovingToBackground() {
-        guard isPlaying || !userRequestedPause else { return }
+        guard isWebFallbackActive && (isPlaying || !userRequestedPause) else { return }
         stopKeepAliveTask?.cancel()
         AudioSessionManager.shared.startBackgroundKeepAlive()
         webView.evaluateJavaScript("window.__ltOnAppBackground && window.__ltOnAppBackground();", completionHandler: nil)
     }
 
     private func handleAppDidEnterBackground() {
-        guard isPlaying || !userRequestedPause else { return }
+        guard isWebFallbackActive && (isPlaying || !userRequestedPause) else { return }
         stopKeepAliveTask?.cancel()
         AudioSessionManager.shared.startBackgroundKeepAlive()
 
@@ -843,20 +857,17 @@ extension WebBrowserStore: WKScriptMessageHandler {
                 self.nowPlayingTitle = title.isEmpty ? "KONG_TUBE" : title
                 self.isPlaying = playing
                 self.playbackProgress = max(0.0, min(1.0, progress))
-                if playing {
-                    self.userRequestedPause = false
-                    self.stopKeepAliveTask?.cancel()
-                    AudioSessionManager.shared.startBackgroundKeepAlive()
-                } else if userPaused {
-                    self.userRequestedPause = true
-                    self.scheduleStopKeepAliveIfIdle()
+                if self.isWebFallbackActive {
+                    if playing {
+                        self.userRequestedPause = false
+                        self.stopKeepAliveTask?.cancel()
+                        AudioSessionManager.shared.startBackgroundKeepAlive()
+                    } else if userPaused {
+                        self.userRequestedPause = true
+                        self.scheduleStopKeepAliveIfIdle()
+                    }
+                    self.onWebNowPlayingUpdate?(self.nowPlayingTitle, playing, progress, duration, currentTime)
                 }
-                AudioSessionManager.shared.updateNowPlaying(
-                    title: self.nowPlayingTitle,
-                    isPlaying: playing,
-                    duration: duration,
-                    elapsed: currentTime
-                )
             } else if type == "shieldEvent" {
                 let category = (dict["category"] as? String) ?? "AD"
                 let detail = (dict["detail"] as? String) ?? "Blocked ad"
@@ -883,10 +894,14 @@ extension WebBrowserStore: WKScriptMessageHandler {
                     sampleText: sample
                 )
             } else if type == "trackEnded" {
-                if self.sleepAtEndOfTrack {
-                    self.triggerSleepStop()
-                } else if self.playlistPlaybackActive {
-                    self.handleNextTrack()
+                if self.isWebFallbackActive {
+                    if let handler = self.onWebTrackEnded {
+                        handler()
+                    } else if self.sleepAtEndOfTrack {
+                        self.triggerSleepStop()
+                    } else if self.playlistPlaybackActive {
+                        self.handleNextTrack()
+                    }
                 }
             }
         }

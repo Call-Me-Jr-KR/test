@@ -1,0 +1,476 @@
+import Foundation
+
+enum YouTubeNativeError: LocalizedError {
+    case networkFailed
+    case parseFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .networkFailed:
+            return "ไม่สามารถเชื่อมต่อ YouTube ได้ โปรดตรวจสอบอินเทอร์เน็ต"
+        case .parseFailed:
+            return "ไม่สามารถอ่านข้อมูลวิดีโอจาก YouTube ได้"
+        }
+    }
+}
+
+enum YouTubeNativeService {
+    private static let searchURL = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false")!
+    private static let nextURL = URL(string: "https://www.youtube.com/youtubei/v1/next?prettyPrint=false")!
+    private static let playerURL = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!
+
+    private static let webUA =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    private struct InnertubeClientSpec {
+        let name: String
+        let version: String
+        let userAgent: String
+        let extraClientFields: [String: Any]
+    }
+
+    private static let builtInClients: [InnertubeClientSpec] = [
+        InnertubeClientSpec(
+            name: "IOS",
+            version: "20.10.4",
+            userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            extraClientFields: [
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82"
+            ]
+        ),
+        InnertubeClientSpec(
+            name: "ANDROID_VR",
+            version: "1.60.19",
+            userAgent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            extraClientFields: [
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "androidSdkVersion": 32
+            ]
+        )
+    ]
+
+    // MARK: - Extract Video ID from YouTube URL or raw ID
+
+    static func extractVideoId(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // Direct 11-char YouTube video ID
+        if trimmed.count == 11,
+           trimmed.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil {
+            return trimmed
+        }
+
+        guard let url = URL(string: trimmed),
+              let host = url.host?.lowercased() else { return nil }
+
+        if host == "youtu.be" || host.hasSuffix(".youtu.be") {
+            let candidate = url.pathComponents.dropFirst().first ?? ""
+            return isValidVideoId(candidate) ? candidate : nil
+        }
+
+        if host.contains("youtube.com") {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let v = comps.queryItems?.first(where: { $0.name == "v" })?.value,
+               isValidVideoId(v) {
+                return v
+            }
+            let parts = url.pathComponents.filter { $0 != "/" }
+            if parts.count >= 2, ["shorts", "embed", "live", "v"].contains(parts[0].lowercased()),
+               isValidVideoId(parts[1]) {
+                return parts[1]
+            }
+        }
+        return nil
+    }
+
+    private static func isValidVideoId(_ id: String) -> Bool {
+        id.count == 11 && id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
+    }
+
+    // MARK: - Search Videos
+
+    static func search(query: String, hideShorts: Bool = false) async throws -> [YouTubeVideoItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "th",
+                    "gl": "TH"
+                ]
+            ],
+            "query": trimmed
+        ]
+
+        let root = try await postInnertube(url: searchURL, body: body, userAgent: webUA)
+        var results: [YouTubeVideoItem] = []
+        var seen = Set<String>()
+        collectVideos(from: root, into: &results, seen: &seen, hideShorts: hideShorts)
+        return results
+    }
+
+    // MARK: - Autocomplete Suggestions
+
+    static func fetchSuggestions(query: String) async -> [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=th&q=\(encoded)") else {
+            return []
+        }
+
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 5
+        req.setValue(webUA, forHTTPHeaderField: "User-Agent")
+
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              arr.count >= 2,
+              let suggestions = arr[1] as? [String] else {
+            return []
+        }
+        return Array(suggestions.prefix(7))
+    }
+
+    // MARK: - Related / Up-Next Queue
+
+    static func fetchRelated(videoId: String, hideShorts: Bool = false) async -> [YouTubeVideoItem] {
+        let body: [String: Any] = [
+            "videoId": videoId,
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "th",
+                    "gl": "TH"
+                ]
+            ]
+        ]
+
+        guard let root = try? await postInnertube(url: nextURL, body: body, userAgent: webUA) else {
+            return []
+        }
+
+        var results: [YouTubeVideoItem] = []
+        var seen: Set<String> = [videoId]
+        collectVideos(from: root, into: &results, seen: &seen, hideShorts: hideShorts)
+        return Array(results.prefix(20))
+    }
+
+    // MARK: - Direct Stream Extraction (AVPlayer) with Multi-Client + OTA Support
+
+    static func extractStream(
+        videoId: String,
+        otaClients: [OTAInnertubeClient]? = nil
+    ) async -> ExtractedStream? {
+        var specs: [InnertubeClientSpec] = []
+
+        // 1. Try OTA-configured clients first (allows instant hot-fix via GitHub OTA if YouTube changes versions)
+        for c in (otaClients ?? []) where !c.clientName.isEmpty && !c.clientVersion.isEmpty {
+            var extras: [String: Any] = [:]
+            if let make = c.deviceMake { extras["deviceMake"] = make }
+            if let model = c.deviceModel { extras["deviceModel"] = model }
+            if let os = c.osName { extras["osName"] = os }
+            if let osVer = c.osVersion { extras["osVersion"] = osVer }
+            if let sdk = c.androidSdkVersion { extras["androidSdkVersion"] = sdk }
+            specs.append(
+                InnertubeClientSpec(
+                    name: c.clientName,
+                    version: c.clientVersion,
+                    userAgent: c.userAgent ?? webUA,
+                    extraClientFields: extras
+                )
+            )
+        }
+
+        // 2. Built-in verified clients (IOS -> ANDROID_VR)
+        specs.append(contentsOf: builtInClients)
+
+        for spec in specs {
+            if let extracted = await requestPlayerStream(videoId: videoId, spec: spec) {
+                return extracted
+            }
+        }
+        return nil
+    }
+
+    private static func requestPlayerStream(videoId: String, spec: InnertubeClientSpec) async -> ExtractedStream? {
+        var clientDict: [String: Any] = [
+            "clientName": spec.name,
+            "clientVersion": spec.version,
+            "hl": "th",
+            "gl": "TH"
+        ]
+        for (k, v) in spec.extraClientFields {
+            clientDict[k] = v
+        }
+
+        let body: [String: Any] = [
+            "videoId": videoId,
+            "context": ["client": clientDict],
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        ]
+
+        guard let root = try? await postInnertube(url: playerURL, body: body, userAgent: spec.userAgent) as? [String: Any],
+              let playability = root["playabilityStatus"] as? [String: Any],
+              (playability["status"] as? String) == "OK",
+              let streamingData = root["streamingData"] as? [String: Any] else {
+            return nil
+        }
+
+        let details = root["videoDetails"] as? [String: Any]
+        let title = (details?["title"] as? String) ?? ""
+        let author = (details?["author"] as? String) ?? ""
+        let lengthSec = Double((details?["lengthSeconds"] as? String) ?? "0") ?? 0
+        let isLive = (details?["isLiveContent"] as? Bool) ?? false
+
+        let hlsUrl: URL? = (streamingData["hlsManifestUrl"] as? String).flatMap(URL.init(string:))
+
+        // Best direct audio/mp4 (AAC/M4A) stream for iOS AVPlayer Audio-Only mode (prefer highest bitrate ~128kbps)
+        let adaptive = (streamingData["adaptiveFormats"] as? [[String: Any]]) ?? []
+        let m4aCandidates = adaptive.compactMap { fmt -> (url: URL, bitrate: Int)? in
+            guard let urlStr = fmt["url"] as? String,
+                  let url = URL(string: urlStr),
+                  let mime = (fmt["mimeType"] as? String)?.lowercased(),
+                  mime.hasPrefix("audio/mp4") else { return nil }
+            let bitrate = (fmt["bitrate"] as? Int) ?? (fmt["averageBitrate"] as? Int) ?? 0
+            return (url, bitrate)
+        }.sorted { $0.bitrate > $1.bitrate }
+
+        // Best muxed MP4 fallback (video + audio)
+        let formats = (streamingData["formats"] as? [[String: Any]]) ?? []
+        let mp4Candidates = formats.compactMap { fmt -> (url: URL, height: Int)? in
+            guard let urlStr = fmt["url"] as? String,
+                  let url = URL(string: urlStr),
+                  let mime = (fmt["mimeType"] as? String)?.lowercased(),
+                  mime.hasPrefix("video/mp4") else { return nil }
+            let height = (fmt["height"] as? Int) ?? 0
+            return (url, height)
+        }.sorted { $0.height > $1.height }
+
+        let audioUrl = m4aCandidates.first?.url
+        let muxedUrl = mp4Candidates.first?.url
+
+        guard hlsUrl != nil || audioUrl != nil || muxedUrl != nil else {
+            return nil
+        }
+
+        return ExtractedStream(
+            videoId: videoId,
+            title: title,
+            channel: author,
+            durationSeconds: lengthSec,
+            isLive: isLive,
+            hlsUrl: hlsUrl,
+            audioUrl: audioUrl,
+            muxedVideoUrl: muxedUrl,
+            userAgent: spec.userAgent,
+            sourceClient: spec.name
+        )
+    }
+
+    // MARK: - HTTP Helper
+
+    private static func postInnertube(url: URL, body: [String: Any], userAgent: String) async throws -> Any {
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("th-TH,th;q=0.9,en-US;q=0.8", forHTTPHeaderField: "Accept-Language")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw YouTubeNativeError.networkFailed
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data, options: []) else {
+            throw YouTubeNativeError.parseFailed
+        }
+        return json
+    }
+
+    // MARK: - Recursive JSON Parsers (Search + Related)
+
+    private static func collectVideos(
+        from node: Any,
+        into out: inout [YouTubeVideoItem],
+        seen: inout Set<String>,
+        hideShorts: Bool
+    ) {
+        if let dict = node as? [String: Any] {
+            // Skip ad slots completely
+            if dict["adSlotRenderer"] != nil ||
+               dict["promotedSparklesWebRenderer"] != nil ||
+               dict["promotedVideoRenderer"] != nil ||
+               dict["inFeedAdLayoutRenderer"] != nil {
+                return
+            }
+
+            if let vr = (dict["videoRenderer"] as? [String: Any]) ?? (dict["compactVideoRenderer"] as? [String: Any]),
+               let item = parseClassicVideoRenderer(vr, hideShorts: hideShorts),
+               !seen.contains(item.id) {
+                seen.insert(item.id)
+                out.append(item)
+                return
+            }
+
+            if let lockup = dict["lockupViewModel"] as? [String: Any],
+               let item = parseLockupViewModel(lockup, hideShorts: hideShorts),
+               !seen.contains(item.id) {
+                seen.insert(item.id)
+                out.append(item)
+                return
+            }
+
+            for value in dict.values {
+                collectVideos(from: value, into: &out, seen: &seen, hideShorts: hideShorts)
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                collectVideos(from: item, into: &out, seen: &seen, hideShorts: hideShorts)
+            }
+        }
+    }
+
+    private static func parseClassicVideoRenderer(_ v: [String: Any], hideShorts: Bool) -> YouTubeVideoItem? {
+        guard let videoId = v["videoId"] as? String, isValidVideoId(videoId) else { return nil }
+        guard let title = extractText(v["title"]), !title.isEmpty else { return nil }
+
+        let channel = extractText(v["ownerText"]) ?? extractText(v["longBylineText"]) ?? extractText(v["shortBylineText"]) ?? ""
+        let duration = extractText(v["lengthText"]) ?? ""
+        let views = extractText(v["shortViewCountText"]) ?? extractText(v["viewCountText"]) ?? ""
+        let isLive = duration.isEmpty && (
+            views.contains("ดูอยู่") || views.lowercased().contains("watching") || hasLiveBadge(v)
+        )
+
+        if hideShorts && isShortDuration(duration) {
+            return nil
+        }
+
+        let thumb = extractThumbnailUrl(v["thumbnail"]) ?? "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+        return YouTubeVideoItem(
+            id: videoId,
+            title: title,
+            channel: channel,
+            durationText: isLive ? "LIVE" : duration,
+            viewCountText: views,
+            isLive: isLive,
+            thumbnailUrl: thumb
+        )
+    }
+
+    private static func parseLockupViewModel(_ lockup: [String: Any], hideShorts: Bool) -> YouTubeVideoItem? {
+        guard let contentType = lockup["contentType"] as? String,
+              contentType == "LOCKUP_CONTENT_TYPE_VIDEO",
+              let videoId = lockup["contentId"] as? String,
+              isValidVideoId(videoId) else { return nil }
+
+        let meta = (lockup["metadata"] as? [String: Any])?["lockupMetadataViewModel"] as? [String: Any]
+        guard let title = (meta?["title"] as? [String: Any])?["content"] as? String, !title.isEmpty else {
+            return nil
+        }
+
+        var channel = ""
+        var views = ""
+        if let rows = ((meta?["metadata"] as? [String: Any])?["contentMetadataViewModel"] as? [String: Any])?["metadataRows"] as? [[String: Any]] {
+            if let firstParts = rows.first?["metadataParts"] as? [[String: Any]],
+               let ch = (firstParts.first?["text"] as? [String: Any])?["content"] as? String {
+                channel = ch
+            }
+            if rows.count > 1,
+               let secondParts = rows[1]["metadataParts"] as? [[String: Any]],
+               let vw = (secondParts.first?["text"] as? [String: Any])?["content"] as? String {
+                views = vw
+            }
+        }
+
+        var duration = ""
+        if let contentImg = lockup["contentImage"] as? [String: Any] {
+            duration = findDurationBadge(in: contentImg) ?? ""
+        }
+        let isLive = duration.uppercased() == "LIVE" || duration == "สด"
+
+        if hideShorts && isShortDuration(duration) {
+            return nil
+        }
+
+        return YouTubeVideoItem(
+            id: videoId,
+            title: title,
+            channel: channel,
+            durationText: isLive ? "LIVE" : duration,
+            viewCountText: views,
+            isLive: isLive,
+            thumbnailUrl: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+        )
+    }
+
+    private static func findDurationBadge(in node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let badge = dict["thumbnailBadgeViewModel"] as? [String: Any],
+               let txt = badge["text"] as? String, !txt.isEmpty {
+                return txt
+            }
+            for v in dict.values {
+                if let found = findDurationBadge(in: v) { return found }
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                if let found = findDurationBadge(in: item) { return found }
+            }
+        }
+        return nil
+    }
+
+    private static func hasLiveBadge(_ dict: [String: Any]) -> Bool {
+        if let badges = dict["badges"] as? [[String: Any]] {
+            for b in badges {
+                if let style = (b["metadataBadgeRenderer"] as? [String: Any])?["style"] as? String,
+                   style.contains("LIVE") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func isShortDuration(_ text: String) -> Bool {
+        let parts = text.split(separator: ":").compactMap { Int($0) }
+        if parts.count == 2 && parts[0] == 0 && parts[1] <= 60 { return true }
+        if parts.count == 2 && parts[0] == 1 && parts[1] == 0 { return true }
+        return false
+    }
+
+    private static func extractText(_ obj: Any?) -> String? {
+        guard let dict = obj as? [String: Any] else { return nil }
+        if let simple = dict["simpleText"] as? String, !simple.isEmpty {
+            return simple
+        }
+        if let runs = dict["runs"] as? [[String: Any]] {
+            let joined = runs.compactMap { $0["text"] as? String }.joined()
+            if !joined.isEmpty { return joined }
+        }
+        return nil
+    }
+
+    private static func extractThumbnailUrl(_ obj: Any?) -> String? {
+        guard let dict = obj as? [String: Any],
+              let thumbs = dict["thumbnails"] as? [[String: Any]],
+              let best = thumbs.last?["url"] as? String else { return nil }
+        if best.hasPrefix("//") { return "https:\(best)" }
+        return best
+    }
+}

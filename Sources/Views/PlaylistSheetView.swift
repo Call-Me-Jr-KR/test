@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct PlaylistSheetView: View {
-    @ObservedObject var browser: WebBrowserStore
+    @ObservedObject var player: NativePlayerController
     @ObservedObject var playlistStore: PlaylistStore
     @ObservedObject var settings: AppSettings
     var onTrackStarted: (() -> Void)? = nil
@@ -106,8 +106,8 @@ struct PlaylistSheetView: View {
                         let selected = pl.id == playlistStore.activePlaylistId
                         Button {
                             playlistStore.selectPlaylist(pl.id)
-                            browser.currentTrackIndex = -1
-                            browser.playlistPlaybackActive = false
+                            player.currentTrackIndex = -1
+                            player.playlistPlaybackActive = false
                         } label: {
                             Text("\(pl.name) (\(pl.tracks.count))")
                                 .font(.system(size: 13, weight: .semibold))
@@ -140,7 +140,7 @@ struct PlaylistSheetView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Button {
-                        browser.startPlaylistFrom(index: 0)
+                        player.startPlaylistFrom(index: 0)
                         onTrackStarted?()
                     } label: {
                         Label("เล่นทั้งหมด", systemImage: "play.fill")
@@ -226,9 +226,9 @@ struct PlaylistSheetView: View {
             } else {
                 List {
                     ForEach(Array(playlistStore.activePlaylist.tracks.enumerated()), id: \.element.id) { index, track in
-                        let isPlayingThis = browser.playlistPlaybackActive && browser.currentTrackIndex == index
+                        let isPlayingThis = player.playlistPlaybackActive && player.currentTrackIndex == index
                         Button {
-                            browser.startPlaylistFrom(index: index)
+                            player.startPlaylistFrom(index: index)
                             onTrackStarted?()
                         } label: {
                             HStack(spacing: 10) {
@@ -254,10 +254,10 @@ struct PlaylistSheetView: View {
                         .listRowSeparatorTint(border)
                     }
                     .onDelete { offsets in
-                        browser.removePlaylistTracks(at: offsets)
+                        player.removePlaylistTracks(at: offsets)
                     }
                     .onMove { source, destination in
-                        browser.movePlaylistTracks(from: source, to: destination)
+                        player.movePlaylistTracks(from: source, to: destination)
                     }
                 }
                 .listStyle(.plain)

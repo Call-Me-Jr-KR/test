@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct VerticalVolumeOverlay: View {
-    @ObservedObject var browser: WebBrowserStore
+    @ObservedObject var player: NativePlayerController
     @ObservedObject var settings: AppSettings
     let onDismiss: () -> Void
 
@@ -26,7 +26,7 @@ struct VerticalVolumeOverlay: View {
                     .monospacedDigit()
 
                 Button {
-                    browser.setVolumeExact(settings.musicVolume + 1)
+                    player.setVolumeExact(settings.musicVolume + 1)
                 } label: {
                     Text("+")
                         .font(.system(size: 15, weight: .bold))
@@ -81,7 +81,7 @@ struct VerticalVolumeOverlay: View {
                                 let newRatio = 1.0 - ((clampedY - pad) / usable)
                                 let pct = Int((newRatio * 100.0).rounded())
                                 if pct != settings.musicVolume || settings.isMuted {
-                                    browser.setVolumeExact(pct)
+                                    player.setVolumeExact(pct)
                                 }
                             }
                     )
@@ -89,7 +89,7 @@ struct VerticalVolumeOverlay: View {
                 .frame(height: trackHeight)
 
                 Button {
-                    browser.setVolumeExact(settings.musicVolume - 1)
+                    player.setVolumeExact(settings.musicVolume - 1)
                 } label: {
                     Text("−")
                         .font(.system(size: 15, weight: .bold))
@@ -100,7 +100,7 @@ struct VerticalVolumeOverlay: View {
                 }
 
                 Button {
-                    browser.toggleMute()
+                    player.toggleMute()
                 } label: {
                     Text(settings.isMuted ? "Unmute" : "Mute")
                         .font(.system(size: 12, weight: .semibold))

@@ -11,6 +11,7 @@ final class AudioSessionManager {
     var onPlayPause: (() -> Void)?
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
+    var onSeek: ((Double) -> Void)?
     var onInterruptionEndedResume: (() -> Void)?
 
     private var remoteCommandsConfigured = false
@@ -105,20 +106,27 @@ final class AudioSessionManager {
         silentPlayer?.stop()
     }
 
-    func updateNowPlaying(title: String, isPlaying: Bool, duration: Double = 0, elapsed: Double = 0) {
+    func updateNowPlaying(
+        title: String,
+        artist: String = "KONG_TUBE",
+        isPlaying: Bool,
+        duration: Double = 0,
+        elapsed: Double = 0,
+        artwork: UIImage? = nil
+    ) {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title.isEmpty ? "KONG_TUBE" : title,
-            MPMediaItemPropertyArtist: "KONG_TUBE Music Browser",
+            MPMediaItemPropertyArtist: artist.isEmpty ? "KONG_TUBE" : artist,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
         if duration > 0 && duration.isFinite {
             info[MPMediaItemPropertyPlaybackDuration] = duration
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, min(duration, elapsed))
         }
-        if let existing = MPNowPlayingInfoCenter.default().nowPlayingInfo {
-            for (k, v) in existing where info[k] == nil {
-                info[k] = v
-            }
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+        } else if let existingArt = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtwork] {
+            info[MPMediaItemPropertyArtwork] = existingArt
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
@@ -192,6 +200,14 @@ final class AudioSessionManager {
         center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.onPrevious?() }
+            return .success
+        }
+
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let targetTime = posEvent.positionTime
+            Task { @MainActor in self?.onSeek?(targetTime) }
             return .success
         }
     }

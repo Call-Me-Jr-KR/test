@@ -20,10 +20,22 @@ struct OTAShieldRules: Codable {
     let extraTrackerHosts: [String]?
 }
 
+struct OTAInnertubeClient: Codable {
+    let clientName: String
+    let clientVersion: String
+    let userAgent: String?
+    let deviceMake: String?
+    let deviceModel: String?
+    let osName: String?
+    let osVersion: String?
+    let androidSdkVersion: Int?
+}
+
 struct OTAConfig: Codable {
     let desktopSafariUA: String?
     let mobileSafariUA: String?
     let extraHideSelectors: [String]?
+    let innertubeClients: [OTAInnertubeClient]?
 }
 
 @MainActor

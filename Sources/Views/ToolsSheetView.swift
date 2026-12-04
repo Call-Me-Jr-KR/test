@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ToolsSheetView: View {
-    @ObservedObject var browser: WebBrowserStore
+    @ObservedObject var player: NativePlayerController
     @ObservedObject var settings: AppSettings
     @ObservedObject var otaManager: OTAManager
     @ObservedObject var leakStore: UnblockedAdStore
@@ -103,15 +103,13 @@ struct ToolsSheetView: View {
                         onStartBlackout()
                     }
                     actionCard(title: "เต็มจอ HD", icon: "arrow.up.left.and.arrow.down.right", bg: crimsonBg, fg: crimson) {
-                        onReturnHome?()
-                        browser.enterFullscreenVideo()
+                        player.enterFullscreenVideo()
                     }
                     actionCard(title: "จอลอย PiP", icon: "pip.enter", bg: blueBg, fg: blueFg) {
-                        onReturnHome?()
-                        browser.togglePiP()
+                        player.togglePiP()
                     }
                     actionCard(title: "ล้างแคช", icon: "sparkles", bg: amberBg, fg: amberFg) {
-                        browser.cleanCache()
+                        player.cleanCache()
                     }
                 }
 
@@ -123,37 +121,37 @@ struct ToolsSheetView: View {
                             active: true,
                             bg: settings.audioOnlyEco ? emeraldBg : crimsonBg,
                             fg: settings.audioOnlyEco ? emeraldFg : crimson
-                        ) { browser.toggleAudioOnly() }
+                        ) { player.toggleAudioOnly() }
 
                         modeToggleBtn(
-                            title: settings.adBlockEnabled ? "● AdBlock (เปิด)" : "○ AdBlock (ปิด)",
+                            title: settings.adBlockEnabled ? "● Shield (เปิด)" : "○ Shield (ปิด)",
                             active: settings.adBlockEnabled,
                             bg: emeraldBg, fg: emeraldFg
-                        ) { browser.toggleAdBlock() }
+                        ) { player.toggleAdBlock() }
 
                         modeToggleBtn(
                             title: settings.mixWithGames ? "● GameMix (เล่นพร้อมเกม)" : "○ LockCtrl (คุมหน้าจอล็อก)",
                             active: settings.mixWithGames,
                             bg: blueBg, fg: blueFg
-                        ) { browser.toggleMixWithGames() }
+                        ) { player.toggleMixWithGames() }
 
                         modeToggleBtn(
-                            title: settings.blockImages ? "● No-Img (ซ่อนรูป)" : "○ แสดงรูปปกปกติ",
-                            active: settings.blockImages,
+                            title: settings.hideYouTubeShorts ? "● ซ่อน Shorts" : "○ แสดงคลิปสั้นปกติ",
+                            active: settings.hideYouTubeShorts,
                             bg: amberBg, fg: amberFg
-                        ) { browser.toggleBlockImages() }
+                        ) { settings.hideYouTubeShorts.toggle() }
                     }
                 }
 
                 // Sleep Timer
-                sectionCard(title: "ตั้งเวลาปิดเพลงอัตโนมัติ (Sleep Timer)", badge: browser.sleepTimerBadge) {
+                sectionCard(title: "ตั้งเวลาปิดเพลงอัตโนมัติ (Sleep Timer)", badge: player.sleepTimerBadge) {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        timerBtn("ปิด", active: browser.sleepTimerBadge == nil) { browser.cancelSleepTimer() }
-                        timerBtn("จบเพลงนี้", active: browser.sleepAtEndOfTrack) { browser.setSleepAtEndOfTrack() }
-                        timerBtn("15 นาที", active: browser.sleepSelectedMinutes == 15) { browser.setSleepTimer(minutes: 15) }
-                        timerBtn("30 นาที", active: browser.sleepSelectedMinutes == 30) { browser.setSleepTimer(minutes: 30) }
-                        timerBtn("45 นาที", active: browser.sleepSelectedMinutes == 45) { browser.setSleepTimer(minutes: 45) }
-                        timerBtn("60 นาที", active: browser.sleepSelectedMinutes == 60) { browser.setSleepTimer(minutes: 60) }
+                        timerBtn("ปิด", active: player.sleepTimerBadge == nil) { player.cancelSleepTimer() }
+                        timerBtn("จบเพลงนี้", active: player.sleepAtEndOfTrack) { player.setSleepAtEndOfTrack() }
+                        timerBtn("15 นาที", active: player.sleepSelectedMinutes == 15) { player.setSleepTimer(minutes: 15) }
+                        timerBtn("30 นาที", active: player.sleepSelectedMinutes == 30) { player.setSleepTimer(minutes: 30) }
+                        timerBtn("45 นาที", active: player.sleepSelectedMinutes == 45) { player.setSleepTimer(minutes: 45) }
+                        timerBtn("60 นาที", active: player.sleepSelectedMinutes == 60) { player.setSleepTimer(minutes: 60) }
                     }
                 }
 
@@ -166,7 +164,7 @@ struct ToolsSheetView: View {
                         Slider(
                             value: Binding(
                                 get: { settings.playbackSpeed },
-                                set: { browser.setPlaybackSpeed($0) }
+                                set: { player.setPlaybackSpeed($0) }
                             ),
                             in: 0.5...2.0,
                             step: 0.05
@@ -178,7 +176,7 @@ struct ToolsSheetView: View {
                                 ForEach(speedPresets, id: \.value) { item in
                                     let active = abs(settings.playbackSpeed - item.value) < 0.01
                                     Button {
-                                        browser.setPlaybackSpeed(item.value)
+                                        player.setPlaybackSpeed(item.value)
                                     } label: {
                                         Text(item.label)
                                             .font(.system(size: 12, weight: .semibold))
@@ -194,8 +192,8 @@ struct ToolsSheetView: View {
                     }
                 }
 
-                // Browser Mode (Mobile / Desktop)
-                sectionCard(title: "โหมดหน้าเว็บ (Mobile / Desktop)", badge: settings.userAgentMode.uppercased()) {
+                // Browser Fallback Mode (Mobile / Desktop)
+                sectionCard(title: "โหมดหน้าเว็บสำรอง (Web Fallback UA)", badge: settings.userAgentMode.uppercased()) {
                     HStack(spacing: 8) {
                         uaModeBtn("Auto", subtitle: "แนะนำ", mode: "auto")
                         uaModeBtn("Desktop", subtitle: "ไม่เด้งไปแอป", mode: "desktop")
@@ -207,7 +205,7 @@ struct ToolsSheetView: View {
                 sectionCard(title: "อัปเดต KONG_TUBE จาก GitHub", badge: "v\(updater.currentVersion) • OTA \(otaManager.installedVersion)") {
                     VStack(alignment: .leading, spacing: 10) {
                         Button {
-                            Task { await browser.syncOTAAndReload() }
+                            Task { await player.syncOTAAndReload() }
                         } label: {
                             HStack {
                                 if otaManager.isUpdating {
@@ -409,7 +407,7 @@ struct ToolsSheetView: View {
     private func uaModeBtn(_ title: String, subtitle: String, mode: String) -> some View {
         let active = settings.userAgentMode == mode
         return Button {
-            browser.setUserAgentMode(mode)
+            player.browser.setUserAgentMode(mode)
         } label: {
             VStack(spacing: 2) {
                 Text(title)
