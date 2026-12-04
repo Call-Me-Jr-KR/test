@@ -983,6 +983,24 @@ enum EcoUserScripts {
             ensureStyle();
           };
 
+          window.__ltSeek = (seconds) => {
+            const target = Math.max(0, Number(seconds) || 0);
+            const player = document.getElementById('movie_player');
+            if (player && typeof player.seekTo === 'function') {
+              try {
+                player.seekTo(target, true);
+              } catch {}
+            }
+            const medias = document.querySelectorAll('audio, video');
+            for (const m of medias) {
+              try {
+                if (Number.isFinite(m.duration) && m.duration > 0) {
+                  m.currentTime = Math.max(0, Math.min(m.duration, target));
+                }
+              } catch {}
+            }
+          };
+
           window.__ltSetSpeed = (rate) => {
             window.__ltConfig.speed = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
             applyAudioAndSpeed();

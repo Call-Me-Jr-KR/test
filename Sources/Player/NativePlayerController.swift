@@ -757,12 +757,17 @@ final class NativePlayerController: ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        guard activeEngine == .nativeAVPlayer, duration > 0 else { return }
+        guard duration > 0 else { return }
         let clamped = max(0, min(duration, seconds))
-        let cm = CMTime(seconds: clamped, preferredTimescale: 600)
-        avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
         playbackProgress = clamped / duration
+
+        if activeEngine == .webFallback {
+            browser.seekTo(seconds: clamped)
+        } else {
+            let cm = CMTime(seconds: clamped, preferredTimescale: 600)
+            avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
         publishNowPlaying()
     }
 

@@ -256,12 +256,18 @@ struct NowPlayingSheetView: View {
                         get: { isDraggingSlider ? dragTime : player.currentTime },
                         set: { newVal in
                             dragTime = newVal
+                            if !isDraggingSlider {
+                                player.seek(to: newVal)
+                            }
                         }
                     ),
                     in: 0...max(1, player.duration),
                     onEditingChanged: { editing in
-                        isDraggingSlider = editing
-                        if !editing {
+                        if editing {
+                            dragTime = player.currentTime
+                            isDraggingSlider = true
+                        } else {
+                            isDraggingSlider = false
                             player.seek(to: dragTime)
                         }
                     }

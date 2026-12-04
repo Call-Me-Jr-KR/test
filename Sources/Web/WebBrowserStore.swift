@@ -784,6 +784,12 @@ final class WebBrowserStore: NSObject, ObservableObject {
         webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('\(cmd)');", completionHandler: nil)
     }
 
+    func seekTo(seconds: Double) {
+        let clamped = max(0, seconds)
+        let formatted = String(format: "%.2f", clamped)
+        webView.evaluateJavaScript("window.__ltSeek && window.__ltSeek(\(formatted));", completionHandler: nil)
+    }
+
     // MARK: - Playlist Control
 
     func saveCurrentSong() {
