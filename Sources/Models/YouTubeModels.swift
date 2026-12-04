@@ -52,6 +52,7 @@ struct ExtractedStream: Equatable {
     let hlsUrl: URL?
     let audioUrl: URL?
     let muxedVideoUrl: URL?
+    let adaptiveVideoUrl: URL?
     let userAgent: String
     let sourceClient: String
 

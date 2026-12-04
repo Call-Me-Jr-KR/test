@@ -133,6 +133,9 @@ final class NativePlayerController: ObservableObject {
         setupAudioSessionCallbacks()
         setupAVPlayerObservers()
         setupWebFallbackCallbacks()
+        downloadManager.onStatusToast = { [weak self] msg in
+            self?.showToast(msg)
+        }
     }
 
     // MARK: - Setup Observers & Callbacks

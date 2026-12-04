@@ -24,6 +24,7 @@ enum YouTubeNativeService {
 
     private struct InnertubeClientSpec {
         let name: String
+        let clientId: String
         let version: String
         let userAgent: String
         let extraClientFields: [String: Any]
@@ -32,6 +33,7 @@ enum YouTubeNativeService {
     private static let builtInClients: [InnertubeClientSpec] = [
         InnertubeClientSpec(
             name: "IOS",
+            clientId: "5",
             version: "20.10.4",
             userAgent: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
             extraClientFields: [
@@ -43,6 +45,7 @@ enum YouTubeNativeService {
         ),
         InnertubeClientSpec(
             name: "ANDROID_VR",
+            clientId: "28",
             version: "1.60.19",
             userAgent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             extraClientFields: [
@@ -296,6 +299,7 @@ enum YouTubeNativeService {
             specs.append(
                 InnertubeClientSpec(
                     name: c.clientName,
+                    clientId: c.clientName == "ANDROID_VR" ? "28" : "5",
                     version: c.clientVersion,
                     userAgent: c.userAgent ?? webUA,
                     extraClientFields: extras
@@ -314,13 +318,14 @@ enum YouTubeNativeService {
         return nil
     }
 
-    /// Prefers a client that returns a direct downloadable muxed MP4 file (e.g. ANDROID_VR)
-    /// so iOS URLSession can download MP4 directly without HLS transcoding.
-    static func extractDirectMP4Stream(
+    /// Tries Innertube clients (preferring ANDROID_VR first for direct 200 OK downloads) and
+    /// actively probes the media URL with a real HTTP GET so 403 PO-token URLs are skipped automatically.
+    static func extractVerifiedDownloadStream(
         videoId: String,
+        wantVideo: Bool,
         otaClients: [OTAInnertubeClient]? = nil
     ) async -> ExtractedStream? {
-        var orderedClients = builtInClients.sorted { lhs, rhs in
+        var specs = builtInClients.sorted { lhs, rhs in
             if lhs.name == "ANDROID_VR" { return true }
             if rhs.name == "ANDROID_VR" { return false }
             return false
@@ -332,9 +337,10 @@ enum YouTubeNativeService {
             if let os = c.osName { extras["osName"] = os }
             if let osVer = c.osVersion { extras["osVersion"] = osVer }
             if let sdk = c.androidSdkVersion { extras["androidSdkVersion"] = sdk }
-            orderedClients.append(
+            specs.append(
                 InnertubeClientSpec(
                     name: c.clientName,
+                    clientId: c.clientName == "ANDROID_VR" ? "28" : "5",
                     version: c.clientVersion,
                     userAgent: c.userAgent ?? webUA,
                     extraClientFields: extras
@@ -342,16 +348,60 @@ enum YouTubeNativeService {
             )
         }
 
-        var fallback: ExtractedStream? = nil
-        for spec in orderedClients {
-            if let extracted = await requestPlayerStream(videoId: videoId, spec: spec) {
-                if extracted.muxedVideoUrl != nil {
+        var unverifiedFallback: ExtractedStream? = nil
+        for spec in specs {
+            guard let extracted = await requestPlayerStream(videoId: videoId, spec: spec) else { continue }
+            if unverifiedFallback == nil { unverifiedFallback = extracted }
+
+            if wantVideo {
+                if let mux = extracted.muxedVideoUrl,
+                   await isDownloadableURL(mux, userAgent: extracted.userAgent) {
                     return extracted
                 }
-                if fallback == nil { fallback = extracted }
+                if let vUrl = extracted.adaptiveVideoUrl, let aUrl = extracted.audioUrl,
+                   await isDownloadableURL(vUrl, userAgent: extracted.userAgent),
+                   await isDownloadableURL(aUrl, userAgent: extracted.userAgent) {
+                    return extracted
+                }
+                if let hls = extracted.hlsUrl,
+                   await isDownloadableURL(hls, userAgent: extracted.userAgent) {
+                    return extracted
+                }
+            } else {
+                if let aUrl = extracted.audioUrl,
+                   await isDownloadableURL(aUrl, userAgent: extracted.userAgent) {
+                    return extracted
+                }
+                if let hls = extracted.hlsUrl,
+                   await isDownloadableURL(hls, userAgent: extracted.userAgent) {
+                    return extracted
+                }
             }
         }
-        return fallback
+        return unverifiedFallback
+    }
+
+    private static func isDownloadableURL(_ url: URL, userAgent: String) async -> Bool {
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 6
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        if let (_, resp) = try? await URLSession.shared.data(for: req),
+           let http = resp as? HTTPURLResponse,
+           (200...299).contains(http.statusCode) {
+            return true
+        }
+        // Some CDNs reject HEAD; verify with a tiny full-stream-like range probe beyond 1MB or byte 0
+        var getReq = URLRequest(url: url)
+        getReq.httpMethod = "GET"
+        getReq.timeoutInterval = 6
+        getReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        getReq.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        if let (_, resp) = try? await URLSession.shared.data(for: getReq),
+           let http = resp as? HTTPURLResponse {
+            return http.statusCode == 200 || http.statusCode == 206
+        }
+        return false
     }
 
     private static func requestPlayerStream(videoId: String, spec: InnertubeClientSpec) async -> ExtractedStream? {
@@ -372,7 +422,15 @@ enum YouTubeNativeService {
             "racyCheckOk": true
         ]
 
-        guard let root = try? await postInnertube(url: playerURL, body: body, userAgent: spec.userAgent) as? [String: Any],
+        guard let root = try? await postInnertube(
+            url: playerURL,
+            body: body,
+            userAgent: spec.userAgent,
+            extraHeaders: [
+                "X-YouTube-Client-Name": spec.clientId,
+                "X-YouTube-Client-Version": spec.version
+            ]
+        ) as? [String: Any],
               let playability = root["playabilityStatus"] as? [String: Any],
               (playability["status"] as? String) == "OK",
               let streamingData = root["streamingData"] as? [String: Any] else {
@@ -398,6 +456,18 @@ enum YouTubeNativeService {
             return (url, bitrate)
         }.sorted { $0.bitrate > $1.bitrate }
 
+        // Best adaptive H.264 video/mp4 stream (<= 720p) for lossless AVFoundation MP4 muxing
+        let adaptiveVideoCandidates = adaptive.compactMap { fmt -> (url: URL, height: Int)? in
+            guard let urlStr = fmt["url"] as? String,
+                  let url = URL(string: urlStr),
+                  let mime = (fmt["mimeType"] as? String)?.lowercased(),
+                  mime.hasPrefix("video/mp4"),
+                  mime.contains("avc1") else { return nil }
+            let height = (fmt["height"] as? Int) ?? 0
+            guard height > 0, height <= 720 else { return nil }
+            return (url, height)
+        }.sorted { $0.height > $1.height }
+
         // Best muxed MP4 fallback (video + audio)
         let formats = (streamingData["formats"] as? [[String: Any]]) ?? []
         let mp4Candidates = formats.compactMap { fmt -> (url: URL, height: Int)? in
@@ -411,6 +481,7 @@ enum YouTubeNativeService {
 
         let audioUrl = m4aCandidates.first?.url
         let muxedUrl = mp4Candidates.first?.url
+        let adaptiveVideoUrl = adaptiveVideoCandidates.first?.url
 
         guard hlsUrl != nil || audioUrl != nil || muxedUrl != nil else {
             return nil
@@ -425,6 +496,7 @@ enum YouTubeNativeService {
             hlsUrl: hlsUrl,
             audioUrl: audioUrl,
             muxedVideoUrl: muxedUrl,
+            adaptiveVideoUrl: adaptiveVideoUrl,
             userAgent: spec.userAgent,
             sourceClient: spec.name
         )
@@ -432,13 +504,21 @@ enum YouTubeNativeService {
 
     // MARK: - HTTP Helper
 
-    private static func postInnertube(url: URL, body: [String: Any], userAgent: String) async throws -> Any {
+    private static func postInnertube(
+        url: URL,
+        body: [String: Any],
+        userAgent: String,
+        extraHeaders: [String: String] = [:]
+    ) async throws -> Any {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 12
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("th-TH,th;q=0.9,en-US;q=0.8", forHTTPHeaderField: "Accept-Language")
+        for (k, v) in extraHeaders {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: body, options: [])
 
         let (data, response) = try await URLSession.shared.data(for: req)

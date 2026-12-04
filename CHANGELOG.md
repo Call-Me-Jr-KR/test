@@ -25,7 +25,8 @@
   - ย้ายสถานีวิทยุ 24 ชม. 9 สถานี, ช่องกรอกลิงก์สตรีมตรง (MP3/AAC/Icecast/M3U8), และการเปิดไฟล์เพลงจากแอป Files (`MP3/M4A/FLAC/WAV`) มาเล่นผ่าน Native `AVPlayer` เต็มรูปแบบ
 
 - **ระบบดาวน์โหลดเพลง & วิดีโอเก็บไว้ฟังออฟไลน์ (`DownloadManager.swift`, `DownloadsSheetView.swift`)**
-  - ดาวน์โหลดจาก YouTube เป็น **ไฟล์เสียง (`.m4a` AAC 128kbps)** หรือ **ไฟล์วิดีโอ (`.mp4`)** ได้จากเมนู 3 จุดบนการ์ดหน้า Home และจากหน้า Full Player
+  - ดาวน์โหลดจาก YouTube เป็น **ไฟล์เสียง (`.m4a` AAC 128kbps)** หรือ **ไฟล์วิดีโอ (`.mp4` — รองรับทั้งสตรีม muxed ตรงและรวมภาพ H.264 720p + เสียง AAC ด้วย `AVMutableComposition` แบบ lossless)** พร้อมตรวจสอบลิงก์สตรีมก่อนโหลดจริงและย้ายไฟล์ชั่วคราวแบบ synchronous ภายใน `URLSession.downloadTask` (แก้บั๊ก iOS ลบไฟล์ temp ก่อนย้าย)
+  - ดาวน์โหลดจากแท็บ **Browser** แนบ `Cookie` จริงจาก `WKWebView` + `Referer` + `Origin` + `User-Agent` และแสดง Toast แจ้งผลสำเร็จ/ข้อผิดพลาดทันทีบนหน้าจอ
   - มีหน้า **`ไฟล์ที่ดาวน์โหลด`** แยกหมวดหมู่ชัดเจนระหว่างแท็บ **`YouTube`** และแท็บ **`Browser`** พร้อมแยกโฟลเดอร์เก็บไฟล์จริงในแอป **Files**:
     - `On My iPhone → KONG_TUBE → Downloads → YouTube`
     - `On My iPhone → KONG_TUBE → Downloads → Browser`
