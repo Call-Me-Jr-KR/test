@@ -5,35 +5,35 @@
 <h1 align="center">KONG_TUBE iOS 🦍🎧</h1>
 
 <p align="center">
-  <strong>เบราว์เซอร์เปิดเพลง & ดูวิดีโอไร้โฆษณา สไตล์ YouTube สำหรับ iPhone / iPad</strong><br/>
-  ออกแบบเฉพาะสำหรับสายเล่นเกมและฟังเพลงยาว ๆ — เล่นพร้อมเกมไม่ตัด, จอดำ OLED ประหยัดแบต, คุมเสียงละเอียด 1% และอัปเดตสด OTA จาก GitHub ได้ทันที
+  <strong>แอปค้นหา & เล่นเพลง/วิดีโอ YouTube แบบ Native ไร้โฆษณา สำหรับ iPhone / iPad</strong><br/>
+  ออกแบบเฉพาะสำหรับสายเล่นเกมและฟังเพลงยาว ๆ — เล่นผ่าน Native AVPlayer ปิดจอไม่ดับ, เปลี่ยนเพลงทันทีไม่หมุนค้าง, เล่นพร้อมเกมไม่ตัด, จอดำ OLED ประหยัดแบต และคุมเสียงละเอียด 1%
 </p>
 
 ---
 
 ## ✨ ฟีเจอร์หลักทั้งหมด
 
-### 🎨 UX / UI สไตล์ YouTube แท้
-- โทนสี **YouTube Pure Dark (`#0F0F0F`)** ตัดด้วย **แดงกอริลลา (`#F9243C`)** ซ่อนแถบ URL รกตาและซ่อนแถบล่างของเว็บ YouTube ไม่ให้ซ้อนกัน 2 ชั้น
-- **Floating Mini-Player** พร้อมเส้น Progress สีแดงเรียลไทม์ + **Bottom Tab Bar 4 แท็บ** (`Home`, `Radio`, `Library`, `Menu`) สลับจัดการเพลย์ลิสต์หรือตั้งค่าได้โดยเพลงไม่สะดุด
-- **สลับ `📺 Video HD` ↔ `🎧 Audio-Only` ใน 1 แตะ** — ดูวิดีโอ HD เต็มจอ / จอลอย `PiP` แบบไม่มีโฆษณา หรือสลับเป็นโหมดฟังเสียงล้วน (144p Audio Stream) เพื่อประหยัดแบตสูงสุด
+### 🚀 Native YouTube Search + Native AVPlayer (พร้อม WebView Fallback อัตโนมัติ)
+- **ค้นหาวิดีโอแบบ Native SwiftUI** — ดึงผลการค้นหา, คำแนะนำอัตโนมัติ (Autocomplete), หมวดหมู่เพลงแนะนำ (`เพลงไทยฮิต`, `สากลฮิต`, `Lo-Fi`, `Gaming / EDM`, `K-Pop`, `Hip-Hop`, `Live 24 ชม.`) และ **ประวัติการฟังล่าสุด** แสดงผลเป็นการ์ด Native ลื่นและเบา ไม่มีโฆษณาในฟีด
+- **เล่นผ่าน Native `AVPlayer` เป็นหลัก:**
+  - **ปิดจอ / สลับแอปเล่นต่อ 100%** พร้อมปกเพลงและแถบเลื่อนเวลาบนหน้าจอล็อก
+  - **Preload เพลงถัดไปล่วงหน้า** เปลี่ยนเพลงทันทีไม่หมุนรอ
+  - **สลับ `📺 Video HD` ↔ `🎧 Audio-Only` ใน 1 แตะ** — โหมด Audio ดึงสตรีมเสียง M4A 128kbps ล้วนประหยัดแบตสูงสุด โหมด HD เล่นสตรีม HLS พร้อม **Fullscreen HD / PiP / AirPlay** แท้
+- **Auto-Fallback + KONG SHIELD 5 ชั้น:** หากวิดีโอใดดึงสตรีมตรงไม่ได้ (หรือเปิดลิงก์เว็บอื่น เช่น SoundCloud) แอปจะสลับไปเล่นผ่าน `WKWebView` พร้อมระบบบล็อกโฆษณา **KONG SHIELD** และ **Leak Lab** ให้อัตโนมัติ
 
-### 🛡️ KONG SHIELD — ระบบบล็อกโฆษณา 5 ชั้น + ตรวจจับโฆษณาหลุดอัตโนมัติ (Leak Lab)
-- **Layer 1 — Deep YouTube JSON API Pruner:** ตัด `adPlacements`, `playerAds`, `adSlots`, `endscreen` ออกจากข้อมูลสตรีม YouTube / YT Music ตั้งแต่ก่อนเล่น (ไม่มีโฆษณาต้นคลิป กลางคลิป และหลังจบคลิป)
-- **Layer 2 — Native WebKit C++ Content Blocker:** บล็อก 80+ เครือข่ายโฆษณาและตัวติดตามระดับ Native ของ Apple กินแบตแทบเป็น 0%
-- **Layer 3 — Post-Roll & Anti-AdBlock Killer:** ลบหน้าโฆษณาคั่น *"Visit Advertiser"*, การ์ด Endscreen หลังจบวิดีโอ, และหน้าต่างแจ้งเตือนบังคับปิด AdBlock พร้อมข้ามโฆษณา 16x ทุก 0.45 วิ
-- **Layer 4 — Cosmetic & Annoyance Cleaner:** ซ่อนแบนเนอร์ Premium, แถบ Cookie และมีสวิตช์ซ่อน YouTube Shorts (เลือกความแรงได้ 3 ระดับ: `Standard` / `Aggressive` / `Nuclear`)
-- **Layer 5 — 🔍 Leak Lab (ตรวจจับโฆษณาหลุดอัตโนมัติ):**
-  - สแกนหาโฆษณาแบบใหม่ที่หลุดรอดการบล็อก (`DOM-AD`, `SPONSOR-BADGE`, `VIDEO-LEAK`, `NET-LEAK`) แล้วเก็บลิสต์พร้อม CSS Selector / โดเมนไว้ให้
-  - กด **`⚡ บล็อกเลย`** เพื่อบล็อกโฆษณาหลุดนั้นได้ทันที หรือกด **`ก๊อปรายงาน / แชร์ JSON`** ส่งกลับมาอัปเดตฐานข้อมูลต่อได้
+### 🎵 เพลย์ลิสต์, วิทยุ 24 ชม. & ฟีเจอร์สำหรับสายเกม
+- **เล่นเพลงพร้อมเกมมือถือไม่ตัด (`● GameMix`):** ใช้ `AVAudioSession (.playback + .mixWithOthers)` เปิด RoV / PUBG / Genshin พร้อมฟังเพลงและปิดจอก็ยังเล่นต่อได้ *(หรือสลับเป็น `○ LockCtrl` เพื่อแสดงปุ่มคุมเต็มรูปแบบบนหน้าจอล็อก)*
+- **หลายเพลย์ลิสต์ (`Library`):** เก็บเพลงจาก YouTube / Radio / URL, เล่นต่ออัตโนมัติ, `Shuffle`, `Repeat`, ลากเรียงลำดับ และปัดลบ
+- **Import เพลย์ลิสต์ YouTube ทีเดียวทั้งลิสต์** + **Export / Import `playlists.json`** ย้ายเพลย์ลิสต์ข้ามเครื่องระหว่าง **Windows ↔ iPhone** ได้
+- **KONG_TUBE Radio แบบ Native:** สถานีวิทยุสตรีมตรง 24 ชม. (SomaFM, Nightride FM, Radio Paradise), ลิงก์สตรีมตรง (MP3/AAC/Icecast/M3U8) และเปิดไฟล์เพลงใน iPhone จากแอป Files (`MP3 / M4A / FLAC / WAV`)
+- **แถบเลื่อนปรับเสียงแนวตั้งละเอียดทีละ 1% (`🔊 XX%`)** พร้อมปุ่ม `+` / `−` และ **Mute**
+- **โหมดจอดำ OLED (`Blackout / Pocket Mode`):** ดับพิกเซลจอ OLED เป็นสีดำสนิท ลดแสงจออัตโนมัติ คืนแสงเมื่อสลับแอป และกดค้างเพื่อปลดล็อกกันมือลั่น
+- **Sleep Timer** (`15 / 30 / 45 / 60 นาที` หรือ `จบเพลงนี้`), **ปรับความเร็ว (`0.50x – 2.00x`)**, **ล้างแคชคืน RAM (`Clean`)**
 
-### 🎵 เพลย์ลิสต์ & ฟีเจอร์สำหรับสายเกม
-- **เล่นเพลงพร้อมเกมมือถือไม่ตัด (`● GameMix`):** ใช้ `AVAudioSession (.playback + .mixWithOthers)` เปิด RoV / PUBG / Genshin พร้อมฟังเพลงและปิดจอก็ยังเล่นต่อได้ *(หรือสลับเป็น `○ LockCtrl` เพื่อแสดงปุ่มคุมบนหน้าจอล็อก)*
-- **หลายเพลย์ลิสต์ (`Library`):** ผสมเพลงจาก YouTube, YT Music, SoundCloud และ Radio ในลิสต์เดียวกัน เล่นต่ออัตโนมัติ, `Shuffle`, `Repeat`, ลากเรียงลำดับ และปัดลบ
-- **Import เพลย์ลิสต์ YouTube ทีเดียวทั้งลิสต์** + **Export / Import `playlists.json`** ย้ายเพลย์ลิสต์ข้ามเครื่องระหว่าง **KONG_TUBE Windows ↔ iPhone** ได้
-- **แถบเลื่อนปรับเสียงแนวตั้งละเอียดทีละ 1% (`🔊 XX%`)** พร้อมปุ่ม `+` / `−` และ **Mute เฉพาะเสียงเพลงในแอป**
-- **โหมดจอดำ OLED (`Blackout / Pocket Mode`):** ดับพิกเซลจอ OLED เป็นสีดำสนิท ลดแสงจออัตโนมัติ เหลือเฉพาะปุ่มใหญ่ ๆ และกดค้างเพื่อปลดล็อกกันมือลั่น
-- **Sleep Timer** (`15 / 30 / 45 / 60 นาที` หรือ `จบเพลงนี้`), **ปรับความเร็วเพลง (`0.50x – 2.00x`)**, **สลับโหมด `Auto / Desktop / Mobile`**, **ล้างแคชคืน RAM (`Clean`)**, และ **KONG_TUBE Radio 24 ชม. + เปิดไฟล์เพลงในเครื่อง**
+---
+
+## 📝 บันทึกการอัปเดต
+อ่านรายละเอียดการแก้ไขและปรับปรุงทั้งหมดได้ที่ [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -41,11 +41,11 @@
 
 ### 1. อัปเดตสดในแอปโดยตรง (OTA Hot-Update — ไม่ต้องลง `.ipa` ใหม่!)
 - เข้าแท็บ **`Menu`** หรือ **`KONG SHIELD`** → กด **`อัปเดตสดในแอป (OTA)`**
-- แอปจะดึงไฟล์ล่าสุดจากโฟลเดอร์ [`ota/`](ota/) บน GitHub มาอัปเดตทันทีใน 1 วินาที:
+- แอปจะดึงไฟล์ล่าสุดจากโฟลเดอร์ [`ota/`](ota/) บน GitHub มาอัปเดตทันที:
+  - [`ota/config.json`](ota/config.json) — ค่า Innertube Client (สำหรับ Native `AVPlayer`), User-Agent และ CSS เสริม
   - [`ota/shield-rules.json`](ota/shield-rules.json) — รายชื่อโดเมนและกฎบล็อกโฆษณาเพิ่มเติม
-  - [`ota/kong-patch.js`](ota/kong-patch.js) — สคริปต์แก้ทางโฆษณา YouTube แบบใหม่
-  - [`ota/config.json`](ota/config.json) — ค่า User-Agent และ CSS ซ่อนโฆษณาเพิ่มเติม
-  - [`ota/litetune-radio.html`](ota/litetune-radio.html) — หน้าวิทยุและสถานีใหม่ ๆ
+  - [`ota/kong-patch.js`](ota/kong-patch.js) — สคริปต์แก้ทางโฆษณา YouTube แบบใหม่สำหรับโหมด Web Fallback
+  - [`ota/litetune-radio.html`](ota/litetune-radio.html) — หน้าวิทยุสำรอง
 
 ### 2. อัปเดตเวอร์ชัน `.ipa` เต็ม (GitHub Releases + SideStore / AltStore)
 - **ดาวน์โหลด `.ipa` ล่าสุด:** https://github.com/Call-Me-Jr-KR/test/releases/latest

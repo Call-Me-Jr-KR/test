@@ -1,0 +1,51 @@
+# บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
+
+## v2.0.0 (2026-12-04) — Native YouTube Search + Native AVPlayer Engine
+
+### เปลี่ยนสถาปัตยกรรมหลัก: จากเปิดหน้าเว็บ → ดึงวิดีโอและเล่นแบบ Native
+- **หน้าแรก & ระบบค้นหาแบบ Native (`HomeFeedView.swift`, `YouTubeNativeService.swift`, `YouTubeModels.swift`)**
+  - เปลี่ยนจากการเปิดหน้าเว็บ YouTube ใน `WKWebView` มาเป็นการค้นหาและดึงข้อมูลวิดีโอจาก YouTube Innertube API โดยตรง (`/youtubei/v1/search`, `/youtubei/v1/next`)
+  - แสดงรายการคลิปแบบ Native SwiftUI (รูปปก 16:9, ความยาว / ป้าย `LIVE`, ชื่อคลิป, ชื่อช่อง, ยอดวิว) ลื่นและประหยัด RAM มากกว่าเดิม ไม่มีโฆษณาในฟีด
+  - เพิ่มระบบ **แนะนำคำค้นหาอัตโนมัติ (Autocomplete)** และรองรับการวางลิงก์วิดีโอ YouTube หรือสตรีมตรงเพื่อเปิดเล่นได้ทันที
+  - เพิ่ม **แถบหมวดหมู่เพลงแนะนำ** (`เพลงไทยฮิต`, `สากลฮิต`, `Lo-Fi / ชิล`, `Gaming / EDM`, `K-Pop`, `Hip-Hop`, `Live 24 ชม.`) และ **ประวัติการฟังล่าสุด (`HistoryStore`)** บันทึกในเครื่องอัตโนมัติ
+  - เพิ่มเมนู 3 จุดบนการ์ดคลิปสำหรับกด **เล่นทันที**, **เพิ่มเป็นเพลงถัดไป (Up Next)** และ **บันทึกเข้าเพลย์ลิสต์**
+
+- **ตัวเล่น Native `AVPlayer` + สลับโหมดสำรอง WebView อัตโนมัติ (`NativePlayerController.swift`, `NowPlayingSheetView.swift`)**
+  - ใช้ `AVPlayer` เป็นตัวเล่นหลัก ดึงสตรีมตรงจาก YouTube Innertube แบบหลายชั้น (**OTA Client → `IOS` Client → `ANDROID_VR` Client**)
+  - โหมด **Audio-Only** ดึงสตรีมเสียง **M4A / AAC 128kbps ล้วน** ไม่โหลดภาพวิดีโอ ประหยัดแบตและเน็ตสูงสุด
+  - โหมด **Video HD** เล่นสตรีม **HLS HD** ผ่าน `AVPlayerViewController` รองรับ **Picture-in-Picture (PiP)**, **Fullscreen HD**, และ **AirPlay** แบบ Native แท้
+  - สลับ **`Audio-Only ↔ Video HD`** ได้ใน 1 แตะ โดยเล่นต่อจากวินาทีเดิมทันที
+  - **Auto-Fallback:** หากวิดีโอใดไม่สามารถดึงสตรีมตรงได้ (หรือเปิดลิงก์เว็บอื่น เช่น SoundCloud) แอปจะสลับไปเล่นผ่าน `WKWebView + KONG SHIELD` ให้อัตโนมัติ และปิด `WKWebView` ให้ idle เมื่อกลับมาใช้ `AVPlayer` เพื่อประหยัด RAM
+  - เพิ่มหน้าตัวเล่นเต็มจอ (`NowPlayingSheetView`) แสดงแถบเลื่อนเวลา (Seek), ปุ่ม Shuffle/Repeat/Speed/GameMix/OLED Blackout และรายการ **Up Next** ด้านล่าง
+
+- **หน้าวิทยุและไฟล์เพลงในเครื่องแบบ Native (`RadioNativeView.swift`)**
+  - ย้ายสถานีวิทยุ 24 ชม. 9 สถานี, ช่องกรอกลิงก์สตรีมตรง (MP3/AAC/Icecast/M3U8), และการเปิดไฟล์เพลงจากแอป Files (`MP3/M4A/FLAC/WAV`) มาเล่นผ่าน Native `AVPlayer` เต็มรูปแบบ
+
+---
+
+### แก้ไขปัญหาการเล่นเบื้องหลังและตอนเปลี่ยนเพลง
+- **แก้ปัญหาปิดจอ / ออกจากแอปแล้วเพลงหยุด (`AudioSessionManager.swift`, `NativePlayerController.swift`, `WebBrowserStore.swift`, `EcoUserScripts.swift`)**
+  - ตั้งค่า `avPlayer.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible` ให้เล่นเสียงต่อเนื่องได้ 100% เมื่อปิดหน้าจอหรือสลับแอป
+  - เพิ่ม **Native Silent Audio Keep-Alive** (`AVAudioPlayer` เล่นเสียงเงียบ 0-amplitude ในหน่วยความจำ) พร้อมช่วงเผื่อเวลา 8 วินาทีตอนรอยต่อเปลี่ยนเพลง เพื่อคงสิทธิ์ `UIBackgroundModes: audio` แม้เปิดโหมด `GameMix` (`.mixWithOthers`)
+  - เพิ่มการดัก `willResignActive` / `didEnterBackground` พร้อม `beginBackgroundTask` และตัวแยกแยะระหว่าง *"ผู้ใช้กดหยุดเอง"* กับ *"WebKit สั่งหยุดตอนปิดจอ"* สำหรับโหมด Web Fallback
+  - เพิ่มปกเพลง (`MPMediaItemArtwork`) และแถบเลื่อนเวลาบนหน้าจอล็อก (`changePlaybackPositionCommand`)
+  - แยกคำสั่ง Remote Control `play` / `pause` ออกจาก `playpause` และแก้เงื่อนไขคืนเสียงหลังสายเข้า (`onInterruptionEndedResume`) เพื่อไม่ให้กด Play แล้วกลายเป็นหยุดเพลง
+
+- **แก้ปัญหาจบ 1 เพลงแล้วหมุนนานมาก กว่าจะเล่นเพลงต่อไป (`NativePlayerController.swift`, `ContentBlockerRules.swift`, `EcoUserScripts.swift`, `ota/shield-rules.json`)**
+  - **Preload ล่วงหน้าใน Native `AVPlayer`:** ดึงลิงก์สตรีมของเพลงถัดไปรอไว้ตั้งแต่เพลงปัจจุบันเล่นถึง 65% ทำให้เปลี่ยนเพลงต่อไปทันที (~0.2 วินาที) ไม่หมุนค้าง
+  - **เอากฎบล็อก `googlevideo.com/.*ctier=L` ออก** ซึ่งเดิมไปบล็อกไฟล์สตรีมเสียง/คุณภาพต่ำจริงของ YouTube จนผู้เล่นค้างรอ retry
+  - **หยุดบล็อก `/get_midroll_info` และ `/youtubei/v1/ad_break` ด้วย network error** เปลี่ยนมาดักใน `fetch` + `XMLHttpRequest` แล้วตอบ `200 OK {}` ทันที (0ms) เพื่อไม่ให้ YouTube หมุนรอ ad timeout
+  - **หยุดยิง `setPlaybackQuality('tiny')` ซ้ำทุก 450ms** (เดิมทำให้ player re-buffer วนไม่หยุดเมื่อคลิปไม่มีระดับ `tiny`) และไม่ลบ `endscreen` ออกจาก JSON เพื่อให้ระบบ Auto-Next ทำงานได้ทันที
+
+---
+
+### กู้คืนโค้ดที่เสียหายและแก้บั๊กอื่น ๆ ในโปรเจกต์
+- **กู้คืน 14 ไฟล์ของ KONG_TUBE** ที่ถูกอัปโหลดไฟล์เก่าทับจน GitHub Actions บิลด์พัง (รอบ `#12`–`#15`) กลับมาเข้าชุดกันครบทุกไฟล์
+- **แก้ `UnblockedAdStore.load()`** ให้ตั้งค่า `dateDecodingStrategy = .iso8601` ตรงกับ `save()` (เดิมข้อมูล Leak Lab หายทุกครั้งที่ปิด-เปิดแอป)
+- **แคชไฟล์ Export JSON** ใน `PlaylistSheetView` และ `AdShieldView` ไม่ให้เขียนไฟล์ลงดิสก์ซ้ำทุกครั้งที่ UI รีเฟรช
+- **เพิ่มการตรวจสอบ Regex/ASCII และ Fallback** ใน `ContentBlockerRules` และ `WebBrowserStore` เพื่อไม่ให้กฎ OTA ที่ผิด 1 บรรทัดทำให้ Native AdBlock ดับทั้งหมด
+- **อัปเดต `ota/config.json` และ `ota/manifest.json` (v1.0.1)** รองรับการอัปเดต Innertube Client ผ่าน OTA สดจาก GitHub
+- **ปรับปรุง `BlackoutOverlayView`** ให้แคช `DateFormatter` และคืนความสว่างหน้าจออัตโนมัติเมื่อสลับออกนอกแอป
+- **ปรับปรุง `PlaylistSheetView` & `ToolsSheetView`** ให้ซิงก์ `currentTrackIndex` เมื่อลบ/ย้ายลำดับเพลง และไฮไลต์ปุ่ม Sleep Timer ที่กำลังเลือกอยู่
+- **ปรับปรุง `Resources/Info.plist`** ให้ตรงกับ `project.yml` (เพิ่ม `LSApplicationQueriesSchemes` สำหรับ `sidestore`/`altstore` และใช้ `$(MARKETING_VERSION)`)
+- **ปรับปรุง `.github/workflows/build-ios.yml`** ให้รองรับการ re-run workflow โดยไม่ชน tag Release เดิม
