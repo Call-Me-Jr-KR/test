@@ -10,6 +10,11 @@ struct BlackoutOverlayView: View {
     @State private var isPressingUnlock = false
 
     private let clockTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
     private let dimText = Color.white.opacity(0.45)
     private let dimBorder = Color.white.opacity(0.18)
 
@@ -62,10 +67,10 @@ struct BlackoutOverlayView: View {
                         Image(systemName: browser.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 32))
                             .frame(width: 82, height: 82)
-                            .foregroundColor(Color(red: 74/255, green: 222/255, blue: 128/255).opacity(0.85))
-                            .background(Color(red: 22/255, green: 54/255, blue: 34/255).opacity(0.45))
+                            .foregroundColor(Color(red: 249/255, green: 36/255, blue: 60/255).opacity(0.9))
+                            .background(Color(red: 56/255, green: 20/255, blue: 25/255).opacity(0.55))
                             .clipShape(Circle())
-                            .overlay(Circle().stroke(Color(red: 74/255, green: 222/255, blue: 128/255).opacity(0.4), lineWidth: 1.5))
+                            .overlay(Circle().stroke(Color(red: 249/255, green: 36/255, blue: 60/255).opacity(0.5), lineWidth: 1.5))
                     }
 
                     Button {
@@ -117,11 +122,16 @@ struct BlackoutOverlayView: View {
         .onDisappear {
             UIScreen.main.brightness = savedBrightness
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            UIScreen.main.brightness = savedBrightness
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            savedBrightness = UIScreen.main.brightness
+            UIScreen.main.brightness = min(savedBrightness, 0.08)
+        }
     }
 
     private func timeString(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return f.string(from: date)
+        Self.timeFormatter.string(from: date)
     }
 }

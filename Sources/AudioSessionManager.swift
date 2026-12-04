@@ -6,13 +6,17 @@ import UIKit
 final class AudioSessionManager {
     static let shared = AudioSessionManager()
 
+    var onPlay: (() -> Void)?
+    var onPause: (() -> Void)?
     var onPlayPause: (() -> Void)?
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
     var onInterruptionEndedResume: (() -> Void)?
 
     private var remoteCommandsConfigured = false
+    private var lastMixWithGames: Bool = true
     private let hiddenVolumeView: MPVolumeView
+    private var silentPlayer: AVAudioPlayer?
 
     private init() {
         let view = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
@@ -34,14 +38,28 @@ final class AudioSessionManager {
                 let options = AVAudioSession.InterruptionOptions(rawValue: optionsVal)
                 if options.contains(.shouldResume) {
                     Task { @MainActor in
+                        self?.ensureSessionActive()
                         self?.onInterruptionEndedResume?()
                     }
                 }
             }
         }
+
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.silentPlayer = nil
+                self.configure(mixWithGames: self.lastMixWithGames)
+            }
+        }
     }
 
     func configure(mixWithGames: Bool) {
+        lastMixWithGames = mixWithGames
         let session = AVAudioSession.sharedInstance()
         // .playback supports Bluetooth A2DP & AirPlay natively; .mixWithOthers lets music play alongside mobile games
         let options: AVAudioSession.CategoryOptions = mixWithGames ? [.mixWithOthers] : []
@@ -54,12 +72,49 @@ final class AudioSessionManager {
         setupRemoteCommandsIfNeeded()
     }
 
-    func updateNowPlaying(title: String, isPlaying: Bool) {
+    func ensureSessionActive() {
+        let session = AVAudioSession.sharedInstance()
+        let options: AVAudioSession.CategoryOptions = lastMixWithGames ? [.mixWithOthers] : []
+        do {
+            try session.setCategory(.playback, mode: .default, options: options)
+            try session.setActive(true)
+        } catch {
+            // Best effort
+        }
+    }
+
+    /// Keeps iOS UIBackgroundModes(audio) active so WKWebView WebContent is never suspended
+    /// when locking the screen, switching apps, or transitioning between tracks (even with .mixWithOthers).
+    func startBackgroundKeepAlive() {
+        ensureSessionActive()
+        if silentPlayer == nil {
+            let wav = Self.makeSilentWavData()
+            if let player = try? AVAudioPlayer(data: wav) {
+                player.numberOfLoops = -1
+                player.volume = 0.01
+                player.prepareToPlay()
+                silentPlayer = player
+            }
+        }
+        if silentPlayer?.isPlaying == false {
+            silentPlayer?.play()
+        }
+    }
+
+    func stopBackgroundKeepAlive() {
+        silentPlayer?.stop()
+    }
+
+    func updateNowPlaying(title: String, isPlaying: Bool, duration: Double = 0, elapsed: Double = 0) {
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: title.isEmpty ? "LiteTune" : title,
-            MPMediaItemPropertyArtist: "LiteTune Music Browser",
+            MPMediaItemPropertyTitle: title.isEmpty ? "KONG_TUBE" : title,
+            MPMediaItemPropertyArtist: "KONG_TUBE Music Browser",
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
+        if duration > 0 && duration.isFinite {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, min(duration, elapsed))
+        }
         if let existing = MPNowPlayingInfoCenter.default().nowPlayingInfo {
             for (k, v) in existing where info[k] == nil {
                 info[k] = v
@@ -100,13 +155,25 @@ final class AudioSessionManager {
 
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.onPlayPause?() }
+            Task { @MainActor in
+                if let play = self?.onPlay {
+                    play()
+                } else {
+                    self?.onPlayPause?()
+                }
+            }
             return .success
         }
 
         center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.onPlayPause?() }
+            Task { @MainActor in
+                if let pause = self?.onPause {
+                    pause()
+                } else {
+                    self?.onPlayPause?()
+                }
+            }
             return .success
         }
 
@@ -127,5 +194,39 @@ final class AudioSessionManager {
             Task { @MainActor in self?.onPrevious?() }
             return .success
         }
+    }
+
+    /// Generates an in-memory 1-second 8kHz mono 16-bit PCM WAV buffer of pure digital silence.
+    private static func makeSilentWavData() -> Data {
+        let sampleRate: UInt32 = 8000
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let numSamples: UInt32 = sampleRate
+        let dataSize: UInt32 = numSamples * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let chunkSize: UInt32 = 36 + dataSize
+        let byteRate: UInt32 = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let blockAlign: UInt16 = channels * (bitsPerSample / 8)
+
+        var data = Data(capacity: Int(44 + dataSize))
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        appendLE(chunkSize)
+        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        appendLE(UInt32(16))
+        appendLE(UInt16(1)) // PCM
+        appendLE(channels)
+        appendLE(sampleRate)
+        appendLE(byteRate)
+        appendLE(blockAlign)
+        appendLE(bitsPerSample)
+        data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        appendLE(dataSize)
+        data.append(Data(count: Int(dataSize)))
+        return data
     }
 }

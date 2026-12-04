@@ -88,10 +88,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VER: 1.0.${{ github.run_number }}
         run: |
-          gh release create "v${APP_VER}" KONG_TUBE.ipa apps.json \
-            --title "KONG_TUBE iOS v${APP_VER}" \
-            --notes "KONG_TUBE iOS v${APP_VER} — อัปเดตอัตโนมัติผ่าน GitHub Actions (รองรับ SideStore / AltStore / Sideloadly)" \
-            --latest
+          if gh release view "v${APP_VER}" >/dev/null 2>&1; then
+            gh release upload "v${APP_VER}" KONG_TUBE.ipa apps.json --clobber
+          else
+            gh release create "v${APP_VER}" KONG_TUBE.ipa apps.json \
+              --title "KONG_TUBE iOS v${APP_VER}" \
+              --notes "KONG_TUBE iOS v${APP_VER} — อัปเดตอัตโนมัติผ่าน GitHub Actions (รองรับ SideStore / AltStore / Sideloadly)" \
+              --latest
+          fi
 
       - name: Upload KONG_TUBE.ipa Artifact
         uses: actions/upload-artifact@v4

@@ -44,7 +44,9 @@ final class PlaylistStore: ObservableObject {
     }
 
     var activePlaylist: MusicPlaylist {
-        playlists.first(where: { $0.id == activePlaylistId }) ?? playlists[0]
+        playlists.first(where: { $0.id == activePlaylistId })
+            ?? playlists.first
+            ?? MusicPlaylist(name: "Favorites")
     }
 
     var activePlaylistIndex: Int {
@@ -214,7 +216,14 @@ final class PlaylistStore: ObservableObject {
 
     static func cleanTitle(_ raw: String, fallbackUrl: String) -> String {
         var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for suffix in [" - YouTube Music", " - YouTube", " — LiteTune"] {
+        for suffix in [
+            " - YouTube Music",
+            " - YouTube",
+            " — KONG_TUBE Radio",
+            " — KONG_TUBE",
+            " — LiteTune Radio",
+            " — LiteTune"
+        ] {
             if t.lowercased().hasSuffix(suffix.lowercased()) {
                 t = String(t.dropLast(suffix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
@@ -261,6 +270,39 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(lastUrl, forKey: "lt_lastUrl") }
     }
 
+    // KONG SHIELD — Next-Gen 5-Layer AdBlock Settings
+    /// "standard", "aggressive", "nuclear"
+    @Published var shieldLevel: String {
+        didSet { UserDefaults.standard.set(shieldLevel, forKey: "lt_shieldLevel") }
+    }
+    @Published var ytDeepPruner: Bool {
+        didSet { UserDefaults.standard.set(ytDeepPruner, forKey: "lt_ytDeepPruner") }
+    }
+    @Published var antiAdBlockKiller: Bool {
+        didSet { UserDefaults.standard.set(antiAdBlockKiller, forKey: "lt_antiAdBlock") }
+    }
+    @Published var trackerShield: Bool {
+        didSet { UserDefaults.standard.set(trackerShield, forKey: "lt_trackerShield") }
+    }
+    @Published var annoyanceBlocker: Bool {
+        didSet { UserDefaults.standard.set(annoyanceBlocker, forKey: "lt_annoyanceBlocker") }
+    }
+    @Published var hideYouTubeShorts: Bool {
+        didSet { UserDefaults.standard.set(hideYouTubeShorts, forKey: "lt_hideShorts") }
+    }
+    @Published var customBlockedDomains: [String] {
+        didSet { UserDefaults.standard.set(customBlockedDomains, forKey: "lt_customDomains") }
+    }
+    @Published var customHiddenSelectors: [String] {
+        didSet { UserDefaults.standard.set(customHiddenSelectors, forKey: "lt_customSelectors") }
+    }
+    @Published var leakDetectorEnabled: Bool {
+        didSet { UserDefaults.standard.set(leakDetectorEnabled, forKey: "lt_leakDetector") }
+    }
+    @Published var lifetimeBlockedCount: Int {
+        didSet { UserDefaults.standard.set(lifetimeBlockedCount, forKey: "lt_lifetimeBlocked") }
+    }
+
     init() {
         let d = UserDefaults.standard
         self.audioOnlyEco = d.object(forKey: "lt_audioOnly") as? Bool ?? true
@@ -274,5 +316,41 @@ final class AppSettings: ObservableObject {
         self.playbackSpeed = (savedSpeed >= 0.5 && savedSpeed <= 2.0) ? savedSpeed : 1.0
         self.userAgentMode = d.string(forKey: "lt_uaMode") ?? "auto"
         self.lastUrl = d.string(forKey: "lt_lastUrl") ?? "https://music.youtube.com"
+
+        self.shieldLevel = d.string(forKey: "lt_shieldLevel") ?? "aggressive"
+        self.ytDeepPruner = d.object(forKey: "lt_ytDeepPruner") as? Bool ?? true
+        self.antiAdBlockKiller = d.object(forKey: "lt_antiAdBlock") as? Bool ?? true
+        self.trackerShield = d.object(forKey: "lt_trackerShield") as? Bool ?? true
+        self.annoyanceBlocker = d.object(forKey: "lt_annoyanceBlocker") as? Bool ?? true
+        self.hideYouTubeShorts = d.object(forKey: "lt_hideShorts") as? Bool ?? false
+        self.customBlockedDomains = d.stringArray(forKey: "lt_customDomains") ?? []
+        self.customHiddenSelectors = d.stringArray(forKey: "lt_customSelectors") ?? []
+        self.leakDetectorEnabled = d.object(forKey: "lt_leakDetector") as? Bool ?? true
+        self.lifetimeBlockedCount = d.integer(forKey: "lt_lifetimeBlocked")
+    }
+
+    func applyShieldPreset(_ level: String) {
+        shieldLevel = level
+        adBlockEnabled = true
+        switch level {
+        case "standard":
+            ytDeepPruner = true
+            antiAdBlockKiller = true
+            trackerShield = false
+            annoyanceBlocker = false
+            hideYouTubeShorts = false
+        case "nuclear":
+            ytDeepPruner = true
+            antiAdBlockKiller = true
+            trackerShield = true
+            annoyanceBlocker = true
+            hideYouTubeShorts = true
+        default: // "aggressive"
+            ytDeepPruner = true
+            antiAdBlockKiller = true
+            trackerShield = true
+            annoyanceBlocker = true
+            hideYouTubeShorts = false
+        }
     }
 }

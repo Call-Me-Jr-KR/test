@@ -36,7 +36,7 @@ final class AppUpdater: ObservableObject {
 
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
-        req.setValue("LiteTune-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.setValue("KONG_TUBE-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
 
         do {
@@ -60,7 +60,7 @@ final class AppUpdater: ObservableObject {
             let notes = (json["body"] as? String) ?? ""
             let pageUrl = (json["html_url"] as? String) ?? "https://github.com/\(Self.githubRepo)/releases/latest"
 
-            var ipaUrl = "https://github.com/\(Self.githubRepo)/releases/latest/download/LiteTune.ipa"
+            var ipaUrl = "https://github.com/\(Self.githubRepo)/releases/latest/download/KONG_TUBE.ipa"
             if let assets = json["assets"] as? [[String: Any]],
                let ipaAsset = assets.first(where: { (($0["name"] as? String) ?? "").lowercased().hasSuffix(".ipa") }),
                let dl = ipaAsset["browser_download_url"] as? String {

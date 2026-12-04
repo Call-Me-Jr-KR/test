@@ -31,9 +31,13 @@ final class UnblockedAdStore: ObservableObject {
     }
 
     func load() {
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([DetectedAdLeak].self, from: data) {
+        guard let data = try? Data(contentsOf: fileURL) else { return }
+        let isoDecoder = JSONDecoder()
+        isoDecoder.dateDecodingStrategy = .iso8601
+        if let decoded = try? isoDecoder.decode([DetectedAdLeak].self, from: data) {
             leaks = decoded
+        } else if let legacy = try? JSONDecoder().decode([DetectedAdLeak].self, from: data) {
+            leaks = legacy
         }
     }
 

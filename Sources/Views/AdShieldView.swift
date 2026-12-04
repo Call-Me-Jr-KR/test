@@ -10,6 +10,7 @@ struct AdShieldView: View {
     @State private var pulse = false
     @State private var newDomainText = ""
     @State private var copiedLeakReport = false
+    @State private var exportReportURL: URL? = nil
 
     private let bgDark = Color(red: 11/255, green: 11/255, blue: 14/255)
     private let bgCard = Color(red: 22/255, green: 22/255, blue: 26/255)
@@ -66,9 +67,13 @@ struct AdShieldView: View {
                 }
             }
             .onAppear {
+                exportReportURL = leakStore.leaks.isEmpty ? nil : leakStore.exportReportFileURL()
                 withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) {
                     pulse = true
                 }
+            }
+            .onChange(of: leakStore.leaks) { _ in
+                exportReportURL = leakStore.leaks.isEmpty ? nil : leakStore.exportReportFileURL()
             }
         }
         .preferredColorScheme(.dark)
@@ -349,7 +354,7 @@ struct AdShieldView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
 
-                        if let fileUrl = leakStore.exportReportFileURL() {
+                        if let fileUrl = exportReportURL {
                             ShareLink(item: fileUrl) {
                                 Label("แชร์ JSON", systemImage: "square.and.arrow.up")
                                     .font(.system(size: 11, weight: .semibold))

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>LiteTune Radio</title>
+<title>KONG_TUBE Radio</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   body {
@@ -107,7 +107,7 @@
 </head>
 <body>
   <div class="header">
-    <h1>LiteTune Radio</h1>
+    <h1>KONG_TUBE Radio</h1>
     <span class="badge">Ultra-Light Audio</span>
   </div>
 
@@ -176,7 +176,7 @@ function playStation(i) {
   audio.play().catch(() => {});
   nowTitle.textContent = s.name;
   nowSub.textContent = s.desc + " • Direct Stream";
-  document.title = s.name + " — LiteTune Radio";
+  document.title = s.name + " — KONG_TUBE Radio";
   renderStations();
   renderPlaylist();
 }
@@ -201,7 +201,7 @@ function playLocal(i) {
   audio.play().catch(() => {});
   nowTitle.textContent = f.name;
   nowSub.textContent = `Local File (${i + 1}/${localFiles.length})`;
-  document.title = f.name + " — LiteTune";
+  document.title = f.name + " — KONG_TUBE";
   renderStations();
   renderPlaylist();
 }
@@ -237,7 +237,7 @@ document.getElementById("playCustomBtn").onclick = () => {
   audio.play().catch(() => {});
   nowTitle.textContent = "Custom Stream";
   nowSub.textContent = url;
-  document.title = "Custom Stream — LiteTune";
+  document.title = "Custom Stream — KONG_TUBE";
   renderStations();
   renderPlaylist();
 };
