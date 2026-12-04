@@ -1,5 +1,15 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v2.1.2 (2026-12-04) — Fix Stuck "กำลังเชื่อมต่อสตรีม..." & Web Fallback Auto-Start
+- **แก้ปัญหาค้าง `"กำลังเชื่อมต่อสตรีม..."` / จอดำเวลาเล่นวิดีโอ (`WebBrowserStore.swift`, `EcoUserScripts.swift`, `NativePlayerController.swift`, `YouTubeNativeService.swift`, `ContentBlockerRules.swift`, `PlaylistModels.swift`, `AudioSessionManager.swift`, `NowPlayingSheetView.swift`)**:
+  - **รีเซ็ต `userRequestedPause` ก่อนสลับเข้า Web Fallback (`prepareForWebFallback`)**: แก้บั๊กที่ `stopAndIdle()` ตั้งค่า `userRequestedPause = true` ค้างไว้ ทำให้ `didFinish` ไม่ยอม kickstart สั่งเล่นวิดีโอ
+  - **ป้องกัน `EcoUserScripts` เข้าใจผิดว่าผู้ใช้กด Pause ระหว่างโหลดวิดีโอ**: เพิ่มตัวติดตาม `hasPlayedOnce` เพื่อไม่ให้ event `pause` ภายในของ YouTube ตอนโหลดเริ่มต้นตั้ง `userPaused = true` พร้อมสั่ง auto-play ทันทีเมื่อ `canplay`/`loadeddata` ทั้งตอนเปิดหน้าจอและตอนล็อกหน้าจอ
+  - **เปลี่ยน `LiteWebViewRepresentable` เป็น `WebViewHostContainer` แบบ Frame-based (`layoutSubviews`)**: ตัดปัญหา Auto Layout ของ `WKWebView` ชนกันตอนย้ายระหว่าง Sheet / แท็บ จนกรอบวิดีโอหดเป็น 0×0 หรือจอดำ
+  - **เพิ่มเกราะกันบล็อกโดเมน/ตัวซ่อนหลัก (`ContentBlockerRules`, `AppSettings`)**: ป้องกันกฎ Custom Blocked Domains หรือ Custom CSS Selectors เก่าที่เคยบันทึกไว้ไม่ให้เผลอบล็อก `youtube.com` / `googlevideo.com` / `ytimg.com` หรือซ่อน `div` / `#movie_player` พร้อมเพิ่ม `didFailProvisionalNavigation` กู้อัตโนมัติหาก Content Blocker ขัดจังหวะและ auto-reload หาก WebContent Process รีเซ็ต
+  - **ปรับปรุง `YouTubeNativeService.extractStream` & `AudioSessionManager`**: ในโหมด Video HD หาก `IOS` ไม่ส่งลิงก์วิดีโอ/HLS จะลองไคลเอนต์ถัดไป (`ANDROID_VR`) ต่อแทนการหยุดทันที, เปิดใช้งาน `AVAudioSession.setActive(true)` ทุกครั้งใน `ensureSessionActive()`, เปลี่ยน `addPeriodicTimeObserver` กลับเป็น `Task { @MainActor in }` และแสดงสถานะการเชื่อมต่อจริงพร้อมปุ่ม **"ลองใหม่"** ใน `NowPlayingSheetView`
+
+---
+
 ## v2.1.1 (2026-12-04) — Fix Video Playback Black Screen & Stall Watchdog
 - **แก้จอวิดีโอดำ / ค้าง `"กำลังเชื่อมต่อสตรีม..."` (`WebBrowserStore.swift`, `EcoUserScripts.swift`, `NativePlayerController.swift`, `WebBrowserTabView.swift`, `NowPlayingSheetView.swift`)**:
   - เพิ่ม `isActiveHost` ใน `LiteWebViewRepresentable` กันไม่ให้แท็บ Browser ที่ซ่อนอยู่ (`opacity(0)`) ดึง `WKWebView` แย่งออกจากหน้า `NowPlayingSheetView` จนจอดำ

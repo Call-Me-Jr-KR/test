@@ -102,6 +102,63 @@ enum ContentBlockerRules {
         "heapanalytics\\.com"
     ]
 
+    /// Core media/playback domains that must NEVER be blocked by user custom rules or OTA rules.
+    /// (Explicit ad subdomains like `ads.youtube.com` or `adservice.google.com` remain allowed to block.)
+    private static let protectedExactDomains: Set<String> = [
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtube-nocookie.com",
+        "youtu.be",
+        "googlevideo.com",
+        "ytimg.com",
+        "i.ytimg.com",
+        "s.ytimg.com",
+        "ggpht.com",
+        "yt3.ggpht.com",
+        "google.com",
+        "www.google.com",
+        "accounts.google.com",
+        "gstatic.com",
+        "www.gstatic.com",
+        "googleapis.com",
+        "youtubei.googleapis.com"
+    ]
+
+    static func isProtectedDomain(_ raw: String) -> Bool {
+        var cleaned = raw
+            .lowercased()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "https://", with: "")
+            .replacingOccurrences(of: "http://", with: "")
+            .split(separator: "/").first.map(String.init) ?? ""
+        if cleaned.hasPrefix("*.") { cleaned = String(cleaned.dropFirst(2)) }
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        if protectedExactDomains.contains(cleaned) { return true }
+        // Never allow blocking any googlevideo.com or ytimg.com CDN subdomain (breaks all video playback!)
+        if cleaned.hasSuffix(".googlevideo.com") || cleaned.hasSuffix(".ytimg.com") || cleaned.hasSuffix(".ggpht.com") {
+            return true
+        }
+        return false
+    }
+
+    static func isUnsafeHiddenSelector(_ raw: String) -> Bool {
+        let sel = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if sel.isEmpty { return true }
+        let forbiddenExact: Set<String> = [
+            "*", "html", "body", "div", "span", "section", "main", "article", "header", "footer",
+            "a", "p", "ul", "li", "img", "iframe", "video", "audio", "canvas", "button",
+            "#movie_player", ".html5-video-player", "video.html5-main-video",
+            "#player", "#player-container", "#player-container-id", ".player-container"
+        ]
+        if forbiddenExact.contains(sel) { return true }
+        if sel.contains("movie_player") || sel.contains("html5-main-video") || sel.contains("html5-video-player") {
+            return true
+        }
+        return false
+    }
+
     static func buildBuiltInShieldJSON(includeTrackers: Bool) -> String {
         buildShieldJSON(includeTrackers: includeTrackers, customDomains: [], otaRules: nil)
     }
@@ -173,6 +230,7 @@ enum ContentBlockerRules {
 
             guard !cleaned.isEmpty,
                   cleaned.contains("."),
+                  !isProtectedDomain(cleaned),
                   cleaned.unicodeScalars.allSatisfy({ allowed.contains($0) }),
                   !seenDomains.contains(cleaned) else { continue }
 

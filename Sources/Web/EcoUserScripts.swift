@@ -114,9 +114,12 @@ enum EcoUserScripts {
           let isAppBackgrounded = false;
           let bgTransitionAt = 0;
           let userPaused = false;
+          let hasPlayedOnce = false;
+          let trackedPlayUrl = '';
           const boundMedia = new WeakSet();
           const reportedLeaks = new Set();
           const reportedMediaUrls = new Set();
+          const GENERIC_HTML_TAGS = new Set(['div', 'span', 'iframe', 'section', 'a', 'p', 'article', 'aside', 'header', 'footer', 'main', 'ul', 'li', 'img', 'video', 'audio', 'body', 'html']);
 
           function postToNative(payload) {
             try {
@@ -716,7 +719,10 @@ enum EcoUserScripts {
                 for (const rawSel of cfg.extraSelectors) {
                   if (typeof rawSel !== 'string') continue;
                   const sel = rawSel.trim();
-                  if (!sel || /[{}<>\\n\\r;]|\\/\\*/.test(sel)) continue;
+                  const selLower = sel.toLowerCase();
+                  if (!sel || sel === '*' || GENERIC_HTML_TAGS.has(selLower) ||
+                      selLower.includes('movie_player') || selLower.includes('html5-main-video') ||
+                      selLower.includes('html5-video-player') || /[{}<>\\n\\r;]|\\/\\*/.test(sel)) continue;
                   try { document.querySelector(sel); } catch { continue; }
                   css += `
                     ${sel} {
@@ -848,6 +854,11 @@ enum EcoUserScripts {
 
           function resumeMediaIfBackgroundInterrupted(m) {
             if (!m || userPaused || inAd || m.ended) return;
+            // Ignore YouTube's internal initial-load pause events BEFORE playback actually starts,
+            // otherwise userPaused gets poisoned to true and blocks kickstart autoplay!
+            if (!hasPlayedOnce && (Number(m.currentTime) || 0) < 0.25) {
+              return;
+            }
             // ONLY auto-resume when app is genuinely backgrounded (native __ltOnAppBackground or realDocHidden)
             // AND within the first 1.8s of entering background (iOS WebKit's native background pause).
             // Never auto-resume Control Center pauses or Lock Screen user Pause taps!
@@ -869,12 +880,18 @@ enum EcoUserScripts {
           function bindMediaEvents() {
             if (!isTopFrame) return;
             if (!isYouTubeHost() && !window.__ltConfig.cleanPlayerMode) return;
+            if (location.href !== trackedPlayUrl) {
+              trackedPlayUrl = location.href;
+              hasPlayedOnce = false;
+            }
             const medias = document.querySelectorAll('audio, video');
             for (const m of medias) {
               if (!boundMedia.has(m)) {
                 boundMedia.add(m);
                 m.addEventListener('ended', notifyTrackEnded);
                 m.addEventListener('playing', () => {
+                  hasPlayedOnce = true;
+                  trackedPlayUrl = location.href;
                   userPaused = false;
                   if (location.href !== lastEndedUrl) {
                     lastEndedUrl = '';
@@ -884,18 +901,19 @@ enum EcoUserScripts {
                 m.addEventListener('pause', () => {
                   resumeMediaIfBackgroundInterrupted(m);
                 });
-                // When next song finishes loading while screen is locked/backgrounded, start it immediately
-                const autoStartInBg = () => {
+                // Auto-start freshly loaded track in Clean Player (foreground) AND locked/backgrounded transitions
+                const autoStartFreshTrack = () => {
                   const isFreshTrack = (Number(m.currentTime) || 0) < 2.0;
                   const hidden = isAppBackgrounded || realDocHidden();
-                  if (isFreshTrack && hidden && !userPaused && !inAd && m.paused && !m.ended) {
+                  const shouldAutoStart = hidden || !!window.__ltConfig.cleanPlayerMode;
+                  if (isFreshTrack && shouldAutoStart && !userPaused && !inAd && m.paused && !m.ended) {
                     try { m.muted = !!window.__ltConfig.muted; } catch {}
                     m.play().catch(() => {});
                   }
                 };
-                m.addEventListener('canplay', autoStartInBg);
-                m.addEventListener('loadeddata', autoStartInBg);
-                m.addEventListener('loadedmetadata', autoStartInBg);
+                m.addEventListener('canplay', autoStartFreshTrack);
+                m.addEventListener('loadeddata', autoStartFreshTrack);
+                m.addEventListener('loadedmetadata', autoStartFreshTrack);
               }
               if ((window.__ltConfig.playlistActive || window.__ltConfig.cleanPlayerMode) && !inAd && Number.isFinite(m.duration) && m.duration > 10) {
                 if (m.currentTime > 0 && (m.duration - m.currentTime) <= 0.65) {
@@ -1269,7 +1287,6 @@ enum EcoUserScripts {
             });
           }
 
-          const GENERIC_HTML_TAGS = new Set(['div', 'span', 'iframe', 'section', 'a', 'p', 'article', 'aside', 'header', 'footer', 'main', 'ul', 'li', 'img', 'video', 'audio', 'body', 'html']);
           function buildCssSelector(el) {
             if (!el || !el.tagName) return '';
             const tag = el.tagName.toLowerCase();

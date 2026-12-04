@@ -352,15 +352,22 @@ enum YouTubeNativeService {
     static func extractStream(
         videoId: String,
         otaClients: [OTAInnertubeClient]? = nil,
-        preferAndroidVR: Bool = false
+        preferAndroidVR: Bool = false,
+        requireVideo: Bool = false
     ) async -> ExtractedStream? {
         let specs = buildDeduplicatedSpecs(otaClients: otaClients, preferAndroidVR: preferAndroidVR)
+        var firstAudioOnlyMatch: ExtractedStream? = nil
         for spec in specs {
             if let extracted = await requestPlayerStream(videoId: videoId, spec: spec) {
-                return extracted
+                if !requireVideo || extracted.preferredUrl(audioOnly: false) != nil {
+                    return extracted
+                }
+                if firstAudioOnlyMatch == nil {
+                    firstAudioOnlyMatch = extracted
+                }
             }
         }
-        return nil
+        return firstAudioOnlyMatch
     }
 
     /// Tries Innertube clients (OTA first, preferring ANDROID_VR for direct 200 OK downloads),

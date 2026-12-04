@@ -452,8 +452,19 @@ final class AppSettings: ObservableObject {
         self.trackerShield = d.object(forKey: "lt_trackerShield") as? Bool ?? true
         self.annoyanceBlocker = d.object(forKey: "lt_annoyanceBlocker") as? Bool ?? true
         self.hideYouTubeShorts = d.object(forKey: "lt_hideShorts") as? Bool ?? false
-        self.customBlockedDomains = d.stringArray(forKey: "lt_customDomains") ?? []
-        self.customHiddenSelectors = d.stringArray(forKey: "lt_customSelectors") ?? []
+        let rawDomains = d.stringArray(forKey: "lt_customDomains") ?? []
+        let safeDomains = rawDomains.filter { !ContentBlockerRules.isProtectedDomain($0) }
+        self.customBlockedDomains = safeDomains
+        if safeDomains.count != rawDomains.count {
+            d.set(safeDomains, forKey: "lt_customDomains")
+        }
+
+        let rawSelectors = d.stringArray(forKey: "lt_customSelectors") ?? []
+        let safeSelectors = rawSelectors.filter { !ContentBlockerRules.isUnsafeHiddenSelector($0) }
+        self.customHiddenSelectors = safeSelectors
+        if safeSelectors.count != rawSelectors.count {
+            d.set(safeSelectors, forKey: "lt_customSelectors")
+        }
         self.leakDetectorEnabled = d.object(forKey: "lt_leakDetector") as? Bool ?? true
         self.lifetimeBlockedCount = d.integer(forKey: "lt_lifetimeBlocked")
     }

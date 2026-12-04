@@ -58,6 +58,7 @@ final class NativePlayerController: ObservableObject {
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var playbackProgress: Double = 0
+    @Published var streamStatusDetail: String = ""
 
     // Playlist playback state
     @Published var playlistPlaybackActive: Bool = false
@@ -233,10 +234,13 @@ final class NativePlayerController: ObservableObject {
             self.currentTime = safeElapsed
             if playing {
                 self.isInTrackTransition = false
+                self.streamStatusDetail = ""
                 self.endTrackTransitionKeepAlive()
                 if safeProgress >= 0.65 {
                     self.preloadNextTrackIfNeeded()
                 }
+            } else if safeDur > 0 {
+                self.streamStatusDetail = ""
             }
             self.publishNowPlaying(enforceRemoteButtons: false)
         }
@@ -254,12 +258,19 @@ final class NativePlayerController: ObservableObject {
             default: break
             }
         }
+        browser.onWebNavigationError = { [weak self] errMsg in
+            guard let self, self.activeEngine == .webFallback else { return }
+            self.isLoadingTrack = false
+            self.isBuffering = false
+            self.streamStatusDetail = "Web Error: \(errMsg)"
+            self.showToast("โหลดหน้าวิดีโอไม่สำเร็จ: \(errMsg)")
+        }
     }
 
     private func setupAVPlayerObservers() {
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            MainActor.assumeIsolated {
+            Task { @MainActor in
                 guard let self, self.activeEngine == .nativeAVPlayer else { return }
                 let sec = CMTimeGetSeconds(time)
                 guard sec.isFinite && sec >= 0 else { return }
@@ -300,6 +311,7 @@ final class NativePlayerController: ObservableObject {
                     self.isPlaying = true
                     self.isBuffering = false
                     self.isLoadingTrack = false
+                    self.streamStatusDetail = ""
                     self.userExplicitlyPaused = false
                     self.isInTrackTransition = false
                     self.nativePlayWatchdogTask?.cancel()
@@ -465,19 +477,23 @@ final class NativePlayerController: ObservableObject {
         }
 
         let otaClients = otaManager.loadConfig()?.innertubeClients
+        let wantAudioOnly = self.settings.audioOnlyEco
+        streamStatusDetail = "กำลังดึงสตรีม YouTube..."
 
         loadTask = Task { [weak self] in
             guard let self else { return }
 
             var extracted: ExtractedStream? = nil
-            if let cached = self.preloadedStream, cached.videoId == video.id, !cached.isExpired {
+            if let cached = self.preloadedStream, cached.videoId == video.id, !cached.isExpired,
+               cached.preferredUrl(audioOnly: wantAudioOnly) != nil {
                 extracted = cached
                 self.preloadedStream = nil
             } else {
                 extracted = await YouTubeNativeService.extractStream(
                     videoId: video.id,
                     otaClients: otaClients,
-                    preferAndroidVR: self.settings.audioOnlyEco
+                    preferAndroidVR: wantAudioOnly,
+                    requireVideo: !wantAudioOnly
                 )
             }
 
@@ -495,6 +511,7 @@ final class NativePlayerController: ObservableObject {
         browser.stopAndIdle()
         activeEngine = .nativeAVPlayer
         currentStream = stream
+        streamStatusDetail = "AVPlayer (\(stream.sourceClient)) • กำลังบัฟเฟอร์..."
 
         if !stream.title.isEmpty {
             nowPlayingTitle = stream.title
@@ -564,14 +581,17 @@ final class NativePlayerController: ObservableObject {
             Task { @MainActor in
                 guard let self, self.activeEngine == .nativeAVPlayer, self.avPlayer.currentItem === observed else { return }
                 if observed.status == .failed {
+                    let errDesc = observed.error?.localizedDescription ?? "Stream failed"
                     if let video = videoForFallback, self.fallbackAttemptedForVideoId != video.id {
                         self.fallbackAttemptedForVideoId = video.id
+                        self.streamStatusDetail = "AVPlayer ขัดข้อง (\(errDesc)) • กำลังสลับสำรอง..."
                         self.fallbackToWebView(for: video)
                     } else {
                         self.isLoadingTrack = false
                         self.isBuffering = false
                         self.isPlaying = false
                         self.isInTrackTransition = false
+                        self.streamStatusDetail = "AVPlayer Error: \(errDesc)"
                         self.endTrackTransitionKeepAlive()
                         AudioSessionManager.shared.stopBackgroundKeepAlive()
                         self.showToast("เล่นสตรีมนี้ไม่สำเร็จ")
@@ -592,11 +612,36 @@ final class NativePlayerController: ObservableObject {
         sourceKind = .youtube
         isLoadingTrack = false
         isBuffering = false
+        streamStatusDetail = "Web Fallback • กำลังโหลดหน้าวิดีโอ..."
         beginTrackTransitionKeepAlive()
-        browser.isWebFallbackActive = true
-        browser.setCleanPlayerMode(true)
-        browser.navigateSmart(video.watchUrl, resetPlaylist: !playlistPlaybackActive)
+        browser.prepareForWebFallback(cleanPlayer: true)
+        let watchUrl = (settings.userAgentMode == "desktop")
+            ? "https://www.youtube.com/watch?v=\(video.id)"
+            : "https://m.youtube.com/watch?v=\(video.id)"
+        browser.navigateSmart(watchUrl, resetPlaylist: !playlistPlaybackActive)
         showToast("สลับไปโหมดวิดีโอสำรอง (Clean Player + Shield)")
+    }
+
+    func retryCurrentPlayback() {
+        if let video = currentVideo {
+            if activeEngine == .nativeAVPlayer && fallbackAttemptedForVideoId != video.id {
+                fallbackAttemptedForVideoId = video.id
+                fallbackToWebView(for: video)
+            } else if activeEngine == .webFallback {
+                streamStatusDetail = "Web Fallback • กำลังโหลดใหม่..."
+                browser.prepareForWebFallback(cleanPlayer: true)
+                let watchUrl = (settings.userAgentMode == "desktop")
+                    ? "https://www.youtube.com/watch?v=\(video.id)"
+                    : "https://m.youtube.com/watch?v=\(video.id)"
+                browser.navigateSmart(watchUrl, resetPlaylist: !playlistPlaybackActive)
+            } else {
+                playVideo(video, fromPlaylist: playlistPlaybackActive, keepExistingQueue: true, recordHistory: false, openPlayer: false, pushToHistory: false)
+            }
+        } else if let station = currentRadioStation {
+            playRadioStation(station, fromPlaylist: playlistPlaybackActive)
+        } else if !currentTrackUrl.isEmpty {
+            playUrl(currentTrackUrl, title: nowPlayingTitle, fromPlaylist: playlistPlaybackActive)
+        }
     }
 
     private func beginTrackTransitionKeepAlive() {
@@ -787,9 +832,9 @@ final class NativePlayerController: ObservableObject {
         nowPlayingTitle = title ?? trimmed
         nowPlayingSubtitle = parsed.host ?? "Web"
         nowPlayingThumbnailUrl = nil
+        streamStatusDetail = "Web Fallback • กำลังโหลดหน้าเว็บ..."
         beginTrackTransitionKeepAlive()
-        browser.isWebFallbackActive = true
-        browser.setCleanPlayerMode(false)
+        browser.prepareForWebFallback(cleanPlayer: false)
         browser.navigateSmart(trimmed, resetPlaylist: !fromPlaylist)
         publishNowPlaying(enforceRemoteButtons: true)
         showFullPlayer = true
@@ -1320,8 +1365,14 @@ final class NativePlayerController: ObservableObject {
 
         preloadingVideoId = targetId
         let otaClients = otaManager.loadConfig()?.innertubeClients
+        let wantAudioOnly = settings.audioOnlyEco
         Task { [weak self] in
-            let extracted = await YouTubeNativeService.extractStream(videoId: targetId, otaClients: otaClients)
+            let extracted = await YouTubeNativeService.extractStream(
+                videoId: targetId,
+                otaClients: otaClients,
+                preferAndroidVR: wantAudioOnly,
+                requireVideo: !wantAudioOnly
+            )
             await MainActor.run {
                 guard let self else { return }
                 if self.preloadingVideoId == targetId {

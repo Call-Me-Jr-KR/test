@@ -309,12 +309,30 @@ struct NowPlayingSheetView: View {
                         .foregroundColor(textMuted)
                 }
             } else {
-                HStack {
+                HStack(spacing: 8) {
                     Circle().fill(crimson).frame(width: 7, height: 7)
-                    Text(isLiveNow ? "LIVE STREAM" : "กำลังเชื่อมต่อสตรีม...")
+                    Text(isLiveNow ? "LIVE STREAM" : (player.streamStatusDetail.isEmpty ? "กำลังเชื่อมต่อสตรีม..." : player.streamStatusDetail))
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(textMuted)
+                        .lineLimit(2)
                     Spacer()
+                    if !isLiveNow && player.sourceKind != .none {
+                        Button {
+                            player.retryCurrentPlayback()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10, weight: .bold))
+                                Text("ลองใหม่")
+                                    .font(.system(size: 10.5, weight: .bold))
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(bgChip)
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                        }
+                    }
                 }
                 .padding(.vertical, 6)
             }

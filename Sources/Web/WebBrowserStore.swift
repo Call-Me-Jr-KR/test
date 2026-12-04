@@ -102,10 +102,12 @@ final class WebBrowserStore: NSObject, ObservableObject {
     var onWebTrackEnded: (() -> Void)? = nil
     var onWebNowPlayingUpdate: ((String, Bool, Double, Double, Double) -> Void)? = nil
     var onWebRemoteCommand: ((String) -> Void)? = nil
+    var onWebNavigationError: ((String) -> Void)? = nil
     var onToast: ((String) -> Void)? = nil
     var isWebFallbackActive: Bool = false
     var cleanPlayerMode: Bool = false
     private var lastExplicitPauseAt: Date = .distantPast
+    private var retriedWithoutBlockerForUrl: String? = nil
 
     init(settings: AppSettings, playlistStore: PlaylistStore, autoLoadInitialUrl: Bool = false) {
         self.settings = settings
@@ -184,6 +186,18 @@ final class WebBrowserStore: NSObject, ObservableObject {
         if let blank = URL(string: "about:blank") {
             webView.load(URLRequest(url: blank))
         }
+    }
+
+    func prepareForWebFallback(cleanPlayer: Bool) {
+        playKickstartTask?.cancel()
+        bgResumeTask?.cancel()
+        stopKeepAliveTask?.cancel()
+        userRequestedPause = false
+        lastExplicitPauseAt = .distantPast
+        isPlaying = false
+        retriedWithoutBlockerForUrl = nil
+        isWebFallbackActive = true
+        setCleanPlayerMode(cleanPlayer)
     }
 
     func setCleanPlayerMode(_ enabled: Bool) {
@@ -460,8 +474,12 @@ final class WebBrowserStore: NSObject, ObservableObject {
 
     func quickBlockLeak(_ leak: DetectedAdLeak) {
         if !leak.domain.isEmpty {
-            addCustomBlockedDomain(leak.domain)
+            guard addCustomBlockedDomain(leak.domain) else { return }
         } else if !leak.selector.isEmpty {
+            guard !ContentBlockerRules.isUnsafeHiddenSelector(leak.selector) else {
+                showToast("ไม่สามารถซ่อน element หลักของหน้าเว็บได้")
+                return
+            }
             if !settings.customHiddenSelectors.contains(leak.selector) {
                 settings.customHiddenSelectors.append(leak.selector)
             }
@@ -512,6 +530,10 @@ final class WebBrowserStore: NSObject, ObservableObject {
               cleaned.contains("."),
               cleaned.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
             showToast("รูปแบบโดเมนไม่ถูกต้อง (เช่น ads.example.com)")
+            return false
+        }
+        if ContentBlockerRules.isProtectedDomain(cleaned) {
+            showToast("ห้ามบล็อกโดเมนหลัก \(cleaned) เพราะจะทำให้เล่นวิดีโอไม่ได้")
             return false
         }
         if !settings.customBlockedDomains.contains(cleaned) {
@@ -1139,7 +1161,7 @@ extension WebBrowserStore: WKNavigationDelegate {
                 AudioSessionManager.shared.startBackgroundKeepAlive()
                 self.playKickstartTask?.cancel()
                 self.playKickstartTask = Task { @MainActor [weak self] in
-                    for delayMs in [250, 800, 1600] {
+                    for delayMs in [250, 800, 1600, 3000] {
                         try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
                         guard let self, !Task.isCancelled, self.isWebFallbackActive, !self.userRequestedPause else { return }
                         if !self.isPlaying {
@@ -1147,6 +1169,44 @@ extension WebBrowserStore: WKNavigationDelegate {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        Task { @MainActor in
+            let failedUrl = webView.url?.absoluteString ?? self.currentUrl
+            // WKErrorDomain code 104 = Frame load interrupted by Content Blocker -> recover automatically on YouTube!
+            if nsErr.domain == "WebKitErrorDomain" && nsErr.code == 104 && self.retriedWithoutBlockerForUrl != failedUrl {
+                self.retriedWithoutBlockerForUrl = failedUrl
+                self.webView.configuration.userContentController.removeAllContentRuleLists()
+                if let url = URL(string: failedUrl), failedUrl.hasPrefix("http") {
+                    self.webView.load(URLRequest(url: url))
+                    return
+                }
+            }
+            if self.isWebFallbackActive {
+                self.onWebNavigationError?(error.localizedDescription)
+            }
+        }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+        Task { @MainActor in
+            if self.isWebFallbackActive {
+                self.onWebNavigationError?(error.localizedDescription)
+            }
+        }
+    }
+
+    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor in
+            if self.isWebFallbackActive {
+                webView.reload()
             }
         }
     }
@@ -1179,36 +1239,49 @@ extension WebBrowserStore: WKUIDelegate {
     }
 }
 
+final class WebViewHostContainer: UIView {
+    weak var hostedWebView: WKWebView?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if let wv = hostedWebView, wv.superview === self, wv.frame != bounds {
+            wv.frame = bounds
+        }
+    }
+}
+
 struct LiteWebViewRepresentable: UIViewRepresentable {
     let webView: WKWebView
     var isActiveHost: Bool = true
 
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
+    func makeUIView(context: Context) -> WebViewHostContainer {
+        let container = WebViewHostContainer()
         container.backgroundColor = .clear
+        container.clipsToBounds = true
         if isActiveHost {
             attachWebView(to: container)
         }
         return container
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: WebViewHostContainer, context: Context) {
         // CRITICAL: Only attach when this representable is the active visible host!
         // Prevents a hidden opacity(0) Browser tab from stealing webView out of NowPlayingSheetView.
-        if isActiveHost && webView.superview !== uiView {
-            attachWebView(to: uiView)
+        if isActiveHost {
+            if webView.superview !== uiView {
+                attachWebView(to: uiView)
+            } else if uiView.bounds.width > 0 && uiView.bounds.height > 0 && webView.frame != uiView.bounds {
+                webView.frame = uiView.bounds
+            }
         }
     }
 
-    private func attachWebView(to container: UIView) {
+    private func attachWebView(to container: WebViewHostContainer) {
         webView.removeFromSuperview()
-        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.translatesAutoresizingMaskIntoConstraints = true
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.hostedWebView = webView
         container.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
     }
 }

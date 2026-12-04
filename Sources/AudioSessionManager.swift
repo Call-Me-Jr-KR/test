@@ -102,7 +102,7 @@ final class AudioSessionManager {
                 try session.setCategory(.playback, mode: .default, options: options)
                 lastConfiguredMix = mixWithGames
             }
-            if activate && !isSessionActive {
+            if activate {
                 try session.setActive(true)
                 isSessionActive = true
             }
@@ -123,10 +123,9 @@ final class AudioSessionManager {
                 try session.setCategory(.playback, mode: .default, options: options)
                 lastConfiguredMix = lastMixWithGames
             }
-            if force || !isSessionActive {
-                try session.setActive(true)
-                isSessionActive = true
-            }
+            // Always activate to recover from silent iOS audio session deactivation
+            try session.setActive(true)
+            isSessionActive = true
         } catch {
             isSessionActive = false
         }
