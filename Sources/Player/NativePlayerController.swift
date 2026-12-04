@@ -42,6 +42,8 @@ final class NativePlayerController: ObservableObject {
 
     @Published var upNextQueue: [YouTubeVideoItem] = []
     @Published var playHistoryStack: [YouTubeVideoItem] = []
+    @Published var activeYouTubePlaylistTitle: String? = nil
+    @Published var activeYouTubePlaylistTracks: [YouTubeVideoItem] = []
 
     @Published var nowPlayingTitle: String = "KONG_TUBE"
     @Published var nowPlayingSubtitle: String = "ค้นหาเพลงหรือวิดีโอ YouTube ไร้โฆษณา"
@@ -254,12 +256,22 @@ final class NativePlayerController: ObservableObject {
     func playVideo(
         _ video: YouTubeVideoItem,
         fromPlaylist: Bool = false,
+        keepExistingQueue: Bool = false,
         recordHistory: Bool = true,
         openPlayer: Bool = false
     ) {
+        if let pid = video.playlistId, !pid.isEmpty {
+            playYouTubePlaylist(playlistId: pid, title: video.title, openPlayer: openPlayer)
+            return
+        }
+
         loadTask?.cancel()
         if !fromPlaylist {
             playlistPlaybackActive = false
+        }
+        if !keepExistingQueue {
+            activeYouTubePlaylistTitle = nil
+            activeYouTubePlaylistTracks = []
         }
         if let prev = currentVideo, prev.id != video.id {
             playHistoryStack.append(prev)
@@ -313,8 +325,8 @@ final class NativePlayerController: ObservableObject {
             if let stream = extracted, let targetUrl = stream.preferredUrl(audioOnly: self.settings.audioOnlyEco) {
                 self.startNativeStream(stream: stream, url: targetUrl, seekTo: 0)
 
-                // Fetch Up-Next related videos in background when not playing a saved playlist
-                if !fromPlaylist {
+                // Fetch Up-Next related videos in background when not playing a saved or YouTube playlist
+                if !fromPlaylist && !keepExistingQueue {
                     let hideShorts = self.settings.hideYouTubeShorts
                     Task { [weak self] in
                         let related = await YouTubeNativeService.fetchRelated(videoId: video.id, hideShorts: hideShorts)
@@ -408,6 +420,76 @@ final class NativePlayerController: ObservableObject {
         showToast("สลับไปโหมดสำรอง WebView + Shield อัตโนมัติ")
     }
 
+    // MARK: - Play YouTube Playlist / Mix Directly via Native AVPlayer
+
+    func playYouTubePlaylist(
+        playlistId: String,
+        title: String? = nil,
+        startVideoId: String? = nil,
+        openPlayer: Bool = false
+    ) {
+        loadTask?.cancel()
+        playlistPlaybackActive = false
+        isLoadingTrack = true
+        showToast("กำลังโหลดเพลย์ลิสต์ YouTube...")
+
+        Task { [weak self] in
+            guard let self else { return }
+            let fetched = await YouTubeNativeService.fetchPlaylistTracks(
+                playlistId: playlistId,
+                initialVideoId: startVideoId
+            )
+
+            guard !fetched.tracks.isEmpty else {
+                self.isLoadingTrack = false
+                self.showToast("ไม่พบเพลงในเพลย์ลิสต์นี้ (อาจตั้งเป็น Private)")
+                return
+            }
+
+            let resolvedTitle = (title?.isEmpty == false) ? title! : fetched.title
+            self.activeYouTubePlaylistTitle = resolvedTitle
+            self.activeYouTubePlaylistTracks = fetched.tracks
+
+            var ordered = fetched.tracks
+            if let startId = startVideoId,
+               let startIdx = ordered.firstIndex(where: { $0.id == startId }),
+               startIdx > 0 {
+                let tail = Array(ordered[startIdx...])
+                let head = Array(ordered[..<startIdx])
+                ordered = tail + head
+            }
+
+            let first = ordered.removeFirst()
+            self.upNextQueue = ordered
+            self.showToast("โหลดสำเร็จ: \(resolvedTitle) (\(fetched.tracks.count) เพลง)")
+            self.playVideo(first, fromPlaylist: false, keepExistingQueue: true, openPlayer: openPlayer)
+        }
+    }
+
+    func saveYouTubePlaylistToLibrary(playlistId: String, fallbackTitle: String) {
+        showToast("กำลังดึงเพลงเข้าคลัง...")
+        Task { [weak self] in
+            guard let self else { return }
+            let fetched = await YouTubeNativeService.fetchPlaylistTracks(playlistId: playlistId)
+            guard !fetched.tracks.isEmpty else {
+                self.showToast("ดึงเพลย์ลิสต์ไม่สำเร็จ (อาจเป็น Private)")
+                return
+            }
+            let plName = fetched.title == "YouTube Playlist" && !fallbackTitle.isEmpty ? fallbackTitle : fetched.title
+            let tracks = fetched.tracks.map { PlaylistTrack(title: $0.title, url: $0.watchUrl) }
+            self.playlistStore.createPlaylist(name: plName, tracks: tracks)
+            self.showToast("บันทึก \"\(plName)\" (\(tracks.count) เพลง) เข้า Library แล้ว!")
+        }
+    }
+
+    func saveActiveYouTubePlaylistToLibrary() {
+        guard !activeYouTubePlaylistTracks.isEmpty else { return }
+        let name = activeYouTubePlaylistTitle ?? "YouTube Playlist"
+        let tracks = activeYouTubePlaylistTracks.map { PlaylistTrack(title: $0.title, url: $0.watchUrl) }
+        playlistStore.createPlaylist(name: name, tracks: tracks)
+        showToast("บันทึก \"\(name)\" (\(tracks.count) เพลง) เข้า Library แล้ว!")
+    }
+
     // MARK: - Play Any URL (YouTube, Direct Stream, or Web Fallback)
 
     func playUrl(_ rawUrl: String, title: String? = nil, fromPlaylist: Bool = false) {
@@ -418,6 +500,12 @@ final class NativePlayerController: ObservableObject {
             if let first = RadioStation.presets.first {
                 playRadioStation(first)
             }
+            return
+        }
+
+        if !fromPlaylist, let playlistId = YouTubeNativeService.extractPlaylistId(from: trimmed) {
+            let startVid = YouTubeNativeService.extractVideoId(from: trimmed)
+            playYouTubePlaylist(playlistId: playlistId, title: title, startVideoId: startVid, openPlayer: true)
             return
         }
 
@@ -659,8 +747,15 @@ final class NativePlayerController: ObservableObject {
         }
 
         if !upNextQueue.isEmpty {
-            let nextVideo = upNextQueue.removeFirst()
-            playVideo(nextVideo, fromPlaylist: false)
+            let nextVideo: YouTubeVideoItem
+            if settings.shuffleEnabled && upNextQueue.count > 1 {
+                let idx = Int.random(in: 0..<upNextQueue.count)
+                nextVideo = upNextQueue.remove(at: idx)
+            } else {
+                nextVideo = upNextQueue.removeFirst()
+            }
+            let keepQueue = (activeYouTubePlaylistTitle != nil)
+            playVideo(nextVideo, fromPlaylist: false, keepExistingQueue: keepQueue)
             return
         }
 

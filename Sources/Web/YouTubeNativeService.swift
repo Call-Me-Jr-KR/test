@@ -94,6 +94,115 @@ enum YouTubeNativeService {
         id.count == 11 && id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
     }
 
+    static func extractPlaylistId(from raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if let url = URL(string: trimmed),
+           let host = url.host?.lowercased(),
+           host.contains("youtube.com") || host.contains("youtu.be"),
+           let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let list = comps.queryItems?.first(where: { $0.name == "list" })?.value,
+           list.count >= 10 {
+            return list
+        }
+
+        // Raw playlist IDs (PL..., OLAK5uy_..., RD..., UU..., LL...)
+        if !trimmed.contains(" "), !trimmed.contains("/"), trimmed.count >= 13,
+           (trimmed.hasPrefix("PL") || trimmed.hasPrefix("OLAK5uy_") || trimmed.hasPrefix("RD") || trimmed.hasPrefix("UU")) {
+            return trimmed
+        }
+        return nil
+    }
+
+    // MARK: - Fetch All Tracks of a YouTube Playlist or Mix (via Innertube /next)
+
+    static func fetchPlaylistTracks(
+        playlistId: String,
+        initialVideoId: String? = nil
+    ) async -> (title: String, tracks: [YouTubeVideoItem]) {
+        var body: [String: Any] = [
+            "playlistId": playlistId,
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "th",
+                    "gl": "TH"
+                ]
+            ]
+        ]
+        if let vid = initialVideoId, isValidVideoId(vid) {
+            body["videoId"] = vid
+        }
+
+        if let root = try? await postInnertube(url: nextURL, body: body, userAgent: webUA) {
+            var playlistTitle = "YouTube Playlist"
+            var tracks: [YouTubeVideoItem] = []
+            var seen = Set<String>()
+            collectPlaylistPanelVideos(from: root, title: &playlistTitle, tracks: &tracks, seen: &seen)
+            if !tracks.isEmpty {
+                return (playlistTitle, tracks)
+            }
+        }
+
+        // Fallback to HTML scraper (YouTubePlaylistImporter)
+        if let imported = try? await YouTubePlaylistImporter.importFromUrl("https://www.youtube.com/playlist?list=\(playlistId)") {
+            let mapped: [YouTubeVideoItem] = imported.tracks.compactMap { t in
+                guard let vid = extractVideoId(from: t.url) else { return nil }
+                return YouTubeVideoItem(id: vid, title: t.title, channel: imported.title)
+            }
+            if !mapped.isEmpty {
+                return (imported.title, mapped)
+            }
+        }
+
+        return ("YouTube Playlist", [])
+    }
+
+    private static func collectPlaylistPanelVideos(
+        from node: Any,
+        title: inout String,
+        tracks: inout [YouTubeVideoItem],
+        seen: inout Set<String>
+    ) {
+        if let dict = node as? [String: Any] {
+            if let pl = dict["playlist"] as? [String: Any],
+               let t = pl["title"] as? String, !t.isEmpty {
+                title = t
+            }
+            if let v = dict["playlistPanelVideoRenderer"] as? [String: Any],
+               let videoId = v["videoId"] as? String,
+               isValidVideoId(videoId),
+               !seen.contains(videoId) {
+                let trackTitle = extractText(v["title"]) ?? videoId
+                let channel = extractText(v["shortBylineText"]) ?? extractText(v["longBylineText"]) ?? ""
+                let duration = extractText(v["lengthText"]) ?? ""
+                let thumb = extractThumbnailUrl(v["thumbnail"]) ?? "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+                seen.insert(videoId)
+                tracks.append(
+                    YouTubeVideoItem(
+                        id: videoId,
+                        title: trackTitle,
+                        channel: channel,
+                        durationText: duration,
+                        viewCountText: "",
+                        isLive: false,
+                        thumbnailUrl: thumb
+                    )
+                )
+                return
+            }
+            for value in dict.values {
+                collectPlaylistPanelVideos(from: value, title: &title, tracks: &tracks, seen: &seen)
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                collectPlaylistPanelVideos(from: item, title: &title, tracks: &tracks, seen: &seen)
+            }
+        }
+    }
+
     // MARK: - Search Videos
 
     static func search(query: String, hideShorts: Bool = false) async throws -> [YouTubeVideoItem] {
@@ -327,6 +436,14 @@ enum YouTubeNativeService {
                 return
             }
 
+            if let pr = (dict["playlistRenderer"] as? [String: Any]) ?? (dict["radioRenderer"] as? [String: Any]),
+               let item = parseClassicPlaylistRenderer(pr),
+               !seen.contains(item.id) {
+                seen.insert(item.id)
+                out.append(item)
+                return
+            }
+
             if let lockup = dict["lockupViewModel"] as? [String: Any],
                let item = parseLockupViewModel(lockup, hideShorts: hideShorts),
                !seen.contains(item.id) {
@@ -372,11 +489,35 @@ enum YouTubeNativeService {
         )
     }
 
+    private static func parseClassicPlaylistRenderer(_ p: [String: Any]) -> YouTubeVideoItem? {
+        guard let playlistId = p["playlistId"] as? String, !playlistId.isEmpty else { return nil }
+        guard let title = extractText(p["title"]), !title.isEmpty else { return nil }
+
+        let channel = extractText(p["shortBylineText"]) ?? extractText(p["longBylineText"]) ?? "YouTube Playlist"
+        let countStr = (p["videoCount"] as? String) ?? extractText(p["videoCountText"]) ?? ""
+        let badge = countStr.isEmpty ? "Playlist" : "\(countStr) เพลง"
+
+        var thumb = extractThumbnailUrl(p["thumbnail"])
+        if thumb == nil, let thumbsArr = p["thumbnails"] as? [[String: Any]], let first = thumbsArr.first {
+            thumb = extractThumbnailUrl(first)
+        }
+
+        return YouTubeVideoItem(
+            id: "pl_\(playlistId)",
+            title: title,
+            channel: channel,
+            durationText: badge,
+            viewCountText: "เพลย์ลิสต์ YouTube",
+            isLive: false,
+            thumbnailUrl: thumb ?? "",
+            playlistId: playlistId
+        )
+    }
+
     private static func parseLockupViewModel(_ lockup: [String: Any], hideShorts: Bool) -> YouTubeVideoItem? {
         guard let contentType = lockup["contentType"] as? String,
-              contentType == "LOCKUP_CONTENT_TYPE_VIDEO",
-              let videoId = lockup["contentId"] as? String,
-              isValidVideoId(videoId) else { return nil }
+              let contentId = lockup["contentId"] as? String,
+              !contentId.isEmpty else { return nil }
 
         let meta = (lockup["metadata"] as? [String: Any])?["lockupMetadataViewModel"] as? [String: Any]
         guard let title = (meta?["title"] as? [String: Any])?["content"] as? String, !title.isEmpty else {
@@ -397,25 +538,61 @@ enum YouTubeNativeService {
             }
         }
 
-        var duration = ""
+        var badgeText = ""
+        var lockupThumb: String? = nil
         if let contentImg = lockup["contentImage"] as? [String: Any] {
-            duration = findDurationBadge(in: contentImg) ?? ""
+            badgeText = findDurationBadge(in: contentImg) ?? ""
+            lockupThumb = findLockupThumbnailUrl(in: contentImg)
         }
-        let isLive = duration.uppercased() == "LIVE" || duration == "สด"
 
-        if hideShorts && isShortDuration(duration) {
+        // Playlist or YouTube Mix card
+        if contentType == "LOCKUP_CONTENT_TYPE_PLAYLIST" || contentType == "LOCKUP_CONTENT_TYPE_MIX" {
+            return YouTubeVideoItem(
+                id: "pl_\(contentId)",
+                title: title,
+                channel: channel.isEmpty ? "YouTube Playlist" : channel,
+                durationText: badgeText.isEmpty ? "Playlist" : badgeText,
+                viewCountText: contentType == "LOCKUP_CONTENT_TYPE_MIX" ? "YouTube Mix" : "เพลย์ลิสต์ YouTube",
+                isLive: false,
+                thumbnailUrl: lockupThumb ?? "",
+                playlistId: contentId
+            )
+        }
+
+        guard contentType == "LOCKUP_CONTENT_TYPE_VIDEO", isValidVideoId(contentId) else { return nil }
+
+        let isLive = badgeText.uppercased() == "LIVE" || badgeText == "สด"
+        if hideShorts && isShortDuration(badgeText) {
             return nil
         }
 
         return YouTubeVideoItem(
-            id: videoId,
+            id: contentId,
             title: title,
             channel: channel,
-            durationText: isLive ? "LIVE" : duration,
+            durationText: isLive ? "LIVE" : badgeText,
             viewCountText: views,
             isLive: isLive,
-            thumbnailUrl: "https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg"
+            thumbnailUrl: lockupThumb ?? "https://i.ytimg.com/vi/\(contentId)/hqdefault.jpg"
         )
+    }
+
+    private static func findLockupThumbnailUrl(in node: Any) -> String? {
+        if let dict = node as? [String: Any] {
+            if let sources = dict["sources"] as? [[String: Any]],
+               let url = sources.last?["url"] as? String,
+               url.hasPrefix("http") {
+                return url
+            }
+            for v in dict.values {
+                if let found = findLockupThumbnailUrl(in: v) { return found }
+            }
+        } else if let arr = node as? [Any] {
+            for item in arr {
+                if let found = findLockupThumbnailUrl(in: item) { return found }
+            }
+        }
+        return nil
     }
 
     private static func findDurationBadge(in node: Any) -> String? {

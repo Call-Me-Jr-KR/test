@@ -1,16 +1,25 @@
 import Foundation
 
 struct YouTubeVideoItem: Identifiable, Codable, Equatable {
-    let id: String // 11-character YouTube videoId
+    let id: String // 11-character YouTube videoId, or "pl_<playlistId>" for playlist cards
     let title: String
     let channel: String
     let durationText: String
     let viewCountText: String
     let isLive: Bool
     var thumbnailUrl: String
+    var playlistId: String? = nil
+
+    var isPlaylist: Bool {
+        if let pid = playlistId, !pid.isEmpty { return true }
+        return false
+    }
 
     var watchUrl: String {
-        "https://www.youtube.com/watch?v=\(id)"
+        if let pid = playlistId, !pid.isEmpty {
+            return "https://www.youtube.com/playlist?list=\(pid)"
+        }
+        return "https://www.youtube.com/watch?v=\(id)"
     }
 
     init(
@@ -20,7 +29,8 @@ struct YouTubeVideoItem: Identifiable, Codable, Equatable {
         durationText: String = "",
         viewCountText: String = "",
         isLive: Bool = false,
-        thumbnailUrl: String? = nil
+        thumbnailUrl: String? = nil,
+        playlistId: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -29,6 +39,7 @@ struct YouTubeVideoItem: Identifiable, Codable, Equatable {
         self.viewCountText = viewCountText
         self.isLive = isLive
         self.thumbnailUrl = thumbnailUrl ?? "https://i.ytimg.com/vi/\(id)/hqdefault.jpg"
+        self.playlistId = playlistId
     }
 }
 

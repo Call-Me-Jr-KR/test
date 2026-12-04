@@ -9,6 +9,9 @@
   - เพิ่มระบบ **แนะนำคำค้นหาอัตโนมัติ (Autocomplete)** และรองรับการวางลิงก์วิดีโอ YouTube หรือสตรีมตรงเพื่อเปิดเล่นได้ทันที
   - เพิ่ม **แถบหมวดหมู่เพลงแนะนำ** (`เพลงไทยฮิต`, `สากลฮิต`, `Lo-Fi / ชิล`, `Gaming / EDM`, `K-Pop`, `Hip-Hop`, `Live 24 ชม.`) และ **ประวัติการฟังล่าสุด (`HistoryStore`)** บันทึกในเครื่องอัตโนมัติ
   - เพิ่มเมนู 3 จุดบนการ์ดคลิปสำหรับกด **เล่นทันที**, **เพิ่มเป็นเพลงถัดไป (Up Next)** และ **บันทึกเข้าเพลย์ลิสต์**
+  - **รองรับ YouTube Playlist & Mix เต็มรูปแบบบนหน้า Home:**
+    - ค้นหาแล้วแสดงการ์ด **Playlist / YouTube Mix** พร้อมป้าย `PLAYLIST` และจำนวนเพลง แตะเพื่อดึงทุกเพลง (สูงสุด 100+ เพลง) เข้าคิวและเล่นต่อเนื่องผ่าน **Native `AVPlayer`** ทันที (รองรับ Shuffle และ Preload เพลงถัดไป)
+    - วางลิงก์ `youtube.com/playlist?list=...` หรือ `watch?v=...&list=...` ในช่องค้นหาหน้า Home เพื่อเริ่มเล่นทั้งเพลย์ลิสต์ได้ทันที พร้อมปุ่ม **เก็บเข้า Library** ใน 1 แตะทั้งจากหน้า Home และหน้า Full Player
 
 - **ตัวเล่น Native `AVPlayer` + สลับโหมดสำรอง WebView อัตโนมัติ (`NativePlayerController.swift`, `NowPlayingSheetView.swift`)**
   - ใช้ `AVPlayer` เป็นตัวเล่นหลัก ดึงสตรีมตรงจาก YouTube Innertube แบบหลายชั้น (**OTA Client → `IOS` Client → `ANDROID_VR` Client**)

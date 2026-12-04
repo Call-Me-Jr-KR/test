@@ -405,21 +405,37 @@ struct NowPlayingSheetView: View {
     private var upNextSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("เพลงถัดไป (UP NEXT)")
+                Text(player.activeYouTubePlaylistTitle ?? "เพลงถัดไป (UP NEXT)")
                     .font(.system(size: 12, weight: .bold))
-                    .tracking(0.8)
+                    .tracking(0.6)
                     .foregroundColor(textMuted)
+                    .lineLimit(1)
                 Spacer()
-                Text("\(player.upNextQueue.count) เพลง")
-                    .font(.system(size: 11))
-                    .foregroundColor(textMuted)
+                if !player.activeYouTubePlaylistTracks.isEmpty {
+                    Button {
+                        player.saveActiveYouTubePlaylistToLibrary()
+                    } label: {
+                        Label("เก็บเข้า Library", systemImage: "tray.and.arrow.down.fill")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(emeraldBg)
+                            .foregroundColor(emeraldFg)
+                            .clipShape(Capsule())
+                    }
+                } else {
+                    Text("\(player.upNextQueue.count) เพลง")
+                        .font(.system(size: 11))
+                        .foregroundColor(textMuted)
+                }
             }
 
             VStack(spacing: 8) {
-                ForEach(player.upNextQueue.prefix(12)) { item in
+                ForEach(player.upNextQueue.prefix(20)) { item in
                     Button {
                         player.upNextQueue.removeAll { $0.id == item.id }
-                        player.playVideo(item, fromPlaylist: false)
+                        let keepQueue = (player.activeYouTubePlaylistTitle != nil)
+                        player.playVideo(item, fromPlaylist: false, keepExistingQueue: keepQueue)
                     } label: {
                         HStack(spacing: 10) {
                             AsyncImage(url: URL(string: item.thumbnailUrl)) { phase in

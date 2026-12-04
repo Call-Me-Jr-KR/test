@@ -347,10 +347,14 @@ struct HomeFeedView: View {
     // MARK: - Native Video Row Card
 
     private func videoRowCard(_ video: YouTubeVideoItem) -> some View {
-        let isCurrent = player.currentVideo?.id == video.id
+        let isCurrent = !video.isPlaylist && player.currentVideo?.id == video.id
         return HStack(spacing: 11) {
             Button {
-                player.playVideo(video, openPlayer: !settings.audioOnlyEco)
+                if let pid = video.playlistId, !pid.isEmpty {
+                    player.playYouTubePlaylist(playlistId: pid, title: video.title, openPlayer: true)
+                } else {
+                    player.playVideo(video, openPlayer: !settings.audioOnlyEco)
+                }
             } label: {
                 HStack(spacing: 11) {
                     ZStack(alignment: .bottomTrailing) {
@@ -361,8 +365,8 @@ struct HomeFeedView: View {
                             default:
                                 ZStack {
                                     Rectangle().fill(bgChip)
-                                    Image(systemName: "play.rectangle.fill")
-                                        .foregroundColor(textMuted.opacity(0.4))
+                                    Image(systemName: video.isPlaylist ? "music.note.list" : "play.rectangle.fill")
+                                        .foregroundColor(textMuted.opacity(0.45))
                                 }
                             }
                         }
@@ -370,10 +374,24 @@ struct HomeFeedView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 9))
                         .overlay(
                             RoundedRectangle(cornerRadius: 9)
-                                .stroke(isCurrent ? crimson : Color.clear, lineWidth: 1.8)
+                                .stroke(isCurrent ? crimson : (video.isPlaylist ? Color.purple.opacity(0.6) : Color.clear), lineWidth: 1.8)
                         )
 
-                        if isCurrent {
+                        if video.isPlaylist {
+                            HStack(spacing: 3) {
+                                Image(systemName: "music.note.list")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                Text("PLAYLIST")
+                                    .font(.system(size: 8.5, weight: .heavy))
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(Color.purple.opacity(0.92))
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .padding(5)
+                        } else if isCurrent {
                             HStack(spacing: 3) {
                                 Image(systemName: player.isPlaying ? "waveform" : "pause.fill")
                                     .font(.system(size: 9, weight: .bold))
@@ -419,7 +437,7 @@ struct HomeFeedView: View {
                         if !video.viewCountText.isEmpty {
                             Text(video.viewCountText)
                                 .font(.system(size: 10.5))
-                                .foregroundColor(textMuted.opacity(0.8))
+                                .foregroundColor(video.isPlaylist ? Color.purple.opacity(0.9) : textMuted.opacity(0.8))
                                 .lineLimit(1)
                         }
                     }
@@ -429,22 +447,36 @@ struct HomeFeedView: View {
 
             // Quick Save + Queue Menu
             Menu {
-                Button {
-                    player.playVideo(video, openPlayer: false)
-                } label: {
-                    Label("เล่นทันที (Audio/Video)", systemImage: "play.fill")
-                }
+                if let pid = video.playlistId, !pid.isEmpty {
+                    Button {
+                        player.playYouTubePlaylist(playlistId: pid, title: video.title, openPlayer: true)
+                    } label: {
+                        Label("เล่นทั้งเพลย์ลิสต์ (AVPlayer)", systemImage: "play.fill")
+                    }
 
-                Button {
-                    player.enqueueNext(video)
-                } label: {
-                    Label("เล่นเป็นเพลงถัดไป (Up Next)", systemImage: "text.insert")
-                }
+                    Button {
+                        player.saveYouTubePlaylistToLibrary(playlistId: pid, fallbackTitle: video.title)
+                    } label: {
+                        Label("บันทึกทั้งเพลย์ลิสต์เข้า Library", systemImage: "tray.and.arrow.down.fill")
+                    }
+                } else {
+                    Button {
+                        player.playVideo(video, openPlayer: false)
+                    } label: {
+                        Label("เล่นทันที (Audio/Video)", systemImage: "play.fill")
+                    }
 
-                Button {
-                    player.saveVideoToActivePlaylist(video)
-                } label: {
-                    Label("บันทึกเข้าเพลย์ลิสต์", systemImage: "heart.fill")
+                    Button {
+                        player.enqueueNext(video)
+                    } label: {
+                        Label("เล่นเป็นเพลงถัดไป (Up Next)", systemImage: "text.insert")
+                    }
+
+                    Button {
+                        player.saveVideoToActivePlaylist(video)
+                    } label: {
+                        Label("บันทึกเข้าเพลย์ลิสต์", systemImage: "heart.fill")
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis")
@@ -458,7 +490,7 @@ struct HomeFeedView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(isCurrent ? crimson.opacity(0.5) : border.opacity(0.5), lineWidth: 0.8)
+                .stroke(isCurrent ? crimson.opacity(0.5) : (video.isPlaylist ? Color.purple.opacity(0.35) : border.opacity(0.5)), lineWidth: 0.8)
         )
     }
 
@@ -469,6 +501,13 @@ struct HomeFeedView: View {
         guard !trimmed.isEmpty else {
             isSearchMode = false
             loadFeed(query: selectedCategory.query)
+            return
+        }
+
+        // If user pasted a YouTube Playlist / Mix URL -> load & play all tracks natively!
+        if let playlistId = YouTubeNativeService.extractPlaylistId(from: trimmed) {
+            let startVid = YouTubeNativeService.extractVideoId(from: trimmed)
+            player.playYouTubePlaylist(playlistId: playlistId, startVideoId: startVid, openPlayer: true)
             return
         }
 
