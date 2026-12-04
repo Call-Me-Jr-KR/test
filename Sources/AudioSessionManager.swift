@@ -82,6 +82,7 @@ final class AudioSessionManager {
         } catch {
             // Best effort
         }
+        enforceTrackButtonsOnRemoteCenter()
     }
 
     /// Keeps iOS UIBackgroundModes(audio) active so WKWebView WebContent is never suspended
@@ -129,6 +130,22 @@ final class AudioSessionManager {
             info[MPMediaItemPropertyArtwork] = existingArt
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        enforceTrackButtonsOnRemoteCenter()
+    }
+
+    /// Ensures Lock Screen & Control Center always show Previous / Next Track buttons
+    /// instead of -10s / +10s skip buttons (even if WKWebView tries to enable skip commands).
+    func enforceTrackButtonsOnRemoteCenter() {
+        let center = MPRemoteCommandCenter.shared()
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
+        center.seekForwardCommand.isEnabled = false
+        center.seekBackwardCommand.isEnabled = false
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
     }
 
     /// Sets iOS output volume at exact 1% resolution using Apple's public MPVolumeView slider.
@@ -160,6 +177,12 @@ final class AudioSessionManager {
         remoteCommandsConfigured = true
 
         let center = MPRemoteCommandCenter.shared()
+
+        // Explicitly disable -10s / +10s skip buttons so Lock Screen & Control Center show Prev / Next Track
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
+        center.seekForwardCommand.isEnabled = false
+        center.seekBackwardCommand.isEnabled = false
 
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in

@@ -85,6 +85,7 @@ final class NativePlayerController: ObservableObject {
     private var itemEndedObserver: NSObjectProtocol? = nil
     private var fallbackAttemptedForVideoId: String? = nil
     private var userExplicitlyPaused: Bool = false
+    private var lastUserPauseAt: Date = .distantPast
 
     var otaManager: OTAManager { browser.otaManager }
     var leakStore: UnblockedAdStore { browser.leakStore }
@@ -160,6 +161,9 @@ final class NativePlayerController: ObservableObject {
     private func setupWebFallbackCallbacks() {
         browser.onWebNowPlayingUpdate = { [weak self] title, playing, progress, dur, elapsed in
             guard let self, self.activeEngine == .webFallback else { return }
+            if self.userExplicitlyPaused && playing && Date().timeIntervalSince(self.lastUserPauseAt) < 1.0 {
+                return
+            }
             if !title.isEmpty && title != "KONG_TUBE" {
                 self.nowPlayingTitle = title
             }
@@ -179,6 +183,16 @@ final class NativePlayerController: ObservableObject {
         browser.onWebTrackEnded = { [weak self] in
             guard let self, self.activeEngine == .webFallback else { return }
             self.handleTrackEnded()
+        }
+        browser.onWebRemoteCommand = { [weak self] cmd in
+            guard let self else { return }
+            switch cmd {
+            case "play": self.play()
+            case "pause": self.pause()
+            case "next": self.playNext()
+            case "prev": self.playPrevious()
+            default: break
+            }
         }
     }
 
@@ -733,22 +747,30 @@ final class NativePlayerController: ObservableObject {
 
     func play() {
         userExplicitlyPaused = false
+        lastUserPauseAt = .distantPast
         AudioSessionManager.shared.ensureSessionActive()
         if activeEngine == .webFallback {
+            AudioSessionManager.shared.startBackgroundKeepAlive()
             browser.sendMediaCommand("play")
+            isPlaying = true
         } else {
             let rate: Float = (sourceKind == .radio) ? 1.0 : Float(settings.playbackSpeed)
             avPlayer.playImmediately(atRate: rate)
         }
+        publishNowPlaying()
     }
 
     func pause() {
         userExplicitlyPaused = true
+        lastUserPauseAt = Date()
+        isPlaying = false
+        AudioSessionManager.shared.stopBackgroundKeepAlive()
         if activeEngine == .webFallback {
             browser.sendMediaCommand("pause")
         } else {
             avPlayer.pause()
         }
+        publishNowPlaying()
     }
 
     func togglePlayPause() {

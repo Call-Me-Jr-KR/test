@@ -160,6 +160,65 @@ enum EcoUserScripts {
             postToNative({ type: 'shieldEvent', category, detail, count });
           }
 
+          // Intercept MediaSession so YouTube cannot override iOS Lock Screen with -10s/+10s skip buttons
+          // and Lock Screen Play/Pause/Next/Prev always route cleanly to native KONG_TUBE.
+          try {
+            if (navigator && navigator.mediaSession && typeof navigator.mediaSession.setActionHandler === 'function') {
+              const origSetAction = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+              const safeSetAction = (act, fn) => {
+                try { origSetAction(act, fn); } catch {}
+              };
+              const pauseAllWebMedia = () => {
+                userPaused = true;
+                try {
+                  const p = document.getElementById('movie_player');
+                  if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
+                } catch {}
+                document.querySelectorAll('audio, video').forEach(m => { try { m.pause(); } catch {} });
+              };
+              const playAllWebMedia = () => {
+                userPaused = false;
+                try {
+                  const p = document.getElementById('movie_player');
+                  if (p && typeof p.playVideo === 'function') p.playVideo();
+                } catch {}
+                document.querySelectorAll('audio, video').forEach(m => { try { m.play().catch(() => {}); } catch {} });
+              };
+              const handlePauseAction = () => {
+                pauseAllWebMedia();
+                postToNative({ type: 'remoteCommand', command: 'pause' });
+              };
+              const handlePlayAction = () => {
+                playAllWebMedia();
+                postToNative({ type: 'remoteCommand', command: 'play' });
+              };
+              const handleNextAction = () => {
+                postToNative({ type: 'remoteCommand', command: 'next' });
+              };
+              const handlePrevAction = () => {
+                postToNative({ type: 'remoteCommand', command: 'prev' });
+              };
+
+              navigator.mediaSession.setActionHandler = function(action, handler) {
+                if (action === 'seekbackward' || action === 'seekforward') {
+                  return safeSetAction(action, null);
+                }
+                if (action === 'nexttrack') return safeSetAction('nexttrack', handleNextAction);
+                if (action === 'previoustrack') return safeSetAction('previoustrack', handlePrevAction);
+                if (action === 'pause') return safeSetAction('pause', handlePauseAction);
+                if (action === 'play') return safeSetAction('play', handlePlayAction);
+                return safeSetAction(action, handler);
+              };
+
+              safeSetAction('seekbackward', null);
+              safeSetAction('seekforward', null);
+              safeSetAction('nexttrack', handleNextAction);
+              safeSetAction('previoustrack', handlePrevAction);
+              safeSetAction('pause', handlePauseAction);
+              safeSetAction('play', handlePlayAction);
+            }
+          } catch {}
+
           // Detect explicit user clicks on web play/pause controls so we distinguish
           // manual pause from iOS WebKit's automatic background/lock-screen pause.
           document.addEventListener('click', (e) => {
@@ -727,15 +786,22 @@ enum EcoUserScripts {
 
           function resumeMediaIfBackgroundInterrupted(m) {
             if (!m || userPaused || inAd || m.ended) return;
-            const recentlyBackgrounded = isAppBackgrounded || (Date.now() - bgTransitionAt) < 4500;
-            if (!recentlyBackgrounded) return;
+            // ONLY auto-resume when the page is actually hidden (locked screen / left app)
+            // AND within the first 1.8s of entering background (iOS WebKit's native background pause).
+            // Never auto-resume Control Center pauses (document.hidden === false) or Lock Screen pauses!
+            const pageHidden = document.hidden || document.visibilityState === 'hidden';
+            const inBgTransitionWindow = pageHidden && bgTransitionAt > 0 && (Date.now() - bgTransitionAt) < 1800;
+            if (!inBgTransitionWindow) {
+              userPaused = true;
+              return;
+            }
             setTimeout(() => {
               try {
                 if (!userPaused && !inAd && m.paused && !m.ended) {
                   m.play().catch(() => {});
                 }
               } catch {}
-            }, 70);
+            }, 80);
           }
 
           function bindMediaEvents() {
@@ -755,8 +821,10 @@ enum EcoUserScripts {
                   resumeMediaIfBackgroundInterrupted(m);
                 });
                 // When next song finishes loading while screen is locked/backgrounded, start it immediately
+                // (only for freshly loaded tracks near 0s so mid-song pauses never auto-resume)
                 const autoStartInBg = () => {
-                  if ((isAppBackgrounded || (Date.now() - bgTransitionAt) < 4500) && !userPaused && !inAd && m.paused && !m.ended) {
+                  const isFreshTrack = (Number(m.currentTime) || 0) < 1.5;
+                  if (isFreshTrack && isAppBackgrounded && !userPaused && !inAd && m.paused && !m.ended) {
                     m.play().catch(() => {});
                   }
                 };
@@ -1062,6 +1130,10 @@ enum EcoUserScripts {
             };
             if (cmd === 'play') {
               userPaused = false;
+              try {
+                const p = document.getElementById('movie_player');
+                if (p && typeof p.playVideo === 'function') p.playVideo();
+              } catch {}
               const medias = document.querySelectorAll('audio, video');
               for (const m of medias) {
                 try { if (m.paused) m.play().catch(() => {}); } catch {}
@@ -1070,6 +1142,10 @@ enum EcoUserScripts {
             }
             if (cmd === 'pause') {
               userPaused = true;
+              try {
+                const p = document.getElementById('movie_player');
+                if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
+              } catch {}
               const medias = document.querySelectorAll('audio, video');
               for (const m of medias) {
                 try { if (!m.paused) m.pause(); } catch {}

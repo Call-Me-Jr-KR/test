@@ -94,8 +94,10 @@ final class WebBrowserStore: NSObject, ObservableObject {
 
     var onWebTrackEnded: (() -> Void)? = nil
     var onWebNowPlayingUpdate: ((String, Bool, Double, Double, Double) -> Void)? = nil
+    var onWebRemoteCommand: ((String) -> Void)? = nil
     var isWebFallbackActive: Bool = false
     var cleanPlayerMode: Bool = false
+    private var lastExplicitPauseAt: Date = .distantPast
 
     init(settings: AppSettings, playlistStore: PlaylistStore, autoLoadInitialUrl: Bool = false) {
         self.settings = settings
@@ -258,10 +260,12 @@ final class WebBrowserStore: NSObject, ObservableObject {
     }
 
     private func handleAppMovingToBackground() {
-        guard isWebFallbackActive && (isPlaying || !userRequestedPause) else { return }
+        // Note: pulling down Control Center also triggers willResignActiveNotification.
+        // Only keep audio session alive here; do NOT fire __ltOnAppBackground() until didEnterBackground
+        // so pausing from Control Center is never mistaken for an iOS background-transition pause.
+        guard isWebFallbackActive && isPlaying && !userRequestedPause else { return }
         stopKeepAliveTask?.cancel()
         AudioSessionManager.shared.startBackgroundKeepAlive()
-        webView.evaluateJavaScript("window.__ltOnAppBackground && window.__ltOnAppBackground();", completionHandler: nil)
     }
 
     private func handleAppDidEnterBackground() {
@@ -766,17 +770,23 @@ final class WebBrowserStore: NSObject, ObservableObject {
     func sendMediaCommand(_ cmd: String) {
         if cmd == "pause" {
             userRequestedPause = true
-            scheduleStopKeepAliveIfIdle()
+            lastExplicitPauseAt = Date()
+            stopKeepAliveTask?.cancel()
+            AudioSessionManager.shared.stopBackgroundKeepAlive()
         } else if cmd == "play" {
             userRequestedPause = false
+            lastExplicitPauseAt = .distantPast
             stopKeepAliveTask?.cancel()
             AudioSessionManager.shared.startBackgroundKeepAlive()
         } else if cmd == "playpause" {
             if isPlaying {
                 userRequestedPause = true
-                scheduleStopKeepAliveIfIdle()
+                lastExplicitPauseAt = Date()
+                stopKeepAliveTask?.cancel()
+                AudioSessionManager.shared.stopBackgroundKeepAlive()
             } else {
                 userRequestedPause = false
+                lastExplicitPauseAt = .distantPast
                 stopKeepAliveTask?.cancel()
                 AudioSessionManager.shared.startBackgroundKeepAlive()
             }
@@ -903,13 +913,20 @@ extension WebBrowserStore: WKScriptMessageHandler {
                 self.isPlaying = playing
                 self.playbackProgress = max(0.0, min(1.0, progress))
                 if self.isWebFallbackActive {
+                    let recentlyPaused = self.userRequestedPause && Date().timeIntervalSince(self.lastExplicitPauseAt) < 1.0
+                    if playing && recentlyPaused {
+                        // Ignore stale in-flight playing=true frame right after user tapped Pause
+                        self.webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('pause');", completionHandler: nil)
+                        return
+                    }
                     if playing {
                         self.userRequestedPause = false
                         self.stopKeepAliveTask?.cancel()
                         AudioSessionManager.shared.startBackgroundKeepAlive()
                     } else if userPaused {
                         self.userRequestedPause = true
-                        self.scheduleStopKeepAliveIfIdle()
+                        self.stopKeepAliveTask?.cancel()
+                        AudioSessionManager.shared.stopBackgroundKeepAlive()
                     }
                     self.onWebNowPlayingUpdate?(self.nowPlayingTitle, playing, progress, duration, currentTime)
                 }
@@ -960,6 +977,11 @@ extension WebBrowserStore: WKScriptMessageHandler {
                     if self.detectedWebMedia.count > 25 {
                         self.detectedWebMedia.removeLast(self.detectedWebMedia.count - 25)
                     }
+                }
+            } else if type == "remoteCommand" {
+                let cmd = (dict["command"] as? String) ?? ""
+                if !cmd.isEmpty {
+                    self.onWebRemoteCommand?(cmd)
                 }
             } else if type == "trackEnded" {
                 if self.isWebFallbackActive {

@@ -44,6 +44,12 @@
   - เพิ่ม **Native Silent Audio Keep-Alive** (`AVAudioPlayer` เล่นเสียงเงียบ 0-amplitude ในหน่วยความจำ) พร้อมช่วงเผื่อเวลา 8 วินาทีตอนรอยต่อเปลี่ยนเพลง เพื่อคงสิทธิ์ `UIBackgroundModes: audio` แม้เปิดโหมด `GameMix` (`.mixWithOthers`)
   - เพิ่มการดัก `willResignActive` / `didEnterBackground` พร้อม `beginBackgroundTask` และตัวแยกแยะระหว่าง *"ผู้ใช้กดหยุดเอง"* กับ *"WebKit สั่งหยุดตอนปิดจอ"* สำหรับโหมด Web Fallback
   - เพิ่มปกเพลง (`MPMediaItemArtwork`) และแถบเลื่อนเวลาบนหน้าจอล็อก (`changePlaybackPositionCommand`)
+  - **แก้ปัญหากดหยุด (Pause) บนหน้าจอล็อกและ Control Center แล้วเพลงไม่ยอมหยุด:**
+    - จำกัดหน้าต่าง Auto-Resume ตอนเข้าพื้นหลังให้ทำงานเฉพาะเมื่อ `document.hidden === true` ภายใน 1.8 วินาทีแรกหลัง `didEnterBackground` เท่านั้น (ไม่จับ `willResignActive` ตอนดึง Control Center ลงมา และไม่รีซูมซ้ำเมื่อผู้ใช้กด Pause บนหน้าจอล็อก/Control Center)
+    - หยุด Silent Keep-Alive ทันทีที่ผู้ใช้กด Pause พร้อมกันข้อความ `playing: true` ค้างท่อจาก WebKit และสั่งหยุดทั้ง `movie_player.pauseVideo()` และ `<audio>/<video>`
+  - **เปลี่ยนปุ่ม `-10 วิ / +10 วิ` บนหน้าจอล็อกและ Control Center เป็นปุ่ม `เพลงก่อนหน้า (⏮) / เพลงถัดไป (⏭)`:**
+    - ปิดคำสั่ง `skipBackwardCommand`, `skipForwardCommand`, `seekBackwardCommand`, `seekForwardCommand` ใน `MPRemoteCommandCenter` และเปิด `previousTrackCommand` / `nextTrackCommand` ทุกครั้งที่อัปเดต Now Playing
+    - ดัก `navigator.mediaSession.setActionHandler` ใน Web Fallback เพื่อบล็อก `seekbackward`/`seekforward` ของ YouTube และส่งคำสั่ง `nexttrack`/`previoustrack`/`pause`/`play` กลับมาควบคุม `NativePlayerController` โดยตรง
   - แยกคำสั่ง Remote Control `play` / `pause` ออกจาก `playpause` และแก้เงื่อนไขคืนเสียงหลังสายเข้า (`onInterruptionEndedResume`) เพื่อไม่ให้กด Play แล้วกลายเป็นหยุดเพลง
 
 - **แก้ปัญหาจบ 1 เพลงแล้วหมุนนานมาก กว่าจะเล่นเพลงต่อไป (`NativePlayerController.swift`, `ContentBlockerRules.swift`, `EcoUserScripts.swift`, `ota/shield-rules.json`)**
