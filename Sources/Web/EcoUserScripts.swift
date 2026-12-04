@@ -45,22 +45,44 @@ enum EcoUserScripts {
           if (window.__ltInstalled) return;
           window.__ltInstalled = true;
 
-          // Keep YouTube / YT Music playing in background & lock screen on iOS
+          const isTopFrame = (() => {
+            try { return window === window.top; } catch { return false; }
+          })();
+          const isYouTubeHost = () => {
+            const h = (location.hostname || '').toLowerCase();
+            return h === 'youtube.com' || h.endsWith('.youtube.com');
+          };
+
+          // Save original Document.prototype.hidden getter BEFORE spoofing YouTube so our own
+          // background auto-resume logic can always read the real visibility state!
+          const origHiddenGetter = (() => {
+            try {
+              const desc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+              return desc && typeof desc.get === 'function' ? desc.get : null;
+            } catch { return null; }
+          })();
+          const realDocHidden = () => {
+            try {
+              return origHiddenGetter ? !!origHiddenGetter.call(document) : !!document.hidden;
+            } catch { return false; }
+          };
+
+          // Keep YouTube / YT Music playing in background & lock screen on iOS (scoped ONLY to YouTube!)
           try {
-            Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
-            Object.defineProperty(document, 'webkitHidden', { get: () => false, configurable: true });
-            Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
-            Object.defineProperty(document, 'webkitVisibilityState', { get: () => 'visible', configurable: true });
-            const stopVis = (e) => e.stopImmediatePropagation();
-            document.addEventListener('visibilitychange', stopVis, true);
-            document.addEventListener('webkitvisibilitychange', stopVis, true);
-            document.addEventListener('freeze', stopVis, true);
-            window.addEventListener('pagehide', stopVis, true);
-            window.addEventListener('blur', (e) => {
-              if ((location.hostname || '').includes('youtube.com')) {
+            if (isYouTubeHost()) {
+              Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+              Object.defineProperty(document, 'webkitHidden', { get: () => false, configurable: true });
+              Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+              Object.defineProperty(document, 'webkitVisibilityState', { get: () => 'visible', configurable: true });
+              const stopVis = (e) => e.stopImmediatePropagation();
+              document.addEventListener('visibilitychange', stopVis, true);
+              document.addEventListener('webkitvisibilitychange', stopVis, true);
+              document.addEventListener('freeze', stopVis, true);
+              window.addEventListener('pagehide', stopVis, true);
+              window.addEventListener('blur', (e) => {
                 e.stopImmediatePropagation();
-              }
-            }, true);
+              }, true);
+            }
           } catch {}
 
           window.__ltConfig = {
@@ -88,14 +110,9 @@ enum EcoUserScripts {
           let lastAutoNextUrl = '';
           let lastQualityKey = '';
           let wasAudioOnly = \(a);
-          let isAppBackgrounded = !!(document.hidden || document.visibilityState === 'hidden');
+          let isAppBackgrounded = realDocHidden();
           let bgTransitionAt = isAppBackgrounded ? Date.now() : 0;
           let userPaused = false;
-          document.addEventListener('visibilitychange', () => {
-            const hidden = !!(document.hidden || document.visibilityState === 'hidden');
-            isAppBackgrounded = hidden;
-            if (hidden) bgTransitionAt = Date.now();
-          });
           const boundMedia = new WeakSet();
           const reportedLeaks = new Set();
           const reportedMediaUrls = new Set();
@@ -110,8 +127,13 @@ enum EcoUserScripts {
 
           function sniffMediaUrl(rawUrl) {
             try {
-              if (typeof rawUrl !== 'string' || !rawUrl.startsWith('http')) return;
-              const lower = rawUrl.toLowerCase();
+              if (typeof rawUrl !== 'string' || !rawUrl) return;
+              let resolved = rawUrl;
+              if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
+                try { resolved = new URL(rawUrl, location.href).href; } catch { return; }
+              }
+              if (!resolved.startsWith('http://') && !resolved.startsWith('https://')) return;
+              const lower = resolved.toLowerCase();
               // Skip ad domains & YouTube raw MSE range chunks (YouTube pages use native extractor directly)
               if (lower.includes('googlevideo.com') || lower.includes('doubleclick.net') ||
                   lower.includes('googlesyndication') || lower.includes('/pagead/') ||
@@ -136,13 +158,16 @@ enum EcoUserScripts {
               }
               if (!ext) return;
 
-              if (reportedMediaUrls.has(rawUrl)) return;
-              reportedMediaUrls.add(rawUrl);
-              if (reportedMediaUrls.size > 40) reportedMediaUrls.clear();
+              if (reportedMediaUrls.has(resolved)) return;
+              reportedMediaUrls.add(resolved);
+              if (reportedMediaUrls.size > 60) {
+                const oldest = reportedMediaUrls.values().next().value;
+                if (oldest !== undefined) reportedMediaUrls.delete(oldest);
+              }
 
               postToNative({
                 type: 'mediaDetected',
-                url: rawUrl,
+                url: resolved,
                 ext,
                 isHLS,
                 title: (document.title || location.hostname || 'Web Video').trim().slice(0, 80),
@@ -165,10 +190,11 @@ enum EcoUserScripts {
             postToNative({ type: 'shieldEvent', category, detail, count });
           }
 
-          // Intercept MediaSession so YouTube cannot override iOS Lock Screen with -10s/+10s skip buttons
-          // and Lock Screen Play/Pause/Next/Prev always route cleanly to native KONG_TUBE.
+          // Intercept MediaSession ONLY on main-frame YouTube / Clean Player so third-party Browser sites
+          // keep their own controls while YouTube cannot override iOS Lock Screen with -10s/+10s skip buttons.
           try {
-            if (navigator && navigator.mediaSession && typeof navigator.mediaSession.setActionHandler === 'function') {
+            if (isTopFrame && (isYouTubeHost() || window.__ltConfig.cleanPlayerMode) &&
+                navigator && navigator.mediaSession && typeof navigator.mediaSession.setActionHandler === 'function') {
               const origSetAction = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
               const safeSetAction = (act, fn) => {
                 try { origSetAction(act, fn); } catch {}
@@ -283,6 +309,15 @@ enum EcoUserScripts {
               text.includes('adSlotRenderer') ||
               text.includes('promotedSparkles') ||
               text.includes('promotedVideoRenderer') ||
+              text.includes('displayAdRenderer') ||
+              text.includes('inFeedAdLayoutRenderer') ||
+              text.includes('bannerPromoRenderer') ||
+              text.includes('mealbarPromoRenderer') ||
+              text.includes('statementBannerRenderer') ||
+              text.includes('brandVideoSingletonRenderer') ||
+              text.includes('actionCompanionAdRenderer') ||
+              text.includes('linearAdSequenceRenderer') ||
+              text.includes('adBreakServiceRenderer') ||
               text.includes('instreamVideoAdRenderer') ||
               text.includes('enforcementMessageViewModel')
             );
@@ -354,12 +389,28 @@ enum EcoUserScripts {
             return parsed;
           };
 
+          const isTrackerHostUrl = (u) => {
+            const lower = String(u || '').toLowerCase();
+            return (
+              lower.includes('/youtubei/v1/log_event') ||
+              lower.includes('google-analytics.com') ||
+              lower.includes('analytics.google.com') ||
+              lower.includes('analytics.tiktok.com') ||
+              lower.includes('analytics.spotify.com') ||
+              lower.includes('amplitude.com') ||
+              lower.includes('mixpanel.com') ||
+              lower.includes('segment.io')
+            );
+          };
+
           // Hook window.fetch to return instant 200 {} for ad-break checks (prevents player timeout spin!)
           if (typeof window.fetch === 'function') {
             const origFetch = window.fetch;
             window.fetch = async function(input, init) {
               const cfg = window.__ltConfig;
-              const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+              const url = typeof input === 'string'
+                ? input
+                : (input instanceof URL ? input.href : (input && input.url ? input.url : ''));
               if (url) sniffMediaUrl(url);
               if (cfg && cfg.adBlock && url) {
                 // Return valid empty JSON 200 OK for ad-break / midroll checks so YouTube never stalls waiting on a network error
@@ -371,7 +422,7 @@ enum EcoUserScripts {
                   reportShield('NETWORK', url.slice(0, 64), 1);
                   return new Response('', { status: 204 });
                 }
-                if (cfg.trackerShield && (url.includes('/youtubei/v1/log_event') || url.includes('google-analytics.com') || url.includes('/analytics'))) {
+                if (cfg.trackerShield && isTrackerHostUrl(url)) {
                   reportShield('TRACKER', 'บล็อก Telemetry / Analytics', 1);
                   return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
                 }
@@ -410,7 +461,7 @@ enum EcoUserScripts {
             const origXhrOpen = XMLHttpRequest.prototype.open;
             const origXhrSend = XMLHttpRequest.prototype.send;
             XMLHttpRequest.prototype.open = function(method, url) {
-              this.__ltUrl = typeof url === 'string' ? url : '';
+              this.__ltUrl = typeof url === 'string' ? url : (url instanceof URL ? url.href : String(url || ''));
               if (this.__ltUrl) sniffMediaUrl(this.__ltUrl);
               return origXhrOpen.apply(this, arguments);
             };
@@ -420,13 +471,13 @@ enum EcoUserScripts {
               if (cfg && cfg.adBlock && (u.includes('/get_midroll_info') || u.includes('/youtubei/v1/ad_break'))) {
                 reportShield('NETWORK', 'สกัด XHR คิวโฆษณาคั่นทันที', 1);
                 try {
+                  const mockResp = this.responseType === 'json' ? {} : '{}';
                   Object.defineProperty(this, 'readyState', { value: 4, configurable: true });
                   Object.defineProperty(this, 'status', { value: 200, configurable: true });
                   Object.defineProperty(this, 'responseText', { value: '{}', configurable: true });
-                  Object.defineProperty(this, 'response', { value: '{}', configurable: true });
+                  Object.defineProperty(this, 'response', { value: mockResp, configurable: true });
                   setTimeout(() => {
-                    try { this.onreadystatechange && this.onreadystatechange(); } catch {}
-                    try { this.onload && this.onload(); } catch {}
+                    try { this.dispatchEvent(new Event('readystatechange')); } catch {}
                     try { this.dispatchEvent(new Event('load')); } catch {}
                   }, 0);
                   return;
@@ -441,8 +492,9 @@ enum EcoUserScripts {
             const origBeacon = navigator.sendBeacon.bind(navigator);
             navigator.sendBeacon = function(url, data) {
               const cfg = window.__ltConfig;
-              if (cfg && cfg.adBlock && cfg.trackerShield && typeof url === 'string') {
-                if (url.includes('log_event') || url.includes('pagead') || url.includes('analytics') || url.includes('doubleclick') || url.includes('ptracking')) {
+              const u = typeof url === 'string' ? url : (url instanceof URL ? url.href : '');
+              if (cfg && cfg.adBlock && cfg.trackerShield && u) {
+                if (isTrackerHostUrl(u) || u.includes('/pagead/') || u.includes('doubleclick.net') || u.includes('/ptracking')) {
                   reportShield('TRACKER', 'บล็อก Beacon ติดตามผู้ใช้', 1);
                   return true;
                 }
@@ -451,14 +503,16 @@ enum EcoUserScripts {
             };
           }
 
-          // Block ad popups (still allow Google / Spotify OAuth login popups)
+          // Block ad popups on YouTube and known ad-popup networks (preserve legitimate popups on normal sites)
           if (typeof window.open === 'function') {
             const origOpen = window.open.bind(window);
+            const adPopupDomains = ['doubleclick.net', 'googlesyndication', 'popads.', 'popcash.', 'propellerads.', 'exoclick.', 'adsterra.', 'taboola.', 'outbrain.'];
             window.open = function(url, target, features) {
               const cfg = window.__ltConfig;
               const u = String(url || '').toLowerCase();
               const isAuth = u.includes('accounts.google') || u.includes('accounts.spotify') || u.includes('appleid') || u.includes('oauth') || u.includes('login');
-              if (cfg && cfg.adBlock && cfg.annoyanceBlocker && !isAuth) {
+              const isAdUrl = adPopupDomains.some(d => u.includes(d));
+              if (cfg && cfg.adBlock && cfg.annoyanceBlocker && !isAuth && (isYouTubeHost() || isAdUrl)) {
                 reportShield('POPUP', 'บล็อกหน้าต่างป๊อปอัปโฆษณา', 1);
                 return null;
               }
@@ -645,7 +699,7 @@ enum EcoUserScripts {
                 `;
               }
 
-              if (cfg.hideShorts) {
+              if (cfg.hideShorts && (isYT || isYTM)) {
                 css += `
                   ytm-reel-shelf-renderer,
                   ytd-reel-shelf-renderer,
@@ -661,7 +715,8 @@ enum EcoUserScripts {
                 for (const rawSel of cfg.extraSelectors) {
                   if (typeof rawSel !== 'string') continue;
                   const sel = rawSel.trim();
-                  if (!sel || /[{}<>\\n\\r;]/.test(sel)) continue;
+                  if (!sel || /[{}<>\\n\\r;]|\\/\\*/.test(sel)) continue;
+                  try { document.querySelector(sel); } catch { continue; }
                   css += `
                     ${sel} {
                       display: none !important;
@@ -671,7 +726,7 @@ enum EcoUserScripts {
               }
             }
 
-            if (cfg.audioOnly) {
+            if (cfg.audioOnly && (isYT || isYTM)) {
               css += `
                 * {
                   backdrop-filter: none !important;
@@ -723,6 +778,7 @@ enum EcoUserScripts {
 
           function applyAudioAndSpeed() {
             const cfg = window.__ltConfig;
+            if (!isYouTubeHost() && !cfg.cleanPlayerMode) return;
             const medias = document.querySelectorAll('audio, video');
             const targetRate = Math.max(0.5, Math.min(2.0, Number(cfg.speed) || 1.0));
 
@@ -791,11 +847,11 @@ enum EcoUserScripts {
 
           function resumeMediaIfBackgroundInterrupted(m) {
             if (!m || userPaused || inAd || m.ended) return;
-            // ONLY auto-resume when the page is actually hidden (locked screen / left app)
+            // ONLY auto-resume when app is genuinely backgrounded (native __ltOnAppBackground or realDocHidden)
             // AND within the first 1.8s of entering background (iOS WebKit's native background pause).
-            // Never auto-resume Control Center pauses (document.hidden === false) or Lock Screen pauses!
-            const pageHidden = document.hidden || document.visibilityState === 'hidden';
-            const inBgTransitionWindow = pageHidden && bgTransitionAt > 0 && (Date.now() - bgTransitionAt) < 1800;
+            // Never auto-resume Control Center pauses or Lock Screen user Pause taps!
+            const actuallyHidden = isAppBackgrounded || realDocHidden();
+            const inBgTransitionWindow = actuallyHidden && bgTransitionAt > 0 && (Date.now() - bgTransitionAt) < 1800;
             if (!inBgTransitionWindow) {
               userPaused = true;
               return;
@@ -810,6 +866,8 @@ enum EcoUserScripts {
           }
 
           function bindMediaEvents() {
+            if (!isTopFrame) return;
+            if (!isYouTubeHost() && !window.__ltConfig.cleanPlayerMode) return;
             const medias = document.querySelectorAll('audio, video');
             for (const m of medias) {
               if (!boundMedia.has(m)) {
@@ -826,10 +884,9 @@ enum EcoUserScripts {
                   resumeMediaIfBackgroundInterrupted(m);
                 });
                 // When next song finishes loading while screen is locked/backgrounded, start it immediately
-                // (only for freshly loaded tracks near 0s so mid-song pauses never auto-resume)
                 const autoStartInBg = () => {
                   const isFreshTrack = (Number(m.currentTime) || 0) < 2.0;
-                  const hidden = !!(isAppBackgrounded || document.hidden || document.visibilityState === 'hidden');
+                  const hidden = isAppBackgrounded || realDocHidden();
                   if (isFreshTrack && hidden && !userPaused && !inAd && m.paused && !m.ended) {
                     try { m.muted = !!window.__ltConfig.muted; } catch {}
                     m.play().catch(() => {});
@@ -928,10 +985,10 @@ enum EcoUserScripts {
               }
             }
 
-            // Auto-dismiss YouTube mobile's "Tap to unmute" ("แตะเพื่อเปิดเสียง") button immediately
-            if (!cfg.muted && !inAd) {
+            // Auto-dismiss YouTube mobile's "Tap to unmute" ("แตะเพื่อเปิดเสียง") button ONLY inside main watch player
+            if (!cfg.muted && !inAd && (location.pathname.startsWith('/watch') || cfg.cleanPlayerMode)) {
               const unmuteBtn = document.querySelector(
-                '.ytp-unmute, button.ytp-unmute, button[aria-label*="เปิดเสียง"], button[aria-label*="Unmute"]'
+                '#movie_player .ytp-unmute, #movie_player button.ytp-unmute, .html5-video-player .ytp-unmute'
               );
               if (unmuteBtn) {
                 try { unmuteBtn.click(); } catch {}
@@ -941,7 +998,7 @@ enum EcoUserScripts {
                     if (video.paused && !userPaused) video.play().catch(() => {});
                   } catch {}
                 }
-              } else if (video && video.muted) {
+              } else if (video && video.muted && cfg.cleanPlayerMode) {
                 try { video.muted = false; } catch {}
               }
             }
@@ -971,6 +1028,7 @@ enum EcoUserScripts {
           }
 
           function reportState() {
+            if (!isTopFrame) return;
             const host = location.hostname || '';
             let title = document.title || '';
             let playing = false;
@@ -1190,11 +1248,15 @@ enum EcoUserScripts {
           };
 
           function reportAdLeak(kind, selector, domain, sampleText) {
-            if (!window.__ltConfig.leakDetector) return;
+            if (!isTopFrame || !window.__ltConfig.leakDetector) return;
             const host = location.hostname || '';
             const key = `${kind}|${host}|${selector}|${domain}`;
             if (reportedLeaks.has(key)) return;
             reportedLeaks.add(key);
+            if (reportedLeaks.size > 200) {
+              const oldest = reportedLeaks.values().next().value;
+              if (oldest !== undefined) reportedLeaks.delete(oldest);
+            }
             postToNative({
               type: 'adLeak',
               kind,
@@ -1206,6 +1268,7 @@ enum EcoUserScripts {
             });
           }
 
+          const GENERIC_HTML_TAGS = new Set(['div', 'span', 'iframe', 'section', 'a', 'p', 'article', 'aside', 'header', 'footer', 'main', 'ul', 'li', 'img', 'video', 'audio', 'body', 'html']);
           function buildCssSelector(el) {
             if (!el || !el.tagName) return '';
             const tag = el.tagName.toLowerCase();
@@ -1215,10 +1278,14 @@ enum EcoUserScripts {
             const classes = Array.from(el.classList || [])
               .filter(c => /^[a-zA-Z0-9_-]{2,40}$/.test(c))
               .slice(0, 2);
-            return classes.length ? `${tag}.${classes.join('.')}` : tag;
+            if (classes.length > 0) return `${tag}.${classes.join('.')}`;
+            // Only allow bare custom-element tags (e.g. ytm-ad-slot-renderer), NEVER generic tags like div/iframe!
+            if (tag.includes('-') && !GENERIC_HTML_TAGS.has(tag)) return tag;
+            return '';
           }
 
           function scanForUnblockedAds() {
+            if (!isTopFrame) return;
             const cfg = window.__ltConfig;
             if (!cfg || !cfg.adBlock || !cfg.leakDetector || isAppBackgrounded) return;
             const pageHost = (location.hostname || '').toLowerCase();
@@ -1226,7 +1293,7 @@ enum EcoUserScripts {
             // 1. Scan visible DOM elements that look like unblocked ads / sponsored cards
             try {
               const suspects = document.querySelectorAll(
-                'ins.adsbygoogle, iframe[src*="ad"], [data-ad-slot], [data-ad-client], ytm-ad-slot-renderer, ytd-ad-slot-renderer, ad-slot-renderer, [class*="sponsored-"], [class*="ad-banner"]'
+                'ins.adsbygoogle, iframe[src*="doubleclick"], iframe[src*="googlesyndication"], iframe[src*="adservice"], iframe[src*="adnxs"], iframe[src*="criteo"], iframe[src*="taboola"], iframe[src*="outbrain"], [data-ad-slot], [data-ad-client], ytm-ad-slot-renderer, ytd-ad-slot-renderer, ad-slot-renderer, [class*="sponsored-"], [class*="ad-banner"]'
               );
               for (const el of suspects) {
                 const r = el.getBoundingClientRect();
@@ -1239,13 +1306,12 @@ enum EcoUserScripts {
                 }
               }
 
-              // Detect visible YouTube/YT Music sponsored badge labels that slipped through
+              // Detect visible YouTube/YT Music sponsored badge labels that slipped through (narrow selector!)
               if (pageHost.includes('youtube.com')) {
-                const badges = document.querySelectorAll('span, div, yt-formatted-string, .badge-shape-wiz__text');
+                const badges = document.querySelectorAll('.badge-shape-wiz__text, ytm-badge-supported-renderer, ytd-badge-supported-renderer');
                 let checked = 0;
                 for (const b of badges) {
-                  if (++checked > 300) break;
-                  if (b.children.length > 0) continue;
+                  if (++checked > 120) break;
                   const txt = (b.textContent || '').trim();
                   if (txt === 'Sponsored' || txt === 'ได้รับการสนับสนุน' || txt === 'Visit advertiser' || txt === 'ไปที่เว็บไซต์ของผู้ลงโฆษณา') {
                     const card = b.closest('ytm-rich-item-renderer, ytm-video-with-context-renderer, ytd-rich-item-renderer, ytd-compact-video-renderer, ytm-item-section-renderer') || b.parentElement;
@@ -1253,7 +1319,9 @@ enum EcoUserScripts {
                       const r = card.getBoundingClientRect();
                       if (r.width >= 40 && r.height >= 30) {
                         const sel = buildCssSelector(card);
-                        reportAdLeak('SPONSOR-BADGE', sel, '', `${txt}: ${(card.innerText || '').trim().slice(0, 90)}`);
+                        if (sel) {
+                          reportAdLeak('SPONSOR-BADGE', sel, '', `${txt}: ${(card.innerText || '').trim().slice(0, 90)}`);
+                        }
                       }
                     }
                   }
@@ -1300,22 +1368,21 @@ enum EcoUserScripts {
           }
 
           setInterval(() => {
-            ensureStyle();
-            optimizeYouTube();
-            applyAudioAndSpeed();
+            if (!document.getElementById('lt-eco-style')) ensureStyle();
             bindMediaEvents();
             reportState();
-            sniffDomMedia();
-          }, 450);
+            if (!isAppBackgrounded && isTopFrame) {
+              optimizeYouTube();
+              applyAudioAndSpeed();
+              sniffDomMedia();
+            }
+          }, 550);
 
-          setInterval(() => {
-            scanForUnblockedAds();
-          }, 3500);
-
-          // Apply OTA hot-patch script from GitHub (if synced)
-          try {
-            \(otaPatchJS)
-          } catch {}
+          if (isTopFrame) {
+            setInterval(() => {
+              scanForUnblockedAds();
+            }, 4000);
+          }
         })();
         """
     }

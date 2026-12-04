@@ -25,6 +25,7 @@ final class AppUpdater: ObservableObject {
     }
 
     func checkForUpdates() async {
+        guard !isChecking else { return }
         isChecking = true
         errorMessage = nil
         defer { isChecking = false }
@@ -63,9 +64,14 @@ final class AppUpdater: ObservableObject {
             var ipaUrl = "https://github.com/\(Self.githubRepo)/releases/latest/download/KONG_TUBE.ipa"
             if let assets = json["assets"] as? [[String: Any]],
                let ipaAsset = assets.first(where: { (($0["name"] as? String) ?? "").lowercased().hasSuffix(".ipa") }),
-               let dl = ipaAsset["browser_download_url"] as? String {
+               let dl = ipaAsset["browser_download_url"] as? String,
+               Self.isTrustedHTTPSURL(dl) {
                 ipaUrl = dl
             }
+
+            let safePageUrl = Self.isTrustedHTTPSURL(pageUrl)
+                ? pageUrl
+                : "https://github.com/\(Self.githubRepo)/releases/latest"
 
             let newer = Self.isVersion(cleanLatest, newerThan: currentVersion)
             updateInfo = GitHubUpdateInfo(
@@ -74,7 +80,7 @@ final class AppUpdater: ObservableObject {
                 isUpdateAvailable: newer,
                 releaseNotes: notes,
                 ipaDownloadUrl: ipaUrl,
-                releasePageUrl: pageUrl
+                releasePageUrl: safePageUrl
             )
         } catch {
             errorMessage = "เชื่อมต่อ GitHub ไม่ได้: \(error.localizedDescription)"
@@ -82,34 +88,69 @@ final class AppUpdater: ObservableObject {
     }
 
     func openInSideStore(ipaUrl: String) {
-        let encoded = ipaUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ipaUrl
-        if let url = URL(string: "sidestore://install?url=\(encoded)") {
-            UIApplication.shared.open(url)
-        }
+        openWithStoreScheme("sidestore", appName: "SideStore", ipaUrl: ipaUrl)
     }
 
     func openInAltStore(ipaUrl: String) {
-        let encoded = ipaUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ipaUrl
-        if let url = URL(string: "altstore://install?url=\(encoded)") {
-            UIApplication.shared.open(url)
+        openWithStoreScheme("altstore", appName: "AltStore", ipaUrl: ipaUrl)
+    }
+
+    private func openWithStoreScheme(_ scheme: String, appName: String, ipaUrl: String) {
+        guard Self.isTrustedHTTPSURL(ipaUrl) else {
+            errorMessage = "ลิงก์ดาวน์โหลดไม่ปลอดภัย"
+            return
+        }
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = "install"
+        comps.queryItems = [URLQueryItem(name: "url", value: ipaUrl)]
+        guard let url = comps.url else { return }
+        if UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url) { [weak self] success in
+                if !success {
+                    Task { @MainActor in
+                        self?.errorMessage = "ไม่สามารถเปิด \(appName) ได้"
+                    }
+                }
+            }
+        } else {
+            errorMessage = "ยังไม่ได้ติดตั้ง \(appName) บนเครื่องนี้ (ใช้ปุ่มโหลด .ipa ตรงแทนได้)"
         }
     }
 
     func openDirectDownload(ipaUrl: String) {
-        if let url = URL(string: ipaUrl) {
-            UIApplication.shared.open(url)
+        guard Self.isTrustedHTTPSURL(ipaUrl), let url = URL(string: ipaUrl) else {
+            errorMessage = "ลิงก์ดาวน์โหลดไม่ถูกต้อง"
+            return
         }
+        UIApplication.shared.open(url)
+    }
+
+    private static func isTrustedHTTPSURL(_ raw: String) -> Bool {
+        guard let url = URL(string: raw),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return false }
+        return host == "github.com" || host.hasSuffix(".github.com") || host.hasSuffix(".githubusercontent.com")
     }
 
     static func isVersion(_ remote: String, newerThan local: String) -> Bool {
-        let rParts = remote.split(separator: ".").compactMap { Int($0) }
-        let lParts = local.split(separator: ".").compactMap { Int($0) }
-        let count = max(rParts.count, lParts.count)
+        func parse(_ v: String) -> (nums: [Int], isPreRelease: Bool) {
+            let trimmed = v.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+            let hasPre = trimmed.contains("-")
+            let core = String(trimmed.split(separator: "-").first?.split(separator: "+").first ?? Substring(trimmed))
+            let nums = core.split(separator: ".").compactMap { Int($0) }
+            return (nums, hasPre)
+        }
+        let r = parse(remote)
+        let l = parse(local)
+        let count = max(r.nums.count, l.nums.count)
         for i in 0..<count {
-            let rv = i < rParts.count ? rParts[i] : 0
-            let lv = i < lParts.count ? lParts[i] : 0
+            let rv = i < r.nums.count ? r.nums[i] : 0
+            let lv = i < l.nums.count ? l.nums[i] : 0
             if rv != lv { return rv > lv }
         }
+        // Stable release is newer than pre-release of the same numeric version
+        if l.isPreRelease && !r.isPreRelease { return true }
         return false
     }
 }

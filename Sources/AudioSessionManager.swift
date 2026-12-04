@@ -12,12 +12,19 @@ final class AudioSessionManager {
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
     var onSeek: ((Double) -> Void)?
+    var onInterruptionBegan: (() -> Void)?
     var onInterruptionEndedResume: (() -> Void)?
+    var onRouteDisconnected: (() -> Void)?
+    var onMediaServicesReset: (() -> Void)?
 
     private var remoteCommandsConfigured = false
-    private var lastMixWithGames: Bool = true
+    private var lastMixWithGames: Bool = false
+    private var lastConfiguredMix: Bool? = nil
+    private var isSessionActive: Bool = false
     private let hiddenVolumeView: MPVolumeView
     private var silentPlayer: AVAudioPlayer?
+    private var cachedArtworkSource: UIImage? = nil
+    private var cachedMPArtwork: MPMediaItemArtwork? = nil
 
     private init() {
         let view = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
@@ -34,14 +41,37 @@ final class AudioSessionManager {
                   let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: typeVal) else { return }
 
-            if type == .ended {
+            if type == .began {
+                Task { @MainActor in
+                    self?.stopBackgroundKeepAlive()
+                    self?.isSessionActive = false
+                    self?.onInterruptionBegan?()
+                }
+            } else if type == .ended {
                 let optionsVal = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let options = AVAudioSession.InterruptionOptions(rawValue: optionsVal)
                 if options.contains(.shouldResume) {
                     Task { @MainActor in
-                        self?.ensureSessionActive()
+                        self?.ensureSessionActive(force: true)
                         self?.onInterruptionEndedResume?()
                     }
+                }
+            }
+        }
+
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let info = notification.userInfo,
+                  let reasonVal = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
+
+            if reason == .oldDeviceUnavailable {
+                Task { @MainActor in
+                    self?.stopBackgroundKeepAlive()
+                    self?.onRouteDisconnected?()
                 }
             }
         }
@@ -54,39 +84,58 @@ final class AudioSessionManager {
             Task { @MainActor in
                 guard let self else { return }
                 self.silentPlayer = nil
-                self.configure(mixWithGames: self.lastMixWithGames)
+                self.isSessionActive = false
+                self.lastConfiguredMix = nil
+                self.resetRemoteCommands()
+                self.configure(mixWithGames: self.lastMixWithGames, activate: true)
+                self.onMediaServicesReset?()
             }
         }
     }
 
-    func configure(mixWithGames: Bool) {
+    func configure(mixWithGames: Bool, activate: Bool = true) {
         lastMixWithGames = mixWithGames
         let session = AVAudioSession.sharedInstance()
-        // .playback supports Bluetooth A2DP & AirPlay natively; .mixWithOthers lets music play alongside mobile games
         let options: AVAudioSession.CategoryOptions = mixWithGames ? [.mixWithOthers] : []
         do {
-            try session.setCategory(.playback, mode: .default, options: options)
-            try session.setActive(true)
+            if lastConfiguredMix != mixWithGames {
+                try session.setCategory(.playback, mode: .default, options: options)
+                lastConfiguredMix = mixWithGames
+            }
+            if activate && !isSessionActive {
+                try session.setActive(true)
+                isSessionActive = true
+            }
         } catch {
-            // Best effort on simulator / restricted audio route
+            isSessionActive = false
         }
         setupRemoteCommandsIfNeeded()
+        if activate {
+            enforceTrackButtonsOnRemoteCenter()
+        }
     }
 
-    func ensureSessionActive() {
+    func ensureSessionActive(force: Bool = false) {
         let session = AVAudioSession.sharedInstance()
         let options: AVAudioSession.CategoryOptions = lastMixWithGames ? [.mixWithOthers] : []
         do {
-            try session.setCategory(.playback, mode: .default, options: options)
-            try session.setActive(true)
+            if force || lastConfiguredMix != lastMixWithGames {
+                try session.setCategory(.playback, mode: .default, options: options)
+                lastConfiguredMix = lastMixWithGames
+            }
+            if force || !isSessionActive {
+                try session.setActive(true)
+                isSessionActive = true
+            }
         } catch {
-            // Best effort
+            isSessionActive = false
         }
+        setupRemoteCommandsIfNeeded()
         enforceTrackButtonsOnRemoteCenter()
     }
 
-    /// Keeps iOS UIBackgroundModes(audio) active so WKWebView WebContent is never suspended
-    /// when locking the screen, switching apps, or transitioning between tracks (even with .mixWithOthers).
+    /// Keeps iOS UIBackgroundModes(audio) active for WKWebView fallback playback
+    /// and across brief track-end transitions (stopped automatically when paused or idle).
     func startBackgroundKeepAlive() {
         ensureSessionActive()
         if silentPlayer == nil {
@@ -104,7 +153,9 @@ final class AudioSessionManager {
     }
 
     func stopBackgroundKeepAlive() {
-        silentPlayer?.stop()
+        if silentPlayer?.isPlaying == true {
+            silentPlayer?.stop()
+        }
     }
 
     func updateNowPlaying(
@@ -113,24 +164,39 @@ final class AudioSessionManager {
         isPlaying: Bool,
         duration: Double = 0,
         elapsed: Double = 0,
-        artwork: UIImage? = nil
+        playbackRate: Double = 1.0,
+        isLive: Bool = false,
+        artwork: UIImage? = nil,
+        enforceRemoteButtons: Bool = false
     ) {
+        let safeRate = (playbackRate.isFinite && playbackRate > 0) ? playbackRate : 1.0
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title.isEmpty ? "KONG_TUBE" : title,
             MPMediaItemPropertyArtist: artist.isEmpty ? "KONG_TUBE" : artist,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? safeRate : 0.0,
+            MPNowPlayingInfoPropertyIsLiveStream: isLive
         ]
-        if duration > 0 && duration.isFinite {
+        if !isLive && duration > 0 && duration.isFinite {
+            let safeElapsed = elapsed.isFinite ? max(0, min(duration, elapsed)) : 0
             info[MPMediaItemPropertyPlaybackDuration] = duration
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, min(duration, elapsed))
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = safeElapsed
         }
         if let artwork {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
-        } else if let existingArt = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyArtwork] {
-            info[MPMediaItemPropertyArtwork] = existingArt
+            if cachedArtworkSource !== artwork {
+                cachedArtworkSource = artwork
+                cachedMPArtwork = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
+            }
+            if let mpArt = cachedMPArtwork {
+                info[MPMediaItemPropertyArtwork] = mpArt
+            }
+        } else {
+            cachedArtworkSource = nil
+            cachedMPArtwork = nil
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        enforceTrackButtonsOnRemoteCenter()
+        if enforceRemoteButtons {
+            enforceTrackButtonsOnRemoteCenter()
+        }
     }
 
     /// Ensures Lock Screen & Control Center always show Previous / Next Track buttons
@@ -161,15 +227,27 @@ final class AudioSessionManager {
 
     func currentSystemVolumePercent() -> Int {
         let vol = AVAudioSession.sharedInstance().outputVolume
-        return Int((vol * 100.0).rounded())
+        return max(0, min(100, Int((vol * 100.0).rounded())))
     }
 
     private func attachHiddenVolumeViewIfNeeded() {
         guard hiddenVolumeView.superview == nil else { return }
-        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-           let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        if let window = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first {
             window.addSubview(hiddenVolumeView)
         }
+    }
+
+    private func resetRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.removeTarget(nil)
+        center.pauseCommand.removeTarget(nil)
+        center.togglePlayPauseCommand.removeTarget(nil)
+        center.nextTrackCommand.removeTarget(nil)
+        center.previousTrackCommand.removeTarget(nil)
+        center.changePlaybackPositionCommand.removeTarget(nil)
+        remoteCommandsConfigured = false
     }
 
     private func setupRemoteCommandsIfNeeded() {

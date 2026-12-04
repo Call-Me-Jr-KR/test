@@ -3,10 +3,25 @@ import SwiftUI
 struct DownloadsSheetView: View {
     @ObservedObject var player: NativePlayerController
     @ObservedObject var downloadManager: DownloadManager
-    var initialSource: DownloadSource = .youtube
+    let initialSource: DownloadSource
+    var onRequestPlayVideo: ((DownloadedMediaItem) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedSource: DownloadSource = .youtube
+    @State private var selectedSource: DownloadSource
+    @State private var itemPendingDelete: DownloadedMediaItem? = nil
+
+    init(
+        player: NativePlayerController,
+        downloadManager: DownloadManager,
+        initialSource: DownloadSource = .youtube,
+        onRequestPlayVideo: ((DownloadedMediaItem) -> Void)? = nil
+    ) {
+        self.player = player
+        self.downloadManager = downloadManager
+        self.initialSource = initialSource
+        self.onRequestPlayVideo = onRequestPlayVideo
+        self._selectedSource = State(initialValue: initialSource)
+    }
 
     private let bgDark = Color(red: 13/255, green: 13/255, blue: 15/255)
     private let bgCard = Color(red: 24/255, green: 24/255, blue: 28/255)
@@ -60,19 +75,28 @@ struct DownloadsSheetView: View {
                 }
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         if let status = downloadManager.lastStatusMessage {
+                            let isErr = downloadManager.lastStatusIsError
                             HStack(spacing: 8) {
-                                Image(systemName: "info.circle.fill")
-                                    .foregroundColor(emeraldFg)
+                                Image(systemName: isErr ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                                    .foregroundColor(isErr ? crimson : emeraldFg)
                                 Text(status)
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundColor(.white)
                                     .lineLimit(2)
                                 Spacer()
+                                Button {
+                                    downloadManager.clearStatusMessage()
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(textMuted)
+                                }
+                                .accessibilityLabel("ปิดข้อความแจ้งเตือน")
                             }
                             .padding(10)
-                            .background(emeraldBg.opacity(0.65))
+                            .background((isErr ? crimsonBg : emeraldBg).opacity(0.75))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
 
@@ -101,7 +125,7 @@ struct DownloadsSheetView: View {
                                         }
 
                                         ProgressView(value: dl.progress)
-                                            .tint(dl.format == "MP4" ? crimson : emeraldFg)
+                                            .tint((dl.format == "MP4" || dl.format == "MOV") ? crimson : emeraldFg)
 
                                         Text(dl.statusText)
                                             .font(.system(size: 11))
@@ -152,8 +176,12 @@ struct DownloadsSheetView: View {
                                 ForEach(filteredDownloaded) { item in
                                     HStack(spacing: 10) {
                                         Button {
-                                            player.playDownloadedItem(item)
-                                            dismiss()
+                                            if item.isVideo, let onPlayVideo = onRequestPlayVideo {
+                                                onPlayVideo(item)
+                                            } else {
+                                                player.playDownloadedItem(item, openPlayer: false)
+                                                dismiss()
+                                            }
                                         } label: {
                                             HStack(spacing: 10) {
                                                 ZStack {
@@ -194,7 +222,7 @@ struct DownloadsSheetView: View {
                                         }
 
                                         Button {
-                                            downloadManager.deleteItem(item)
+                                            itemPendingDelete = item
                                         } label: {
                                             Image(systemName: "trash")
                                                 .font(.system(size: 13))
@@ -203,6 +231,7 @@ struct DownloadsSheetView: View {
                                                 .foregroundColor(crimson)
                                                 .clipShape(Circle())
                                         }
+                                        .accessibilityLabel("ลบไฟล์ \(item.title)")
                                     }
                                     .padding(10)
                                     .background(bgCard)
@@ -237,7 +266,26 @@ struct DownloadsSheetView: View {
                 }
             }
             .onAppear {
-                selectedSource = initialSource
+                downloadManager.refreshFromDisk()
+            }
+            .confirmationDialog(
+                "ลบไฟล์นี้ออกจากเครื่อง?",
+                isPresented: Binding(
+                    get: { itemPendingDelete != nil },
+                    set: { if !$0 { itemPendingDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let target = itemPendingDelete {
+                    Button("ลบไฟล์ \"\(target.title.prefix(24))\"", role: .destructive) {
+                        player.stopIfPlayingDownloadedItem(target.id)
+                        downloadManager.deleteItem(target)
+                        itemPendingDelete = nil
+                    }
+                }
+                Button("ยกเลิก", role: .cancel) {
+                    itemPendingDelete = nil
+                }
             }
         }
         .preferredColorScheme(.dark)

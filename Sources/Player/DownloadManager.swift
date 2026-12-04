@@ -1,20 +1,21 @@
 import AVFoundation
 import Foundation
-import SwiftUI
 import WebKit
 
-enum DownloadSource: String, Codable, Equatable {
-    case youtube
-    case browser
+enum DownloadSource: String, Codable, CaseIterable, Identifiable {
+    case youtube = "youtube"
+    case browser = "browser"
 
-    var folderName: String {
+    var id: String { rawValue }
+
+    var displayName: String {
         switch self {
         case .youtube: return "YouTube"
         case .browser: return "Browser"
         }
     }
 
-    var displayLabel: String {
+    var folderName: String {
         switch self {
         case .youtube: return "YouTube"
         case .browser: return "Browser"
@@ -25,7 +26,7 @@ enum DownloadSource: String, Codable, Equatable {
 struct DownloadedMediaItem: Identifiable, Codable, Equatable {
     let id: UUID
     let title: String
-    let format: String // "M4A", "MP3", "MP4"
+    let format: String // "M4A", "MP3", "MP4", "MOV"
     let fileName: String
     let fileSizeBytes: Int64
     let createdAt: Date
@@ -71,6 +72,8 @@ private enum DownloadEngineError: LocalizedError {
     case httpStatus(Int)
     case emptyFile
     case noStreamAvailable
+    case insufficientDiskSpace
+    case invalidURL
     case exportFailed(String)
 
     var errorDescription: String? {
@@ -81,6 +84,10 @@ private enum DownloadEngineError: LocalizedError {
             return "ไฟล์ที่โหลดมาว่างเปล่าหรือไม่ถูกต้อง"
         case .noStreamAvailable:
             return "ไม่พบลิงก์สตรีมที่ดาวน์โหลดได้สำหรับคลิปนี้"
+        case .insufficientDiskSpace:
+            return "พื้นที่ว่างในเครื่องไม่เพียงพอสำหรับการดาวน์โหลด"
+        case .invalidURL:
+            return "ลิงก์สื่อไม่ถูกต้อง (รองรับเฉพาะ http/https)"
         case .exportFailed(let msg):
             return msg
         }
@@ -92,6 +99,7 @@ final class DownloadManager: NSObject, ObservableObject {
     @Published var downloadedItems: [DownloadedMediaItem] = []
     @Published var activeDownloads: [ActiveDownloadItem] = []
     @Published var lastStatusMessage: String? = nil
+    @Published var lastStatusIsError: Bool = false
 
     var onStatusToast: ((String) -> Void)? = nil
 
@@ -99,19 +107,21 @@ final class DownloadManager: NSObject, ObservableObject {
     private let youtubeDir: URL
     private let browserDir: URL
     private let indexFileURL: URL
+    private let ioQueue = DispatchQueue(label: "com.litetune.downloads.io", qos: .utility)
 
     private var activeSwiftTasks: [UUID: Task<Void, Never>] = [:]
     private var activeURLTasks: [UUID: URLSessionDownloadTask] = [:]
     private var activeExports: [UUID: AVAssetExportSession] = [:]
     private var taskProgressObservers: [UUID: NSKeyValueObservation] = [:]
     private var exportTimers: [UUID: Timer] = [:]
+    private var lastProgressEmit: [UUID: (progress: Double, time: TimeInterval)] = [:]
 
     override init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         self.downloadsDir = docs.appendingPathComponent("Downloads", isDirectory: true)
         self.youtubeDir = downloadsDir.appendingPathComponent("YouTube", isDirectory: true)
         self.browserDir = downloadsDir.appendingPathComponent("Browser", isDirectory: true)
-        self.indexFileURL = docs.appendingPathComponent("downloads_index.json")
+        self.indexFileURL = AppStoragePaths.migratedFileURL(fileName: "downloads_index.json")
         super.init()
         try? FileManager.default.createDirectory(at: youtubeDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: browserDir, withIntermediateDirectories: true)
@@ -130,12 +140,38 @@ final class DownloadManager: NSObject, ObservableObject {
         source == .youtube ? youtubeDir : browserDir
     }
 
+    func clearStatusMessage() {
+        lastStatusMessage = nil
+        lastStatusIsError = false
+    }
+
+    /// Canonical, path-traversal-safe file URL inside `Downloads/`.
     func fileURL(for item: DownloadedMediaItem) -> URL {
-        let sub = directory(for: item.resolvedSource).appendingPathComponent(item.fileName)
-        if FileManager.default.fileExists(atPath: sub.path) {
-            return sub
+        let safeName = (item.fileName as NSString).lastPathComponent
+        let baseDir = directory(for: item.resolvedSource)
+        let candidate = baseDir.appendingPathComponent(safeName).standardizedFileURL
+        let rootPrefix = downloadsDir.standardizedFileURL.path + "/"
+        if candidate.path.hasPrefix(rootPrefix) {
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+            let legacy = downloadsDir.appendingPathComponent(safeName).standardizedFileURL
+            if legacy.path.hasPrefix(rootPrefix), FileManager.default.fileExists(atPath: legacy.path) {
+                return legacy
+            }
+            return candidate
         }
-        return downloadsDir.appendingPathComponent(item.fileName)
+        return baseDir.appendingPathComponent("invalid")
+    }
+
+    /// Prunes entries deleted externally in the iOS Files app.
+    func refreshFromDisk() {
+        let before = downloadedItems.count
+        let filtered = downloadedItems.filter { FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
+        if filtered.count != before {
+            downloadedItems = filtered
+            saveIndex()
+        }
     }
 
     private func loadIndex() {
@@ -148,18 +184,33 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     private func saveIndex() {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
-        enc.dateEncodingStrategy = .iso8601
-        if let data = try? enc.encode(downloadedItems) {
-            try? data.write(to: indexFileURL, options: .atomic)
+        let snapshot = downloadedItems
+        let targetURL = indexFileURL
+        ioQueue.async {
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+            enc.dateEncodingStrategy = .iso8601
+            if let data = try? enc.encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
 
-    func deleteItem(_ item: DownloadedMediaItem) {
-        try? FileManager.default.removeItem(at: fileURL(for: item))
+    @discardableResult
+    func deleteItem(_ item: DownloadedMediaItem) -> Bool {
+        let target = fileURL(for: item)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: target.path) {
+            do {
+                try fm.removeItem(at: target)
+            } catch {
+                notifyStatus("ลบไฟล์ไม่สำเร็จ: \(error.localizedDescription)", isError: true)
+                return false
+            }
+        }
         downloadedItems.removeAll { $0.id == item.id }
         saveIndex()
+        return true
     }
 
     func cancelDownload(id: UUID) {
@@ -173,7 +224,16 @@ final class DownloadManager: NSObject, ObservableObject {
         activeExports.removeValue(forKey: id)
         exportTimers[id]?.invalidate()
         exportTimers.removeValue(forKey: id)
+        lastProgressEmit.removeValue(forKey: id)
         activeDownloads.removeAll { $0.id == id }
+    }
+
+    private func hasSufficientDiskSpace(minimumBytes: Int64 = 50 * 1024 * 1024) -> Bool {
+        if let values = try? downloadsDir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let avail = values.volumeAvailableCapacityForImportantUsage {
+            return avail >= minimumBytes
+        }
+        return true
     }
 
     // MARK: - YouTube Audio (M4A) Download
@@ -182,6 +242,11 @@ final class DownloadManager: NSObject, ObservableObject {
         video: YouTubeVideoItem,
         otaClients: [OTAInnertubeClient]?
     ) {
+        guard hasSufficientDiskSpace() else {
+            notifyStatus(DownloadEngineError.insufficientDiskSpace.localizedDescription, isError: true)
+            return
+        }
+
         let dlId = UUID()
         activeDownloads.insert(
             ActiveDownloadItem(id: dlId, title: video.title, format: "M4A", source: .youtube, progress: 0.04, statusText: "กำลังค้นหาสตรีมเสียง..."),
@@ -190,7 +255,10 @@ final class DownloadManager: NSObject, ObservableObject {
 
         let job = Task { [weak self] in
             guard let self else { return }
-            defer { self.activeSwiftTasks.removeValue(forKey: dlId) }
+            defer {
+                self.activeSwiftTasks.removeValue(forKey: dlId)
+                self.lastProgressEmit.removeValue(forKey: dlId)
+            }
 
             let stream = await YouTubeNativeService.extractVerifiedDownloadStream(
                 videoId: video.id,
@@ -221,6 +289,11 @@ final class DownloadManager: NSObject, ObservableObject {
                         progressEnd: 0.98,
                         label: "M4A"
                     )
+                    guard !Task.isCancelled else {
+                        try? FileManager.default.removeItem(at: destURL)
+                        self.activeDownloads.removeAll { $0.id == dlId }
+                        return
+                    }
                     self.finishSuccess(
                         id: dlId,
                         title: title,
@@ -233,10 +306,12 @@ final class DownloadManager: NSObject, ObservableObject {
                     )
                     return
                 } catch is CancellationError {
+                    try? FileManager.default.removeItem(at: destURL)
                     self.activeDownloads.removeAll { $0.id == dlId }
                     return
                 } catch {
-                    // If audioUrl failed (e.g. 403), try HLS export fallback if available
+                    try? FileManager.default.removeItem(at: destURL)
+                    guard !Task.isCancelled else { return }
                     if let hls = stream.hlsUrl {
                         self.startHLSExport(
                             id: dlId,
@@ -246,7 +321,9 @@ final class DownloadManager: NSObject, ObservableObject {
                             source: .youtube,
                             sourceUrl: video.watchUrl,
                             thumbnailUrl: video.thumbnailUrl,
-                            userAgent: stream.userAgent
+                            userAgent: stream.userAgent,
+                            referer: nil,
+                            cookieHeader: nil
                         )
                         return
                     }
@@ -262,7 +339,9 @@ final class DownloadManager: NSObject, ObservableObject {
                     source: .youtube,
                     sourceUrl: video.watchUrl,
                     thumbnailUrl: video.thumbnailUrl,
-                    userAgent: stream.userAgent
+                    userAgent: stream.userAgent,
+                    referer: nil,
+                    cookieHeader: nil
                 )
             } else {
                 self.finishWithError(id: dlId, message: "ไม่พบไฟล์เสียงสำหรับดาวน์โหลด")
@@ -277,6 +356,11 @@ final class DownloadManager: NSObject, ObservableObject {
         video: YouTubeVideoItem,
         otaClients: [OTAInnertubeClient]?
     ) {
+        guard hasSufficientDiskSpace(minimumBytes: 120 * 1024 * 1024) else {
+            notifyStatus(DownloadEngineError.insufficientDiskSpace.localizedDescription, isError: true)
+            return
+        }
+
         let dlId = UUID()
         activeDownloads.insert(
             ActiveDownloadItem(id: dlId, title: video.title, format: "MP4", source: .youtube, progress: 0.04, statusText: "กำลังค้นหาสตรีม MP4..."),
@@ -285,7 +369,10 @@ final class DownloadManager: NSObject, ObservableObject {
 
         let job = Task { [weak self] in
             guard let self else { return }
-            defer { self.activeSwiftTasks.removeValue(forKey: dlId) }
+            defer {
+                self.activeSwiftTasks.removeValue(forKey: dlId)
+                self.lastProgressEmit.removeValue(forKey: dlId)
+            }
 
             let stream = await YouTubeNativeService.extractVerifiedDownloadStream(
                 videoId: video.id,
@@ -302,6 +389,7 @@ final class DownloadManager: NSObject, ObservableObject {
             let safeBase = Self.sanitizeFileName(title)
             let finalName = "\(safeBase)_\(String(dlId.uuidString.prefix(5))).mp4"
             let destURL = self.directory(for: .youtube).appendingPathComponent(finalName)
+            var lastErrorMessage: String? = nil
 
             // Path 1: Direct muxed MP4 stream (fastest)
             if let mp4Url = stream.muxedVideoUrl {
@@ -317,6 +405,11 @@ final class DownloadManager: NSObject, ObservableObject {
                         progressEnd: 0.98,
                         label: "MP4"
                     )
+                    guard !Task.isCancelled else {
+                        try? FileManager.default.removeItem(at: destURL)
+                        self.activeDownloads.removeAll { $0.id == dlId }
+                        return
+                    }
                     self.finishSuccess(
                         id: dlId,
                         title: title,
@@ -329,12 +422,16 @@ final class DownloadManager: NSObject, ObservableObject {
                     )
                     return
                 } catch is CancellationError {
+                    try? FileManager.default.removeItem(at: destURL)
                     self.activeDownloads.removeAll { $0.id == dlId }
                     return
                 } catch {
-                    // Fall through to adaptive mux or HLS
+                    try? FileManager.default.removeItem(at: destURL)
+                    lastErrorMessage = error.localizedDescription
                 }
             }
+
+            guard !Task.isCancelled else { return }
 
             // Path 2: Download separate H.264 video + AAC audio and mux losslessly into MP4
             if let vUrl = stream.adaptiveVideoUrl, let aUrl = stream.audioUrl {
@@ -376,7 +473,12 @@ final class DownloadManager: NSObject, ObservableObject {
                     guard !Task.isCancelled else { return }
 
                     self.updateActive(id: dlId, progress: 0.90, status: "กำลังรวมภาพ+เสียงเป็น MP4...")
-                    let size = try await self.muxVideoAndAudio(videoURL: tmpVid, audioURL: tmpAud, destURL: destURL)
+                    let size = try await self.muxVideoAndAudio(id: dlId, videoURL: tmpVid, audioURL: tmpAud, destURL: destURL)
+                    guard !Task.isCancelled else {
+                        try? FileManager.default.removeItem(at: destURL)
+                        self.activeDownloads.removeAll { $0.id == dlId }
+                        return
+                    }
                     self.finishSuccess(
                         id: dlId,
                         title: title,
@@ -389,9 +491,12 @@ final class DownloadManager: NSObject, ObservableObject {
                     )
                     return
                 } catch is CancellationError {
+                    try? FileManager.default.removeItem(at: destURL)
                     self.activeDownloads.removeAll { $0.id == dlId }
                     return
                 } catch {
+                    try? FileManager.default.removeItem(at: destURL)
+                    guard !Task.isCancelled else { return }
                     if let hls = stream.hlsUrl {
                         self.startHLSExport(
                             id: dlId,
@@ -401,7 +506,9 @@ final class DownloadManager: NSObject, ObservableObject {
                             source: .youtube,
                             sourceUrl: video.watchUrl,
                             thumbnailUrl: video.thumbnailUrl,
-                            userAgent: stream.userAgent
+                            userAgent: stream.userAgent,
+                            referer: nil,
+                            cookieHeader: nil
                         )
                         return
                     }
@@ -420,8 +527,12 @@ final class DownloadManager: NSObject, ObservableObject {
                     source: .youtube,
                     sourceUrl: video.watchUrl,
                     thumbnailUrl: video.thumbnailUrl,
-                    userAgent: stream.userAgent
+                    userAgent: stream.userAgent,
+                    referer: nil,
+                    cookieHeader: nil
                 )
+            } else if let errMsg = lastErrorMessage {
+                self.finishWithError(id: dlId, message: "โหลด MP4 ไม่สำเร็จ: \(errMsg)")
             } else {
                 self.finishWithError(id: dlId, message: "คลิปนี้ไม่รองรับการดาวน์โหลด MP4 โดยตรง")
             }
@@ -429,14 +540,21 @@ final class DownloadManager: NSObject, ObservableObject {
         activeSwiftTasks[dlId] = job
     }
 
-    // MARK: - Generic Web Page Media Download (With Real WKWebView Cookies + Referer)
+    // MARK: - Generic Web Page Media Download (With Validated Scheme + Real WKWebView Cookies + Referer)
 
     func downloadWebMedia(
         _ media: DetectedWebMedia,
         userAgent: String?
     ) {
-        guard let url = URL(string: media.url) else {
-            notifyStatus("ลิงก์สื่อไม่ถูกต้อง")
+        guard let url = URL(string: media.url),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            notifyStatus(DownloadEngineError.invalidURL.localizedDescription, isError: true)
+            return
+        }
+
+        guard hasSufficientDiskSpace() else {
+            notifyStatus(DownloadEngineError.insufficientDiskSpace.localizedDescription, isError: true)
             return
         }
 
@@ -460,25 +578,37 @@ final class DownloadManager: NSObject, ObservableObject {
             at: 0
         )
 
-        if isHLS {
-            startHLSExport(
-                id: dlId,
-                hlsUrl: url,
-                title: media.title,
-                audioOnly: false,
-                source: .browser,
-                sourceUrl: media.pageUrl.isEmpty ? media.url : media.pageUrl,
-                thumbnailUrl: nil,
-                userAgent: userAgent
-            )
-            return
-        }
-
         let job = Task { [weak self] in
             guard let self else { return }
-            defer { self.activeSwiftTasks.removeValue(forKey: dlId) }
+            defer {
+                self.activeSwiftTasks.removeValue(forKey: dlId)
+                self.lastProgressEmit.removeValue(forKey: dlId)
+            }
 
             let cookieHeader = await self.fetchWebViewCookieHeader(for: url)
+            guard !Task.isCancelled else {
+                self.activeDownloads.removeAll { $0.id == dlId }
+                return
+            }
+
+            let referer = media.pageUrl.isEmpty ? nil : media.pageUrl
+
+            if isHLS {
+                self.startHLSExport(
+                    id: dlId,
+                    hlsUrl: url,
+                    title: media.title,
+                    audioOnly: false,
+                    source: .browser,
+                    sourceUrl: media.pageUrl.isEmpty ? media.url : media.pageUrl,
+                    thumbnailUrl: nil,
+                    userAgent: userAgent,
+                    referer: referer,
+                    cookieHeader: cookieHeader
+                )
+                return
+            }
+
             let safeBase = Self.sanitizeFileName(media.title)
             let finalName = "\(safeBase)_\(String(dlId.uuidString.prefix(5))).\(ext)"
             let destURL = self.directory(for: .browser).appendingPathComponent(finalName)
@@ -489,12 +619,17 @@ final class DownloadManager: NSObject, ObservableObject {
                     url: url,
                     destURL: destURL,
                     userAgent: userAgent,
-                    referer: media.pageUrl.isEmpty ? nil : media.pageUrl,
+                    referer: referer,
                     cookieHeader: cookieHeader,
                     progressStart: 0.06,
                     progressEnd: 0.98,
                     label: label
                 )
+                guard !Task.isCancelled else {
+                    try? FileManager.default.removeItem(at: destURL)
+                    self.activeDownloads.removeAll { $0.id == dlId }
+                    return
+                }
                 self.finishSuccess(
                     id: dlId,
                     title: media.title,
@@ -506,15 +641,17 @@ final class DownloadManager: NSObject, ObservableObject {
                     thumbnailUrl: nil
                 )
             } catch is CancellationError {
+                try? FileManager.default.removeItem(at: destURL)
                 self.activeDownloads.removeAll { $0.id == dlId }
             } catch {
+                try? FileManager.default.removeItem(at: destURL)
                 self.finishWithError(id: dlId, message: "โหลดจากเว็บไม่สำเร็จ: \(error.localizedDescription)")
             }
         }
         activeSwiftTasks[dlId] = job
     }
 
-    // MARK: - Core Synchronous-Move URLSession Downloader (Fixes iOS Temp File Deletion Bug!)
+    // MARK: - Core Synchronous-Move URLSession Downloader
 
     private func downloadFile(
         id: UUID,
@@ -542,71 +679,97 @@ final class DownloadManager: NSObject, ObservableObject {
             req.setValue(cookie, forHTTPHeaderField: "Cookie")
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let task = URLSession.shared.downloadTask(with: req) { [weak self] tempURL, response, error in
-                // CRITICAL: Move tempURL SYNCHRONOUSLY inside this completion handler BEFORE returning,
-                // because iOS deletes tempURL immediately when this closure returns!
-                let moveResult: Result<Int64, Error>
-                if let error {
-                    let ns = error as NSError
-                    if ns.code == NSURLErrorCancelled {
-                        moveResult = .failure(CancellationError())
-                    } else {
-                        moveResult = .failure(error)
-                    }
-                } else if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                    moveResult = .failure(DownloadEngineError.httpStatus(http.statusCode))
-                } else if let tempURL {
-                    do {
-                        let fm = FileManager.default
-                        let parent = destURL.deletingLastPathComponent()
-                        if !fm.fileExists(atPath: parent.path) {
-                            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-                        }
-                        if fm.fileExists(atPath: destURL.path) {
-                            try fm.removeItem(at: destURL)
-                        }
-                        try fm.moveItem(at: tempURL, to: destURL)
-                        let attrs = try fm.attributesOfItem(atPath: destURL.path)
-                        let size = (attrs[.size] as? Int64) ?? 0
-                        if size < 512 {
-                            try? fm.removeItem(at: destURL)
-                            moveResult = .failure(DownloadEngineError.emptyFile)
-                        } else {
-                            moveResult = .success(size)
-                        }
-                    } catch {
-                        moveResult = .failure(error)
-                    }
-                } else {
-                    moveResult = .failure(DownloadEngineError.emptyFile)
-                }
-
-                Task { @MainActor in
-                    self?.taskProgressObservers[id]?.invalidate()
-                    self?.taskProgressObservers.removeValue(forKey: id)
-                    self?.activeURLTasks.removeValue(forKey: id)
-                }
-                continuation.resume(with: moveResult)
+        // Clean up observer & task reference deterministically when this call exits (no Step1/Step2 race!)
+        var createdTask: URLSessionDownloadTask? = nil
+        var createdObs: NSKeyValueObservation? = nil
+        defer {
+            createdObs?.invalidate()
+            if let t = createdTask, self.activeURLTasks[id] === t {
+                self.activeURLTasks.removeValue(forKey: id)
+                self.taskProgressObservers.removeValue(forKey: id)
             }
-
-            let obs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] prog, _ in
-                let raw = max(0.0, min(1.0, prog.fractionCompleted))
-                let scaled = progressStart + raw * (progressEnd - progressStart)
-                Task { @MainActor in
-                    self?.updateActive(id: id, progress: scaled, status: "กำลังโหลด \(label) \(Int(scaled * 100))%")
-                }
-            }
-
-            self.activeURLTasks[id] = task
-            self.taskProgressObservers[id] = obs
-            task.resume()
         }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let task = URLSession.shared.downloadTask(with: req) { tempURL, response, error in
+                    // CRITICAL: Move tempURL SYNCHRONOUSLY inside this completion handler BEFORE returning,
+                    // because iOS deletes tempURL immediately when this closure returns!
+                    let moveResult: Result<Int64, Error>
+                    if let error {
+                        let ns = error as NSError
+                        if ns.code == NSURLErrorCancelled {
+                            moveResult = .failure(CancellationError())
+                        } else {
+                            moveResult = .failure(error)
+                        }
+                    } else if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        moveResult = .failure(DownloadEngineError.httpStatus(http.statusCode))
+                    } else if let tempURL {
+                        do {
+                            let fm = FileManager.default
+                            let parent = destURL.deletingLastPathComponent()
+                            if !fm.fileExists(atPath: parent.path) {
+                                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+                            }
+                            if fm.fileExists(atPath: destURL.path) {
+                                try fm.removeItem(at: destURL)
+                            }
+                            try fm.moveItem(at: tempURL, to: destURL)
+                            let attrs = try fm.attributesOfItem(atPath: destURL.path)
+                            let size = (attrs[.size] as? Int64) ?? 0
+                            if size < 512 {
+                                try? fm.removeItem(at: destURL)
+                                moveResult = .failure(DownloadEngineError.emptyFile)
+                            } else {
+                                moveResult = .success(size)
+                            }
+                        } catch {
+                            moveResult = .failure(error)
+                        }
+                    } else {
+                        moveResult = .failure(DownloadEngineError.emptyFile)
+                    }
+
+                    continuation.resume(with: moveResult)
+                }
+
+                let obs = task.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] prog, _ in
+                    let raw = max(0.0, min(1.0, prog.fractionCompleted))
+                    guard raw.isFinite else { return }
+                    let scaled = progressStart + raw * (progressEnd - progressStart)
+                    Task { @MainActor [weak self] in
+                        self?.emitThrottledProgress(id: id, progress: scaled, label: label)
+                    }
+                }
+
+                createdTask = task
+                createdObs = obs
+                self.activeURLTasks[id] = task
+                self.taskProgressObservers[id] = obs
+                task.resume()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.activeURLTasks[id]?.cancel()
+            }
+        }
+    }
+
+    private func emitThrottledProgress(id: UUID, progress: Double, label: String) {
+        let now = Date().timeIntervalSinceReferenceDate
+        if let prev = lastProgressEmit[id] {
+            if abs(progress - prev.progress) < 0.01 && (now - prev.time) < 0.15 {
+                return
+            }
+        }
+        lastProgressEmit[id] = (progress, now)
+        updateActive(id: id, progress: progress, status: "กำลังโหลด \(label) \(Int(progress * 100))%")
     }
 
     // MARK: - Lossless H.264 + AAC MP4 Muxer (Pure Apple AVFoundation)
 
-    private func muxVideoAndAudio(videoURL: URL, audioURL: URL, destURL: URL) async throws -> Int64 {
+    private func muxVideoAndAudio(id: UUID, videoURL: URL, audioURL: URL, destURL: URL) async throws -> Int64 {
         let composition = AVMutableComposition()
         let videoAsset = AVURLAsset(url: videoURL)
         let audioAsset = AVURLAsset(url: audioURL)
@@ -620,6 +783,9 @@ final class DownloadManager: NSObject, ObservableObject {
         let vDur = try await videoAsset.load(.duration)
         let aDur = try await audioAsset.load(.duration)
         let finalDur = CMTimeMinimum(vDur, aDur)
+        guard finalDur.isValid && !finalDur.isIndefinite && CMTimeGetSeconds(finalDur) > 0 else {
+            throw DownloadEngineError.exportFailed("ความยาวไฟล์ไม่ถูกต้อง")
+        }
         let range = CMTimeRange(start: .zero, duration: finalDur)
 
         guard let compVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
@@ -628,6 +794,10 @@ final class DownloadManager: NSObject, ObservableObject {
         }
 
         try compVideo.insertTimeRange(range, of: srcVideo, at: .zero)
+        // Preserve orientation for vertical/Shorts videos
+        if let transform = try? await srcVideo.load(.preferredTransform) {
+            compVideo.preferredTransform = transform
+        }
         try compAudio.insertTimeRange(range, of: srcAudio, at: .zero)
 
         guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
@@ -639,17 +809,37 @@ final class DownloadManager: NSObject, ObservableObject {
         exporter.outputFileType = .mp4
         exporter.shouldOptimizeForNetworkUse = true
 
-        return try await withCheckedThrowingContinuation { continuation in
-            exporter.exportAsynchronously {
-                if exporter.status == .completed {
-                    let attrs = try? FileManager.default.attributesOfItem(atPath: destURL.path)
-                    let size = (attrs?[.size] as? Int64) ?? 0
-                    continuation.resume(returning: size)
-                } else {
-                    let msg = exporter.error?.localizedDescription ?? "รวมไฟล์ MP4 ไม่สำเร็จ"
-                    continuation.resume(throwing: DownloadEngineError.exportFailed(msg))
+        activeExports[id] = exporter
+        defer {
+            if activeExports[id] === exporter {
+                activeExports.removeValue(forKey: id)
+            }
+        }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                exporter.exportAsynchronously {
+                    if exporter.status == .completed {
+                        let attrs = try? FileManager.default.attributesOfItem(atPath: destURL.path)
+                        let size = (attrs?[.size] as? Int64) ?? 0
+                        if size < 512 {
+                            try? FileManager.default.removeItem(at: destURL)
+                            continuation.resume(throwing: DownloadEngineError.emptyFile)
+                        } else {
+                            continuation.resume(returning: size)
+                        }
+                    } else if exporter.status == .cancelled {
+                        try? FileManager.default.removeItem(at: destURL)
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        try? FileManager.default.removeItem(at: destURL)
+                        let msg = exporter.error?.localizedDescription ?? "รวมไฟล์ MP4 ไม่สำเร็จ"
+                        continuation.resume(throwing: DownloadEngineError.exportFailed(msg))
+                    }
                 }
             }
+        } onCancel: {
+            exporter.cancelExport()
         }
     }
 
@@ -663,11 +853,25 @@ final class DownloadManager: NSObject, ObservableObject {
         source: DownloadSource,
         sourceUrl: String,
         thumbnailUrl: String?,
-        userAgent: String?
+        userAgent: String?,
+        referer: String?,
+        cookieHeader: String?
     ) {
-        let options: [String: Any] = (userAgent?.isEmpty == false)
-            ? [AVURLAssetHTTPUserAgentKey: userAgent!]
-            : [:]
+        var options: [String: Any] = [:]
+        if let ua = userAgent, !ua.isEmpty {
+            options[AVURLAssetHTTPUserAgentKey] = ua
+        }
+        var headers: [String: String] = [:]
+        if let ref = referer, !ref.isEmpty {
+            headers["Referer"] = ref
+        }
+        if let cookie = cookieHeader, !cookie.isEmpty {
+            headers["Cookie"] = cookie
+        }
+        if !headers.isEmpty {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+        }
+
         let asset = AVURLAsset(url: hlsUrl, options: options)
         let preset = audioOnly ? AVAssetExportPresetAppleM4A : AVAssetExportPresetHighestQuality
         let fileExt = audioOnly ? "m4a" : "mp4"
@@ -691,13 +895,14 @@ final class DownloadManager: NSObject, ObservableObject {
         activeExports[id] = session
         updateActive(id: id, progress: 0.1, status: "กำลังบันทึกสตรีม \(formatLabel)...")
 
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, let exp = self.activeExports[id] else { return }
                 let p = Double(exp.progress)
                 self.updateActive(id: id, progress: max(0.1, min(0.99, p)), status: "กำลังบันทึก \(Int(p * 100))%")
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
         exportTimers[id] = timer
 
         session.exportAsynchronously { [weak self] in
@@ -710,19 +915,26 @@ final class DownloadManager: NSObject, ObservableObject {
                 if session.status == .completed {
                     let attrs = try? FileManager.default.attributesOfItem(atPath: destURL.path)
                     let size = (attrs?[.size] as? Int64) ?? 0
-                    self.finishSuccess(
-                        id: id,
-                        title: title,
-                        format: formatLabel,
-                        fileName: finalName,
-                        size: size,
-                        source: source,
-                        sourceUrl: sourceUrl,
-                        thumbnailUrl: thumbnailUrl
-                    )
+                    if size < 512 {
+                        try? FileManager.default.removeItem(at: destURL)
+                        self.finishWithError(id: id, message: "บันทึก \(formatLabel) ไม่สำเร็จ: ไฟล์ว่างเปล่า")
+                    } else {
+                        self.finishSuccess(
+                            id: id,
+                            title: title,
+                            format: formatLabel,
+                            fileName: finalName,
+                            size: size,
+                            source: source,
+                            sourceUrl: sourceUrl,
+                            thumbnailUrl: thumbnailUrl
+                        )
+                    }
                 } else if session.status == .cancelled {
+                    try? FileManager.default.removeItem(at: destURL)
                     self.activeDownloads.removeAll { $0.id == id }
                 } else {
+                    try? FileManager.default.removeItem(at: destURL)
                     let msg = session.error?.localizedDescription ?? "สตรีม HLS นี้ไม่รองรับการบันทึกตรง"
                     self.finishWithError(id: id, message: "บันทึก \(formatLabel) ไม่สำเร็จ: \(msg)")
                 }
@@ -739,9 +951,27 @@ final class DownloadManager: NSObject, ObservableObject {
             }
         }
         let host = (url.host ?? "").lowercased()
+        let isHTTPS = (url.scheme?.lowercased() == "https")
+        let reqPath = url.path.isEmpty ? "/" : url.path
+        let now = Date()
+
         let matching = cookies.filter { c in
-            let dom = c.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
-            return !dom.isEmpty && (host == dom || host.hasSuffix(".\(dom)"))
+            // 1. Expiration check
+            if let exp = c.expiresDate, exp < now { return false }
+            // 2. Secure flag check (never leak Secure cookies over plaintext HTTP)
+            if c.isSecure && !isHTTPS { return false }
+            // 3. Domain check (host-only vs leading-dot subdomain)
+            let rawDom = c.domain.lowercased()
+            let cleanDom = rawDom.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            guard !cleanDom.isEmpty else { return false }
+            let domainMatch = rawDom.hasPrefix(".")
+                ? (host == cleanDom || host.hasSuffix(".\(cleanDom)"))
+                : (host == cleanDom)
+            guard domainMatch else { return false }
+            // 4. Path check
+            let cookiePath = c.path.isEmpty ? "/" : c.path
+            if cookiePath == "/" { return true }
+            return reqPath == cookiePath || reqPath.hasPrefix(cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/")
         }
         guard !matching.isEmpty else { return nil }
         return HTTPCookie.requestHeaderFields(with: matching)["Cookie"]
@@ -778,23 +1008,29 @@ final class DownloadManager: NSObject, ObservableObject {
         downloadedItems.insert(item, at: 0)
         saveIndex()
         activeDownloads.removeAll { $0.id == id }
-        notifyStatus("ดาวน์โหลด \"\(title.prefix(24))\" (\(format)) สำเร็จ!")
+        notifyStatus("ดาวน์โหลด \"\(title.prefix(24))\" (\(format)) สำเร็จ!", isError: false)
     }
 
     private func finishWithError(id: UUID, message: String) {
         activeDownloads.removeAll { $0.id == id }
-        notifyStatus(message)
+        notifyStatus(message, isError: true)
     }
 
-    private func notifyStatus(_ msg: String) {
+    private func notifyStatus(_ msg: String, isError: Bool) {
         lastStatusMessage = msg
+        lastStatusIsError = isError
         onStatusToast?(msg)
     }
 
     private static func sanitizeFileName(_ raw: String) -> String {
-        let illegal = CharacterSet(charactersIn: "/\\:?*\"<>|\n\r\t")
-        let cleaned = raw.components(separatedBy: illegal).joined(separator: " ")
+        var illegal = CharacterSet(charactersIn: "/\\:?*\"<>|\n\r\t")
+        illegal.formUnion(.controlCharacters)
+        var cleaned = raw.components(separatedBy: illegal).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.isEmpty { return "KONG_TUBE_Media" }
         return String(cleaned.prefix(48))
     }

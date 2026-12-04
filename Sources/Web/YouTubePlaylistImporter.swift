@@ -30,7 +30,12 @@ enum YouTubePlaylistImporter {
         }
 
         let isYTMusic = trimmed.lowercased().contains("music.youtube.com")
-        guard let fetchUrl = URL(string: "https://www.youtube.com/playlist?list=\(listId)&hl=en") else {
+        var comps = URLComponents(string: "https://www.youtube.com/playlist")
+        comps?.queryItems = [
+            URLQueryItem(name: "list", value: listId),
+            URLQueryItem(name: "hl", value: "en")
+        ]
+        guard let fetchUrl = comps?.url else {
             throw YouTubeImportError.invalidPlaylistUrl
         }
 
@@ -43,13 +48,11 @@ enum YouTubePlaylistImporter {
         req.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
 
         let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let html = String(data: data, encoding: .utf8) else {
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw YouTubeImportError.fetchFailed
         }
 
-        guard let jsonString = extractInitialDataJSON(from: html),
-              let jsonData = jsonString.data(using: .utf8),
+        guard let jsonData = extractInitialDataJSONBytes(from: data),
               let root = try? JSONSerialization.jsonObject(with: jsonData, options: []) else {
             throw YouTubeImportError.noTracksFound
         }
@@ -74,67 +77,80 @@ enum YouTubePlaylistImporter {
         return ImportedYouTubePlaylist(title: playlistTitle, tracks: tracks)
     }
 
+    private static func isValidPlaylistId(_ id: String) -> Bool {
+        guard id.count >= 10 && id.count <= 128 else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        return id.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
     private static func extractListId(from input: String) -> String? {
         if let url = URL(string: input),
+           let host = url.host?.lowercased(),
+           (host == "youtube.com" || host.hasSuffix(".youtube.com") || host == "youtu.be" || host.hasSuffix(".youtu.be")),
            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let list = comps.queryItems?.first(where: { $0.name == "list" })?.value,
-           !list.isEmpty {
+           isValidPlaylistId(list) {
             return list
         }
-        // Fallback: user pasted raw playlist ID (e.g. PL..., OLAK5uy_...)
-        if !input.contains(" "), !input.contains("/"), input.count >= 12 {
+        // Fallback: user pasted raw playlist ID (e.g. PL..., OLAK5uy_..., RD...)
+        if !input.contains(" "), !input.contains("/"), isValidPlaylistId(input) {
             return input
         }
         return nil
     }
 
-    private static func extractInitialDataJSON(from html: String) -> String? {
+    /// Scans raw UTF-8 bytes so Thai combining characters never merge with `"` or `\` into grapheme clusters.
+    private static func extractInitialDataJSONBytes(from data: Data) -> Data? {
         let markers = [
             "var ytInitialData = ",
             "window[\"ytInitialData\"] = ",
             "ytInitialData = "
         ]
-        var startIdx: String.Index?
-        for marker in markers {
-            if let range = html.range(of: marker) {
-                startIdx = range.upperBound
+        var markerEnd: Data.Index? = nil
+        for m in markers {
+            if let mData = m.data(using: .utf8), let range = data.range(of: mData) {
+                markerEnd = range.upperBound
                 break
             }
         }
-        guard let jsonStart = startIdx,
-              let braceStart = html[jsonStart...].firstIndex(of: "{") else {
-            return nil
-        }
+        guard var idx = markerEnd else { return nil }
 
-        // Balanced brace scan respecting JSON string quotes & escapes
+        let bytes = Array(data)
+        let count = bytes.count
+        // Skip whitespace after `=` and verify JSON object begins immediately with `{` (0x7B)
+        while idx < count && (bytes[idx] == 0x20 || bytes[idx] == 0x09 || bytes[idx] == 0x0A || bytes[idx] == 0x0D) {
+            idx += 1
+        }
+        guard idx < count, bytes[idx] == 0x7B else { return nil }
+        let braceStart = idx
+
         var depth = 0
         var inString = false
         var escaped = false
-        var idx = braceStart
 
-        while idx < html.endIndex {
-            let ch = html[idx]
+        while idx < count {
+            let b = bytes[idx]
             if inString {
                 if escaped {
                     escaped = false
-                } else if ch == "\\" {
+                } else if b == 0x5C { // '\'
                     escaped = true
-                } else if ch == "\"" {
+                } else if b == 0x22 { // '"'
                     inString = false
                 }
             } else {
-                if ch == "\"" {
+                if b == 0x22 { // '"'
                     inString = true
-                } else if ch == "{" {
+                } else if b == 0x7B { // '{'
                     depth += 1
-                } else if ch == "}" {
+                } else if b == 0x7D { // '}'
                     depth -= 1
                     if depth == 0 {
-                        return String(html[braceStart...idx])
+                        return Data(bytes[braceStart...idx])
                     }
                 }
             }
-            idx = html.index(after: idx)
+            idx += 1
         }
         return nil
     }
@@ -156,13 +172,19 @@ enum YouTubePlaylistImporter {
                let videoId = renderer["videoId"] as? String,
                !videoId.isEmpty,
                !seenIds.contains(videoId) {
-                let title = extractText(from: renderer["title"]) ?? videoId
-                seenIds.insert(videoId)
-                tracks.append(PlaylistTrack(title: title, url: baseWatch + videoId))
+                let playable = (renderer["isPlayable"] as? Bool) ?? true
+                if playable {
+                    let title = extractText(from: renderer["title"]) ?? videoId
+                    seenIds.insert(videoId)
+                    tracks.append(PlaylistTrack(title: title, url: baseWatch + videoId))
+                }
+                return
             }
 
-            for value in dict.values {
-                extractFromNode(value, baseWatch: baseWatch, playlistTitle: &playlistTitle, tracks: &tracks, seenIds: &seenIds)
+            for key in dict.keys.sorted() {
+                if let value = dict[key] {
+                    extractFromNode(value, baseWatch: baseWatch, playlistTitle: &playlistTitle, tracks: &tracks, seenIds: &seenIds)
+                }
             }
         } else if let arr = node as? [Any] {
             for item in arr {

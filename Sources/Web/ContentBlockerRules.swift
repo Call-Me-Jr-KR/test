@@ -136,11 +136,13 @@ enum ContentBlockerRules {
             }
         }
 
-        // Merge OTA extra paths (strict printable ASCII validation so one bad regex never breaks WebKit compilation)
+        // Merge OTA extra paths (strict WebKit Content Blocker DFA validation: no `|`, `{`, `}`, `(?`, `\d`, `\w`, `\s`)
+        let forbiddenWebKitTokens = ["|", "{", "}", "(?", "\\d", "\\D", "\\w", "\\W", "\\s", "\\S", "\\b"]
         for rawPath in (otaRules?.extraAdPaths ?? []) {
             let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty,
                   path.unicodeScalars.allSatisfy({ $0.isASCII && $0.value >= 32 && $0.value <= 126 }),
+                  !forbiddenWebKitTokens.contains(where: { path.contains($0) }),
                   (try? NSRegularExpression(pattern: path)) != nil else { continue }
             rules.append([
                 "trigger": ["url-filter": path],
@@ -148,27 +150,41 @@ enum ContentBlockerRules {
             ])
         }
 
-        // Merge OTA extra hosts + user custom blocked domains (sanitized to strict ASCII host regex)
+        // Merge OTA extra hosts + user custom blocked domains (sanitized to strict ASCII host regex, NO `|`!)
         var allDynamicDomains = customDomains
         allDynamicDomains.append(contentsOf: otaRules?.extraAdHosts ?? [])
         if includeTrackers {
             allDynamicDomains.append(contentsOf: otaRules?.extraTrackerHosts ?? [])
         }
 
+        var seenDomains = Set<String>()
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789.-")
         for raw in allDynamicDomains {
-            let cleaned = raw
+            var cleaned = raw
                 .lowercased()
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "https://", with: "")
                 .replacingOccurrences(of: "http://", with: "")
                 .split(separator: "/").first.map(String.init) ?? ""
+            if cleaned.hasPrefix("*.") {
+                cleaned = String(cleaned.dropFirst(2))
+            }
+            cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
 
-            guard !cleaned.isEmpty, cleaned.contains(".") else { continue }
-            let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789.-")
-            guard cleaned.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { continue }
+            guard !cleaned.isEmpty,
+                  cleaned.contains("."),
+                  cleaned.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+                  !seenDomains.contains(cleaned) else { continue }
+
+            let labels = cleaned.split(separator: ".", omittingEmptySubsequences: false)
+            guard labels.count >= 2,
+                  labels.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("-") && !$0.hasSuffix("-") }) else { continue }
+
+            seenDomains.insert(cleaned)
             let escaped = cleaned.replacingOccurrences(of: ".", with: "\\.")
+            // WebKit Content Blocker does NOT support `|` alternation; use `[:/]` (HTTP/HTTPS URLs always normalize with `/`)
             rules.append([
-                "trigger": ["url-filter": "^https?://([a-z0-9-]+\\.)*\(escaped)(/|$)"],
+                "trigger": ["url-filter": "^https?://([a-z0-9-]+\\.)*\(escaped)[:/]"],
                 "action": ["type": "block"]
             ])
         }

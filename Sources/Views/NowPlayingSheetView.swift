@@ -44,7 +44,7 @@ struct NowPlayingSheetView: View {
         }
         .background(bgDark.ignoresSafeArea())
         .fullScreenCover(isPresented: $showNativeFullscreen) {
-            ZStack(alignment: .topTrailing) {
+            ZStack(alignment: .topLeading) {
                 Color.black.ignoresSafeArea()
                 NativeVideoPlayerView(player: player.avPlayer)
                     .ignoresSafeArea()
@@ -56,19 +56,28 @@ struct NowPlayingSheetView: View {
                         .foregroundColor(.white.opacity(0.85))
                         .padding(16)
                 }
+                .accessibilityLabel("ปิดโหมดเต็มจอ")
             }
         }
         .onAppear {
             if player.requestNativeFullscreen {
                 player.requestNativeFullscreen = false
-                showNativeFullscreen = true
+                if player.activeEngine == .nativeAVPlayer {
+                    showNativeFullscreen = true
+                }
             }
         }
         .onChange(of: player.requestNativeFullscreen) { requested in
             if requested {
                 player.requestNativeFullscreen = false
-                showNativeFullscreen = true
+                if player.activeEngine == .nativeAVPlayer {
+                    showNativeFullscreen = true
+                }
             }
+        }
+        .onChange(of: player.currentTrackUrl) { _ in
+            isDraggingSlider = false
+            dragTime = 0
         }
         .preferredColorScheme(.dark)
     }
@@ -114,10 +123,7 @@ struct NowPlayingSheetView: View {
             }
 
             Button {
-                dismiss()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    onStartBlackout()
-                }
+                onStartBlackout()
             } label: {
                 Image(systemName: "moon.fill")
                     .font(.system(size: 14))
@@ -126,6 +132,7 @@ struct NowPlayingSheetView: View {
                     .foregroundColor(emeraldFg)
                     .clipShape(Circle())
             }
+            .accessibilityLabel("เปิดโหมด OLED Blackout")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -141,57 +148,67 @@ struct NowPlayingSheetView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(crimson.opacity(0.45), lineWidth: 1))
             } else if (!settings.audioOnlyEco && player.sourceKind == .youtube) || player.isPlayingOfflineVideo {
-                NativeVideoPlayerView(player: player.avPlayer)
-                    .frame(height: 230)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(border, lineWidth: 1))
+                if showNativeFullscreen {
+                    // Unmount inline AVPlayerViewController while fullScreenCover holds the player
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(Color.black)
+                        .frame(height: 230)
+                        .overlay(
+                            Label("กำลังเล่นในโหมดเต็มจอ HD", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(textMuted)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(border, lineWidth: 1))
+                } else {
+                    NativeVideoPlayerView(player: player.avPlayer)
+                        .frame(height: 230)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(border, lineWidth: 1))
+                }
             } else {
-                // Audio-Only / Radio / Local Artwork Stage
-                ZStack {
-                    if let thumb = player.nowPlayingThumbnailUrl, let url = URL(string: thumb) {
-                        AsyncImage(url: url) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .scaledToFill()
-                            default:
-                                artworkPlaceholder
+                // Audio-Only / Radio / Local Artwork Stage (constrained horizontally so 16:9 never overflows!)
+                Color.clear
+                    .frame(height: 230)
+                    .overlay {
+                        if let thumb = player.nowPlayingThumbnailUrl, let url = URL(string: thumb) {
+                            AsyncImage(url: url) { phase in
+                                switch phase {
+                                case .success(let image):
+                                    image
+                                        .resizable()
+                                        .scaledToFill()
+                                default:
+                                    artworkPlaceholder
+                                }
                             }
+                        } else {
+                            artworkPlaceholder
                         }
-                    } else {
-                        artworkPlaceholder
                     }
-
-                    LinearGradient(
-                        colors: [Color.black.opacity(0.05), Color.black.opacity(0.55)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Label(
-                                player.sourceKind == .radio ? "Radio 24 ชม." :
-                                    (player.sourceKind == .localFile ? "Local Audio" : "Audio-Only Eco • 128k AAC"),
-                                systemImage: player.sourceKind == .radio ? "dot.radiowaves.left.and.right" : "headphones"
-                            )
-                            .font(.system(size: 11, weight: .bold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Color.black.opacity(0.7))
-                            .foregroundColor(emeraldFg)
-                            .clipShape(Capsule())
-                            Spacer()
-                        }
+                    .overlay {
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.05), Color.black.opacity(0.55)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .overlay(alignment: .bottomLeading) {
+                        Label(
+                            player.sourceKind == .radio ? "Radio 24 ชม." :
+                                (player.sourceKind == .localFile ? "Local Audio" : "Audio-Only Eco • 128k AAC"),
+                            systemImage: player.sourceKind == .radio ? "dot.radiowaves.left.and.right" : "headphones"
+                        )
+                        .font(.system(size: 11, weight: .bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.7))
+                        .foregroundColor(emeraldFg)
+                        .clipShape(Capsule())
                         .padding(12)
                     }
-                }
-                .frame(height: 230)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).stroke(crimson.opacity(0.35), lineWidth: 1))
-                .shadow(color: crimson.opacity(0.18), radius: 18, y: 6)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(crimson.opacity(0.35), lineWidth: 1))
+                    .shadow(color: crimson.opacity(0.18), radius: 18, y: 6)
             }
 
             if player.isLoadingTrack || player.isBuffering {
@@ -233,15 +250,18 @@ struct NowPlayingSheetView: View {
                     .lineLimit(1)
             }
             Spacer()
-            Button {
-                player.saveCurrentTrack()
-            } label: {
-                Image(systemName: "heart.fill")
-                    .font(.system(size: 18))
-                    .frame(width: 42, height: 42)
-                    .background(crimsonBg)
-                    .foregroundColor(crimson)
-                    .clipShape(Circle())
+            if player.sourceKind != .localFile {
+                Button {
+                    player.saveCurrentTrack()
+                } label: {
+                    Image(systemName: player.isCurrentTrackSaved ? "heart.fill" : "heart")
+                        .font(.system(size: 18))
+                        .frame(width: 44, height: 44)
+                        .background(crimsonBg)
+                        .foregroundColor(crimson)
+                        .clipShape(Circle())
+                }
+                .accessibilityLabel(player.isCurrentTrackSaved ? "บันทึกไว้ในเพลย์ลิสต์แล้ว" : "บันทึกเข้าเพลย์ลิสต์")
             }
         }
     }
@@ -249,33 +269,36 @@ struct NowPlayingSheetView: View {
     // MARK: - Seek Bar
 
     private var seekBarSection: some View {
-        VStack(spacing: 4) {
-            if player.duration > 0 {
+        let isLiveNow = (player.sourceKind == .radio) || (player.currentVideo?.isLive ?? false) || (player.currentStream?.isLive ?? false)
+        let validDuration = player.duration.isFinite && player.duration > 0 && !isLiveNow
+        let maxDur = validDuration ? player.duration : 1.0
+        let safeCurrent = player.currentTime.isFinite ? max(0, min(maxDur, player.currentTime)) : 0
+
+        return VStack(spacing: 4) {
+            if validDuration {
                 Slider(
                     value: Binding(
-                        get: { isDraggingSlider ? dragTime : player.currentTime },
+                        get: { isDraggingSlider ? max(0, min(maxDur, dragTime)) : safeCurrent },
                         set: { newVal in
-                            dragTime = newVal
-                            if !isDraggingSlider {
-                                player.seek(to: newVal)
-                            }
+                            dragTime = max(0, min(maxDur, newVal))
                         }
                     ),
-                    in: 0...max(1, player.duration),
+                    in: 0...maxDur,
                     onEditingChanged: { editing in
                         if editing {
-                            dragTime = player.currentTime
+                            dragTime = safeCurrent
                             isDraggingSlider = true
                         } else {
+                            let target = dragTime
                             isDraggingSlider = false
-                            player.seek(to: dragTime)
+                            player.seek(to: target)
                         }
                     }
                 )
                 .tint(crimson)
 
                 HStack {
-                    Text(formatTime(isDraggingSlider ? dragTime : player.currentTime))
+                    Text(formatTime(isDraggingSlider ? dragTime : safeCurrent))
                         .font(.system(size: 11, weight: .medium))
                         .monospacedDigit()
                         .foregroundColor(textMuted)
@@ -288,7 +311,7 @@ struct NowPlayingSheetView: View {
             } else {
                 HStack {
                     Circle().fill(crimson).frame(width: 7, height: 7)
-                    Text(player.sourceKind == .radio ? "LIVE STREAM" : "กำลังเชื่อมต่อสตรีม...")
+                    Text(isLiveNow ? "LIVE STREAM" : "กำลังเชื่อมต่อสตรีม...")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(textMuted)
                     Spacer()
@@ -354,14 +377,20 @@ struct NowPlayingSheetView: View {
     private var quickActionsStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                if player.sourceKind == .youtube && player.activeEngine == .nativeAVPlayer {
+                if (player.sourceKind == .youtube && player.activeEngine == .nativeAVPlayer) || player.isPlayingOfflineVideo {
                     quickChip(title: "เต็มจอ HD", icon: "arrow.up.left.and.arrow.down.right", active: false) {
-                        if settings.audioOnlyEco {
+                        if settings.audioOnlyEco && player.sourceKind == .youtube {
                             player.toggleAudioOnly()
                         }
-                        showNativeFullscreen = true
+                        if player.activeEngine == .nativeAVPlayer {
+                            showNativeFullscreen = true
+                        } else {
+                            player.browser.enterFullscreenVideo()
+                        }
                     }
+                }
 
+                if player.sourceKind == .youtube {
                     quickChip(title: "โหลดเสียง", icon: "arrow.down.circle", active: false) {
                         player.downloadCurrentAudio()
                     }
@@ -372,10 +401,7 @@ struct NowPlayingSheetView: View {
                 }
 
                 quickChip(title: "ไฟล์โหลด", icon: "folder.fill", active: false) {
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        onOpenDownloads?()
-                    }
+                    onOpenDownloads?()
                 }
 
                 quickChip(
@@ -386,20 +412,23 @@ struct NowPlayingSheetView: View {
                     player.toggleMixWithGames()
                 }
 
-                quickChip(
-                    title: String(format: "%.2fx", settings.playbackSpeed),
-                    icon: "speedometer",
-                    active: abs(settings.playbackSpeed - 1.0) > 0.01
-                ) {
-                    let nextSpeed: Double = settings.playbackSpeed >= 1.5 ? 1.0 : (settings.playbackSpeed + 0.25)
-                    player.setPlaybackSpeed(nextSpeed)
+                if player.sourceKind != .radio {
+                    quickChip(
+                        title: String(format: "%.2fx", settings.playbackSpeed),
+                        icon: "speedometer",
+                        active: abs(settings.playbackSpeed - 1.0) > 0.01
+                    ) {
+                        let steps: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+                        if let idx = steps.firstIndex(where: { abs($0 - settings.playbackSpeed) < 0.05 }) {
+                            player.setPlaybackSpeed(steps[(idx + 1) % steps.count])
+                        } else {
+                            player.setPlaybackSpeed(1.0)
+                        }
+                    }
                 }
 
                 quickChip(title: "Shield", icon: "shield.lefthalf.filled", active: settings.adBlockEnabled) {
-                    dismiss()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        onOpenShield()
-                    }
+                    onOpenShield()
                 }
             }
         }
@@ -452,12 +481,10 @@ struct NowPlayingSheetView: View {
                 }
             }
 
-            VStack(spacing: 8) {
+            LazyVStack(spacing: 8) {
                 ForEach(player.upNextQueue.prefix(20)) { item in
                     Button {
-                        player.upNextQueue.removeAll { $0.id == item.id }
-                        let keepQueue = (player.activeYouTubePlaylistTitle != nil)
-                        player.playVideo(item, fromPlaylist: false, keepExistingQueue: keepQueue)
+                        player.playFromUpNext(item)
                     } label: {
                         HStack(spacing: 10) {
                             AsyncImage(url: URL(string: item.thumbnailUrl)) { phase in

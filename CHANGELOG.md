@@ -1,5 +1,26 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v2.1.0 (2026-12-04) — Full Codebase Audit & Hardening (แก้ครบทุกจุด Critical / High / Medium / Low)
+
+### แก้ไขบั๊กระดับวิกฤต & เสถียรภาพการเล่นเพลง / หน้าจอล็อก
+- **แก้ Compile Error & โครงสร้างคิวไฟล์ดาวน์โหลด (`NativePlayerController.swift`)**: เปลี่ยน `currentDownloadedItemId` เป็น `UUID?` และเรียก `downloadManager.downloadedItems` ถูกต้องครบทุกจุด
+- **แก้ปุ่ม Mute สลับซ้ำ 2 รอบ (`NativePlayerController.swift`, `WebBrowserStore.swift`)**: แยก `browser.syncMuteStateToPage()` ออกจากการสลับ `settings.isMuted` ไม่ให้ `AVPlayer` ปิดเสียงค้างถาวร
+- **แก้เสียงเบาลงแบบยกกำลังสอง (`NativePlayerController.swift`, `VerticalVolumeOverlay.swift`)**: แยกโดเมนเสียงชัดเจน — โหมด `LockCtrl` คง `avPlayer.volume = 1.0` แล้วปรับ System Volume ละเอียดทีละ 1% ครั้งเดียว ส่วนโหมด `GameMix` ปรับเฉพาะเสียงเพลงในแอปไม่ลดเสียงเกม
+- **ตั้งค่าเริ่มต้น `mixWithGames = false` (`PlaylistModels.swift`, `AudioSessionManager.swift`)**: ให้ปุ่ม Play/Pause/Prev/Next/Scrubber บนหน้าจอล็อกและ Control Center ใช้งานได้สมบูรณ์ตั้งแต่เปิดแอปครั้งแรก พร้อมเพิ่มการดัก `.began` ตอนสายเข้า, ดักถอดหูฟัง (`routeChangeNotification`), และกู้ Remote Command หลัง `mediaServicesWereResetNotification` รวมถึงส่งค่า `playbackRate` และ `isLive` ไปที่หน้าจอล็อก + ไม่ค้างปกเพลงเก่าเมื่อสลับไปวิทยุ/ไฟล์ในเครื่อง
+- **แก้ `EcoUserScripts` หลอก `document.hidden` ขัดระบบ Auto-Resume ตัวเอง (`EcoUserScripts.swift`)**: เก็บ `Document.prototype.hidden` getter ต้นฉบับไว้สำหรับระบบ Auto-Resume, จำกัดการ spoof visibility เฉพาะบน `youtube.com`, ใส่ `window === window.top` guard กัน iframe กวนสถานะ Now Playing, แยก `otaPatchJS` เป็น `WKUserScript` ต่างหาก, หยุดสร้าง CSS ใหม่ทุก 450ms เพื่อประหยัดแบต และห้าม `buildCssSelector` สร้าง generic tag (`div`/`iframe`)
+- **แก้ Regex เครื่องหมาย `|` ใน WebKit Content Blocker (`ContentBlockerRules.swift`, `ota/shield-rules.json`)**: เปลี่ยน `(&|\?)` → `[&?]` และ `(/|$)` → `[:/]` พร้อมกรอง token ที่ WebKit ไม่รองรับ เพื่อให้กฎ OTA และ Custom Blocked Domains คอมไพล์ผ่าน 100%
+- **แก้ `playPrevious` วนลูป 2 เพลง, Preload ยิงซ้ำทุก 0.5 วิ, และเพิ่ม `AVPlayerItemFailedToPlayToEndTime` (`NativePlayerController.swift`)**: เพิ่ม `pushToHistory`, `failedPreloadVideoIds`, อายุแคช 1 ชม. (`ExtractedStream.isExpired`), ยกเลิก Task เก่าทุกจุด, และใช้ wall-clock `sleepEndDate` บน `.common` RunLoop mode
+
+### แก้ไขระบบดาวน์โหลด ความปลอดภัย และ YouTube Innertube
+- **ความปลอดภัย & ความเสถียร (`DownloadManager.swift`)**: บังคับเฉพาะ `http`/`https` ใน `downloadWebMedia`, ตรวจ `isSecure`/`expiresDate`/`path`/host-only ในการส่ง Cookie, แก้ Race Condition ขั้นที่ 1/2 ของการโหลด MP4, ใส่ `withTaskCancellationHandler` + เก็บ `exporter` ใน `activeExports`, คงแนวตั้ง (`preferredTransform`) ของคลิป Shorts, Throttle KVO progress, ตรวจพื้นที่ว่างในเครื่อง และกัน Path Traversal ใน `fileURL(for:)`
+- **YouTube API & OTA (`YouTubeNativeService.swift`, `YouTubePlaylistImporter.swift`, `OTAManager.swift`, `AppUpdater.swift`, `UnblockedAdStore.swift`)**: แยกไลฟ์สดกับ VOD (`isLive`), เพิ่ม `clientId` + ตัด client ซ้ำ + จัด OTA ก่อน + ใช้ `URLSession.bytes` ไม่กิน RAM, เลือกเสียงต้นฉบับ (`audioIsDefault`), สแกน `ytInitialData` ด้วย UTF-8 bytes รองรับภาษาไทย 100%, ตรวจความถูกต้อง JSON/path ก่อนเขียนไฟล์ OTA + แคชใน RAM, ใช้ `URLComponents` กับลิงก์ SideStore/AltStore และย้ายไฟล์ระบบภายในไป `Application Support` (เหลือเฉพาะ `Downloads/` ในแอป Files)
+
+### ปรับปรุง SwiftUI UI/UX, Info.plist และ CI/CD
+- **แก้ `.sheet` ชนกันบน iOS 16 & รักษาสถานะทุกแท็บ (`ContentView.swift`, `NowPlayingSheetView.swift`, `DownloadsSheetView.swift`, `WebBrowserTabView.swift`)**: รวมเป็น `.sheet(item: $activeSheet)` ตัวเดียวพร้อม `onDismiss`, รักษาสถานะแท็บด้วย `ZStack`, ถอด `NativeVideoPlayerView` ตัวเล็กตอนเข้าเต็มจอ, ล็อกความกว้างปก 16:9 ไม่ให้ล้นจอ, แก้ `HomeFeedView` ไม่ให้คำยาว 11 ตัวอักษรไปเปิดเป็น Video ID + แก้การ์ด Playlist เบี้ยว, แก้ `BlackoutOverlayView` ใช้ `isDimmed` + `TimelineView(.everyMinute)`, เพิ่มปุ่มจัดเรียง/ยืนยันลบใน `PlaylistSheetView` & `DownloadsSheetView`, เพิ่มชิปลบ CSS ที่บล็อกเองใน `AdShieldView`
+- **CI/CD & Config (`project.yml`, `Resources/Info.plist`, `.github/workflows/build-ios.yml`)**: ซิงก์ `UIApplicationSceneManifest` + `UISupportedInterfaceOrientations~ipad`, เพิ่ม `concurrency`, `--target SHA`, `HOMEBREW_NO_AUTO_UPDATE=1`, และ `paths-ignore`
+
+---
+
 ## v2.0.0 (2026-12-04) — Native YouTube Search + Native AVPlayer Engine
 
 ### เปลี่ยนสถาปัตยกรรมหลัก: จากเปิดหน้าเว็บ → ดึงวิดีโอและเล่นแบบ Native

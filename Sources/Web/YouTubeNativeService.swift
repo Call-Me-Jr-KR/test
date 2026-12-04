@@ -78,7 +78,7 @@ enum YouTubeNativeService {
             return isValidVideoId(candidate) ? candidate : nil
         }
 
-        if host.contains("youtube.com") {
+        if host == "youtube.com" || host.hasSuffix(".youtube.com") {
             if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
                let v = comps.queryItems?.first(where: { $0.name == "v" })?.value,
                isValidVideoId(v) {
@@ -97,22 +97,26 @@ enum YouTubeNativeService {
         id.count == 11 && id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil
     }
 
+    private static func isValidPlaylistId(_ id: String) -> Bool {
+        id.count >= 10 && id.count <= 128 && id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
+    }
+
     static func extractPlaylistId(from raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
         if let url = URL(string: trimmed),
            let host = url.host?.lowercased(),
-           host.contains("youtube.com") || host.contains("youtu.be"),
+           (host == "youtube.com" || host.hasSuffix(".youtube.com") || host == "youtu.be" || host.hasSuffix(".youtu.be")),
            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let list = comps.queryItems?.first(where: { $0.name == "list" })?.value,
-           list.count >= 10 {
+           isValidPlaylistId(list) {
             return list
         }
 
         // Raw playlist IDs (PL..., OLAK5uy_..., RD..., UU..., LL...)
-        if !trimmed.contains(" "), !trimmed.contains("/"), trimmed.count >= 13,
-           (trimmed.hasPrefix("PL") || trimmed.hasPrefix("OLAK5uy_") || trimmed.hasPrefix("RD") || trimmed.hasPrefix("UU")) {
+        if !trimmed.contains(" "), !trimmed.contains("/"), trimmed.count >= 13, isValidPlaylistId(trimmed),
+           (trimmed.hasPrefix("PL") || trimmed.hasPrefix("OLAK5uy_") || trimmed.hasPrefix("RD") || trimmed.hasPrefix("UU") || trimmed.hasPrefix("LL")) {
             return trimmed
         }
         return nil
@@ -196,8 +200,10 @@ enum YouTubeNativeService {
                 )
                 return
             }
-            for value in dict.values {
-                collectPlaylistPanelVideos(from: value, title: &title, tracks: &tracks, seen: &seen)
+            for key in dict.keys.sorted() {
+                if let value = dict[key] {
+                    collectPlaylistPanelVideos(from: value, title: &title, tracks: &tracks, seen: &seen)
+                }
             }
         } else if let arr = node as? [Any] {
             for item in arr {
@@ -235,11 +241,15 @@ enum YouTubeNativeService {
 
     static func fetchSuggestions(query: String) async -> [String] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2,
-              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=th&q=\(encoded)") else {
-            return []
-        }
+        guard trimmed.count >= 2 else { return [] }
+        var comps = URLComponents(string: "https://suggestqueries.google.com/complete/search")
+        comps?.queryItems = [
+            URLQueryItem(name: "client", value: "firefox"),
+            URLQueryItem(name: "ds", value: "yt"),
+            URLQueryItem(name: "hl", value: "th"),
+            URLQueryItem(name: "q", value: trimmed)
+        ]
+        guard let url = comps?.url else { return [] }
 
         var req = URLRequest(url: url)
         req.timeoutInterval = 5
@@ -280,15 +290,27 @@ enum YouTubeNativeService {
         return Array(results.prefix(20))
     }
 
-    // MARK: - Direct Stream Extraction (AVPlayer) with Multi-Client + OTA Support
+    private static func resolveClientId(for client: OTAInnertubeClient) -> String {
+        if let cid = client.clientId, !cid.isEmpty { return cid }
+        switch client.clientName.uppercased() {
+        case "ANDROID_VR": return "28"
+        case "ANDROID": return "3"
+        case "ANDROID_TESTSUITE": return "30"
+        case "IOS_MUSIC": return "26"
+        case "TVHTML5": return "7"
+        case "TVHTML5_SIMPLY_EMBEDDED_PLAYER": return "85"
+        case "MWEB": return "2"
+        case "WEB": return "1"
+        default: return "5" // IOS
+        }
+    }
 
-    static func extractStream(
-        videoId: String,
-        otaClients: [OTAInnertubeClient]? = nil
-    ) async -> ExtractedStream? {
-        var specs: [InnertubeClientSpec] = []
-
-        // 1. Try OTA-configured clients first (allows instant hot-fix via GitHub OTA if YouTube changes versions)
+    private static func buildDeduplicatedSpecs(
+        otaClients: [OTAInnertubeClient]?,
+        preferAndroidVR: Bool
+    ) -> [InnertubeClientSpec] {
+        var raw: [InnertubeClientSpec] = []
+        // Always prioritize OTA clients first so remote hotfixes take immediate effect
         for c in (otaClients ?? []) where !c.clientName.isEmpty && !c.clientVersion.isEmpty {
             var extras: [String: Any] = [:]
             if let make = c.deviceMake { extras["deviceMake"] = make }
@@ -296,20 +318,42 @@ enum YouTubeNativeService {
             if let os = c.osName { extras["osName"] = os }
             if let osVer = c.osVersion { extras["osVersion"] = osVer }
             if let sdk = c.androidSdkVersion { extras["androidSdkVersion"] = sdk }
-            specs.append(
+            raw.append(
                 InnertubeClientSpec(
                     name: c.clientName,
-                    clientId: c.clientName == "ANDROID_VR" ? "28" : "5",
+                    clientId: resolveClientId(for: c),
                     version: c.clientVersion,
                     userAgent: c.userAgent ?? webUA,
                     extraClientFields: extras
                 )
             )
         }
+        raw.append(contentsOf: builtInClients)
 
-        // 2. Built-in verified clients (IOS -> ANDROID_VR)
-        specs.append(contentsOf: builtInClients)
+        var seen = Set<String>()
+        var deduped: [InnertubeClientSpec] = []
+        for s in raw {
+            let key = "\(s.name)|\(s.version)"
+            if !seen.contains(key) {
+                seen.insert(key)
+                deduped.append(s)
+            }
+        }
+        if preferAndroidVR {
+            let vr = deduped.filter { $0.name == "ANDROID_VR" }
+            let others = deduped.filter { $0.name != "ANDROID_VR" }
+            return vr + others
+        }
+        return deduped
+    }
 
+    // MARK: - Direct Stream Extraction (AVPlayer) with Multi-Client + OTA Support
+
+    static func extractStream(
+        videoId: String,
+        otaClients: [OTAInnertubeClient]? = nil
+    ) async -> ExtractedStream? {
+        let specs = buildDeduplicatedSpecs(otaClients: otaClients, preferAndroidVR: false)
         for spec in specs {
             if let extracted = await requestPlayerStream(videoId: videoId, spec: spec) {
                 return extracted
@@ -318,35 +362,15 @@ enum YouTubeNativeService {
         return nil
     }
 
-    /// Tries Innertube clients (preferring ANDROID_VR first for direct 200 OK downloads) and
-    /// actively probes the media URL with a real HTTP GET so 403 PO-token URLs are skipped automatically.
+    /// Tries Innertube clients (OTA first, preferring ANDROID_VR for direct 200 OK downloads),
+    /// probes URLs using streaming headers (`URLSession.bytes`) without buffering bodies into RAM,
+    /// and strips any dead/403 URLs from the returned `ExtractedStream`.
     static func extractVerifiedDownloadStream(
         videoId: String,
         wantVideo: Bool,
         otaClients: [OTAInnertubeClient]? = nil
     ) async -> ExtractedStream? {
-        var specs = builtInClients.sorted { lhs, rhs in
-            if lhs.name == "ANDROID_VR" { return true }
-            if rhs.name == "ANDROID_VR" { return false }
-            return false
-        }
-        for c in (otaClients ?? []) where !c.clientName.isEmpty && !c.clientVersion.isEmpty {
-            var extras: [String: Any] = [:]
-            if let make = c.deviceMake { extras["deviceMake"] = make }
-            if let model = c.deviceModel { extras["deviceModel"] = model }
-            if let os = c.osName { extras["osName"] = os }
-            if let osVer = c.osVersion { extras["osVersion"] = osVer }
-            if let sdk = c.androidSdkVersion { extras["androidSdkVersion"] = sdk }
-            specs.append(
-                InnertubeClientSpec(
-                    name: c.clientName,
-                    clientId: c.clientName == "ANDROID_VR" ? "28" : "5",
-                    version: c.clientVersion,
-                    userAgent: c.userAgent ?? webUA,
-                    extraClientFields: extras
-                )
-            )
-        }
+        let specs = buildDeduplicatedSpecs(otaClients: otaClients, preferAndroidVR: true)
 
         var unverifiedFallback: ExtractedStream? = nil
         for spec in specs {
@@ -354,27 +378,67 @@ enum YouTubeNativeService {
             if unverifiedFallback == nil { unverifiedFallback = extracted }
 
             if wantVideo {
+                var validMux: URL? = nil
                 if let mux = extracted.muxedVideoUrl,
                    await isDownloadableURL(mux, userAgent: extracted.userAgent) {
-                    return extracted
+                    validMux = mux
                 }
-                if let vUrl = extracted.adaptiveVideoUrl, let aUrl = extracted.audioUrl,
+                var validAdaptV: URL? = nil
+                var validAdaptA: URL? = nil
+                if validMux == nil, let vUrl = extracted.adaptiveVideoUrl, let aUrl = extracted.audioUrl,
                    await isDownloadableURL(vUrl, userAgent: extracted.userAgent),
                    await isDownloadableURL(aUrl, userAgent: extracted.userAgent) {
-                    return extracted
+                    validAdaptV = vUrl
+                    validAdaptA = aUrl
                 }
-                if let hls = extracted.hlsUrl,
+                var validHls: URL? = nil
+                if validMux == nil && validAdaptV == nil,
+                   let hls = extracted.hlsUrl,
                    await isDownloadableURL(hls, userAgent: extracted.userAgent) {
-                    return extracted
+                    validHls = hls
+                }
+
+                if validMux != nil || (validAdaptV != nil && validAdaptA != nil) || validHls != nil {
+                    return ExtractedStream(
+                        videoId: extracted.videoId,
+                        title: extracted.title,
+                        channel: extracted.channel,
+                        durationSeconds: extracted.durationSeconds,
+                        isLive: extracted.isLive,
+                        hlsUrl: validHls ?? extracted.hlsUrl,
+                        audioUrl: validAdaptA ?? extracted.audioUrl,
+                        muxedVideoUrl: validMux,
+                        adaptiveVideoUrl: validAdaptV,
+                        userAgent: extracted.userAgent,
+                        sourceClient: extracted.sourceClient
+                    )
                 }
             } else {
+                var validAudio: URL? = nil
                 if let aUrl = extracted.audioUrl,
                    await isDownloadableURL(aUrl, userAgent: extracted.userAgent) {
-                    return extracted
+                    validAudio = aUrl
                 }
-                if let hls = extracted.hlsUrl,
+                var validHls: URL? = nil
+                if validAudio == nil,
+                   let hls = extracted.hlsUrl,
                    await isDownloadableURL(hls, userAgent: extracted.userAgent) {
-                    return extracted
+                    validHls = hls
+                }
+                if validAudio != nil || validHls != nil {
+                    return ExtractedStream(
+                        videoId: extracted.videoId,
+                        title: extracted.title,
+                        channel: extracted.channel,
+                        durationSeconds: extracted.durationSeconds,
+                        isLive: extracted.isLive,
+                        hlsUrl: validHls,
+                        audioUrl: validAudio,
+                        muxedVideoUrl: nil,
+                        adaptiveVideoUrl: nil,
+                        userAgent: extracted.userAgent,
+                        sourceClient: extracted.sourceClient
+                    )
                 }
             }
         }
@@ -391,13 +455,13 @@ enum YouTubeNativeService {
            (200...299).contains(http.statusCode) {
             return true
         }
-        // Some CDNs reject HEAD; verify with a tiny full-stream-like range probe beyond 1MB or byte 0
+        // Use URLSession.bytes so we only read response headers and never buffer a full file into RAM
         var getReq = URLRequest(url: url)
         getReq.httpMethod = "GET"
         getReq.timeoutInterval = 6
         getReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         getReq.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        if let (_, resp) = try? await URLSession.shared.data(for: getReq),
+        if let (_, resp) = try? await URLSession.shared.bytes(for: getReq),
            let http = resp as? HTTPURLResponse {
             return http.statusCode == 200 || http.statusCode == 206
         }
@@ -441,20 +505,28 @@ enum YouTubeNativeService {
         let title = (details?["title"] as? String) ?? ""
         let author = (details?["author"] as? String) ?? ""
         let lengthSec = Double((details?["lengthSeconds"] as? String) ?? "0") ?? 0
-        let isLive = (details?["isLiveContent"] as? Bool) ?? false
+        // Distinguish active live stream from archived past-livestream VOD (where isLiveContent stays true)
+        let isLiveNow = (details?["isLive"] as? Bool) ?? false
+        let isLiveContent = (details?["isLiveContent"] as? Bool) ?? false
+        let isLive = isLiveNow || (isLiveContent && lengthSec <= 0)
 
         let hlsUrl: URL? = (streamingData["hlsManifestUrl"] as? String).flatMap(URL.init(string:))
 
-        // Best direct audio/mp4 (AAC/M4A) stream for iOS AVPlayer Audio-Only mode (prefer highest bitrate ~128kbps)
+        // Best direct audio/mp4 (AAC/M4A) stream, preferring default/original audio track over foreign dubs
         let adaptive = (streamingData["adaptiveFormats"] as? [[String: Any]]) ?? []
-        let m4aCandidates = adaptive.compactMap { fmt -> (url: URL, bitrate: Int)? in
+        let m4aCandidates = adaptive.compactMap { fmt -> (url: URL, isDefault: Bool, bitrate: Int)? in
             guard let urlStr = fmt["url"] as? String,
                   let url = URL(string: urlStr),
                   let mime = (fmt["mimeType"] as? String)?.lowercased(),
                   mime.hasPrefix("audio/mp4") else { return nil }
             let bitrate = (fmt["bitrate"] as? Int) ?? (fmt["averageBitrate"] as? Int) ?? 0
-            return (url, bitrate)
-        }.sorted { $0.bitrate > $1.bitrate }
+            let audioTrack = fmt["audioTrack"] as? [String: Any]
+            let isDefault = (audioTrack == nil) || ((audioTrack?["audioIsDefault"] as? Bool) == true)
+            return (url, isDefault, bitrate)
+        }.sorted { lhs, rhs in
+            if lhs.isDefault != rhs.isDefault { return lhs.isDefault }
+            return lhs.bitrate > rhs.bitrate
+        }
 
         // Best adaptive H.264 video/mp4 stream (<= 720p) for lossless AVFoundation MP4 muxing
         let adaptiveVideoCandidates = adaptive.compactMap { fmt -> (url: URL, height: Int)? in
@@ -572,8 +644,10 @@ enum YouTubeNativeService {
                 return
             }
 
-            for value in dict.values {
-                collectVideos(from: value, into: &out, seen: &seen, hideShorts: hideShorts)
+            for key in dict.keys.sorted() {
+                if let value = dict[key] {
+                    collectVideos(from: value, into: &out, seen: &seen, hideShorts: hideShorts)
+                }
             }
         } else if let arr = node as? [Any] {
             for item in arr {
@@ -704,8 +778,8 @@ enum YouTubeNativeService {
                url.hasPrefix("http") {
                 return url
             }
-            for v in dict.values {
-                if let found = findLockupThumbnailUrl(in: v) { return found }
+            for key in dict.keys.sorted() {
+                if let v = dict[key], let found = findLockupThumbnailUrl(in: v) { return found }
             }
         } else if let arr = node as? [Any] {
             for item in arr {
@@ -719,10 +793,13 @@ enum YouTubeNativeService {
         if let dict = node as? [String: Any] {
             if let badge = dict["thumbnailBadgeViewModel"] as? [String: Any],
                let txt = badge["text"] as? String, !txt.isEmpty {
-                return txt
+                let style = (badge["badgeStyle"] as? String) ?? ""
+                if style.contains("DEFAULT") || style.contains("LIVE") || txt.contains(":") || txt.uppercased() == "LIVE" || txt == "สด" || txt.contains("วิดีโอ") || txt.contains("video") {
+                    return txt
+                }
             }
-            for v in dict.values {
-                if let found = findDurationBadge(in: v) { return found }
+            for key in dict.keys.sorted() {
+                if let v = dict[key], let found = findDurationBadge(in: v) { return found }
             }
         } else if let arr = node as? [Any] {
             for item in arr {

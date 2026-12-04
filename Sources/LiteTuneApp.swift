@@ -11,7 +11,8 @@ struct LiteTuneApp: App {
                 playlistStore: container.playlistStore,
                 historyStore: container.historyStore,
                 downloadManager: container.downloadManager,
-                settings: container.settings
+                settings: container.settings,
+                updater: container.updater
             )
         }
     }
@@ -25,6 +26,7 @@ final class AppContainer: ObservableObject {
     let downloadManager: DownloadManager
     let browser: WebBrowserStore
     let player: NativePlayerController
+    let updater: AppUpdater
 
     init() {
         let s = AppSettings()
@@ -37,6 +39,7 @@ final class AppContainer: ObservableObject {
         self.historyStore = h
         self.downloadManager = dm
         self.browser = b
+        self.updater = AppUpdater()
         self.player = NativePlayerController(
             settings: s,
             playlistStore: p,

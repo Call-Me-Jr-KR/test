@@ -19,10 +19,11 @@ final class UnblockedAdStore: ObservableObject {
     @Published var leaks: [DetectedAdLeak] = []
 
     private let fileURL: URL
+    private let ioQueue = DispatchQueue(label: "com.litetune.adleaks.io", qos: .utility)
+    private var debouncedSaveTask: Task<Void, Never>? = nil
 
     init() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        self.fileURL = docs.appendingPathComponent("unblocked_ads.json")
+        self.fileURL = AppStoragePaths.migratedFileURL(fileName: "unblocked_ads.json")
         load()
     }
 
@@ -41,12 +42,30 @@ final class UnblockedAdStore: ObservableObject {
         }
     }
 
-    func save() {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(leaks) {
-            try? data.write(to: fileURL, options: .atomic)
+    func save(immediate: Bool = false) {
+        if immediate {
+            debouncedSaveTask?.cancel()
+            writeSnapshotToDisk()
+            return
+        }
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.writeSnapshotToDisk()
+        }
+    }
+
+    private func writeSnapshotToDisk() {
+        let snapshot = leaks
+        let targetURL = fileURL
+        ioQueue.async {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+            encoder.dateEncodingStrategy = .iso8601
+            if let data = try? encoder.encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
 
@@ -58,8 +77,9 @@ final class UnblockedAdStore: ObservableObject {
         domain: String,
         sampleText: String
     ) {
-        let normSelector = selector.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normDomain = domain.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        // Truncate BEFORE deduplication so long selectors/domains always match existing entries
+        let normSelector = String(selector.trimmingCharacters(in: .whitespacesAndNewlines).prefix(180))
+        let normDomain = String(domain.lowercased().trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
         let normHost = pageHost.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         let keyTarget = normDomain.isEmpty ? normSelector : normDomain
         guard !keyTarget.isEmpty else { return }
@@ -81,8 +101,8 @@ final class UnblockedAdStore: ObservableObject {
                 kind: kind,
                 pageHost: normHost,
                 pageUrl: String(pageUrl.prefix(220)),
-                selector: String(normSelector.prefix(180)),
-                domain: String(normDomain.prefix(120)),
+                selector: normSelector,
+                domain: normDomain,
                 sampleText: String(sampleText.prefix(140))
             )
             leaks.insert(entry, at: 0)
@@ -90,24 +110,24 @@ final class UnblockedAdStore: ObservableObject {
                 leaks.removeLast(leaks.count - 120)
             }
         }
-        save()
+        save(immediate: false)
     }
 
     func markQuickBlocked(_ id: UUID) {
         if let idx = leaks.firstIndex(where: { $0.id == id }) {
             leaks[idx].isQuickBlocked = true
-            save()
+            save(immediate: true)
         }
     }
 
     func removeLeak(_ id: UUID) {
         leaks.removeAll { $0.id == id }
-        save()
+        save(immediate: true)
     }
 
     func clearAll() {
         leaks.removeAll()
-        save()
+        save(immediate: true)
     }
 
     func copyableReportText() -> String {

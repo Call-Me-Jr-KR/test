@@ -28,6 +28,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
 
     @Published var urlText: String = ""
     @Published var currentUrl: String = ""
+    @Published var pageTitle: String = ""
     @Published var nowPlayingTitle: String = "KONG_TUBE"
     @Published var isPlaying: Bool = false
     @Published var playbackProgress: Double = 0.0
@@ -42,6 +43,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
     @Published var sleepRemainingSeconds: Int? = nil
     @Published var sleepSelectedMinutes: Int? = nil
     @Published var sleepAtEndOfTrack: Bool = false
+    private var sleepEndDate: Date? = nil
     private var sleepTimer: Timer? = nil
 
     // KONG SHIELD Live Telemetry & Webpage Media Sniffer
@@ -51,9 +53,14 @@ final class WebBrowserStore: NSObject, ObservableObject {
 
     private var adBlockRuleList: WKContentRuleList?
     private var noImagesRuleList: WKContentRuleList?
+    private var ruleCompileGeneration: Int = 0
     private var observations: [NSKeyValueObservation] = []
+    private var notificationTokens: [NSObjectProtocol] = []
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var stopKeepAliveTask: Task<Void, Never>? = nil
+    private var bgResumeTask: Task<Void, Never>? = nil
+    private var playKickstartTask: Task<Void, Never>? = nil
+    private var toastTask: Task<Void, Never>? = nil
     private var userRequestedPause: Bool = false
 
     // Full Safari User-Agents (overridable via OTA config.json)
@@ -95,6 +102,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
     var onWebTrackEnded: (() -> Void)? = nil
     var onWebNowPlayingUpdate: ((String, Bool, Double, Double, Double) -> Void)? = nil
     var onWebRemoteCommand: ((String) -> Void)? = nil
+    var onToast: ((String) -> Void)? = nil
     var isWebFallbackActive: Bool = false
     var cleanPlayerMode: Bool = false
     private var lastExplicitPauseAt: Date = .distantPast
@@ -168,6 +176,8 @@ final class WebBrowserStore: NSObject, ObservableObject {
         isWebFallbackActive = false
         cleanPlayerMode = false
         userRequestedPause = true
+        playKickstartTask?.cancel()
+        bgResumeTask?.cancel()
         // Pause DOM media directly WITHOUT stopping AudioSessionManager's background keep-alive
         // (NativePlayerController calls stopAndIdle() right before starting the next AVPlayer track!).
         webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('pause');", completionHandler: nil)
@@ -196,11 +206,17 @@ final class WebBrowserStore: NSObject, ObservableObject {
         observations.append(webView.observe(\.isLoading, options: [.new]) { [weak self] wv, _ in
             Task { @MainActor in self?.isLoading = wv.isLoading }
         })
+        observations.append(webView.observe(\.title, options: [.new]) { [weak self] wv, _ in
+            Task { @MainActor in self?.pageTitle = wv.title ?? "" }
+        })
         observations.append(webView.observe(\.url, options: [.new]) { [weak self] wv, _ in
             Task { @MainActor in
                 guard let self, let url = wv.url else { return }
                 let str = url.absoluteString
                 self.currentUrl = str
+                if str == "about:blank" {
+                    return
+                }
                 if url.isFileURL && url.lastPathComponent == "litetune-radio.html" {
                     self.urlText = "litetune://radio"
                     self.settings.lastUrl = "litetune://radio"
@@ -212,53 +228,42 @@ final class WebBrowserStore: NSObject, ObservableObject {
         })
     }
 
-    private func setupAudioSessionCallbacks() {
-        let audio = AudioSessionManager.shared
-        audio.configure(mixWithGames: settings.mixWithGames)
-        audio.onPlay = { [weak self] in self?.sendMediaCommand("play") }
-        audio.onPause = { [weak self] in self?.sendMediaCommand("pause") }
-        audio.onPlayPause = { [weak self] in self?.sendMediaCommand("playpause") }
-        audio.onNext = { [weak self] in self?.handleNextTrack() }
-        audio.onPrevious = { [weak self] in self?.handlePrevTrack() }
-        audio.onInterruptionEndedResume = { [weak self] in
-            guard let self else { return }
-            if self.isPlaying || !self.userRequestedPause {
-                AudioSessionManager.shared.startBackgroundKeepAlive()
-                self.sendMediaCommand("play")
-            }
-        }
-    }
-
     private func setupAppLifecycleObservers() {
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.willResignActiveNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleAppMovingToBackground()
+        notificationTokens.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.willResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleAppMovingToBackground()
+                }
             }
-        }
+        )
 
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleAppDidEnterBackground()
+        notificationTokens.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleAppDidEnterBackground()
+                }
             }
-        }
+        )
 
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.willEnterForegroundNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleAppWillEnterForeground()
+        notificationTokens.append(
+            NotificationCenter.default.addObserver(
+                forName: UIApplication.willEnterForegroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleAppWillEnterForeground()
+                }
             }
-        }
+        )
     }
 
     private func handleAppMovingToBackground() {
@@ -271,40 +276,46 @@ final class WebBrowserStore: NSObject, ObservableObject {
     }
 
     private func handleAppDidEnterBackground() {
-        guard isWebFallbackActive && (isPlaying || !userRequestedPause) else { return }
+        guard isWebFallbackActive && isPlaying && !userRequestedPause else { return }
         stopKeepAliveTask?.cancel()
+        bgResumeTask?.cancel()
         AudioSessionManager.shared.startBackgroundKeepAlive()
 
         // Hold a short background task window so WebKit doesn't freeze before our auto-resume fires
         endBackgroundTaskIfNeeded()
-        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "KONG_TUBE_BG_AUDIO") { [weak self] in
+        let capturedId = UIApplication.shared.beginBackgroundTask(withName: "KONG_TUBE_BG_AUDIO") { [weak self] in
             Task { @MainActor in
                 self?.endBackgroundTaskIfNeeded()
             }
         }
+        bgTaskId = capturedId
 
         webView.evaluateJavaScript("window.__ltOnAppBackground && window.__ltOnAppBackground();", completionHandler: nil)
 
-        Task { @MainActor [weak self] in
+        bgResumeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 250_000_000)
-            guard let self, !self.userRequestedPause else { return }
+            guard let self, !Task.isCancelled, !self.userRequestedPause else { return }
             AudioSessionManager.shared.ensureSessionActive()
             self.webView.evaluateJavaScript("window.__ltResumeIfInterrupted && window.__ltResumeIfInterrupted();", completionHandler: nil)
 
             try? await Task.sleep(nanoseconds: 700_000_000)
-            guard !self.userRequestedPause else { return }
+            guard !Task.isCancelled, !self.userRequestedPause else { return }
             self.webView.evaluateJavaScript("window.__ltResumeIfInterrupted && window.__ltResumeIfInterrupted();", completionHandler: nil)
 
             try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled, self.bgTaskId == capturedId else { return }
             self.endBackgroundTaskIfNeeded()
         }
     }
 
     private func handleAppWillEnterForeground() {
+        bgResumeTask?.cancel()
         endBackgroundTaskIfNeeded()
-        AudioSessionManager.shared.ensureSessionActive()
+        if isWebFallbackActive {
+            AudioSessionManager.shared.ensureSessionActive()
+        }
         webView.evaluateJavaScript("window.__ltOnAppForeground && window.__ltOnAppForeground();", completionHandler: nil)
-        if !isPlaying && userRequestedPause {
+        if !isPlaying && userRequestedPause && isWebFallbackActive {
             AudioSessionManager.shared.stopBackgroundKeepAlive()
         }
     }
@@ -330,8 +341,11 @@ final class WebBrowserStore: NSObject, ObservableObject {
 
     func showToast(_ message: String) {
         toastMessage = message
-        Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+        onToast?(message)
+        toastTask?.cancel()
+        toastTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard let self, !Task.isCancelled else { return }
             if self.toastMessage == message {
                 self.toastMessage = nil
             }
@@ -341,6 +355,8 @@ final class WebBrowserStore: NSObject, ObservableObject {
     // MARK: - Content Blockers (KONG SHIELD Native C++ Engine)
 
     private func compileAndApplyContentBlockers() {
+        ruleCompileGeneration += 1
+        let gen = ruleCompileGeneration
         let store = WKContentRuleListStore.default()
         let includeTrackers = settings.trackerShield
         let shieldJSON = ContentBlockerRules.buildShieldJSON(
@@ -354,8 +370,9 @@ final class WebBrowserStore: NSObject, ObservableObject {
         ) { [weak self] list, _ in
             if let list {
                 Task { @MainActor in
-                    self?.adBlockRuleList = list
-                    self?.refreshRuleLists()
+                    guard let self, self.ruleCompileGeneration == gen else { return }
+                    self.adBlockRuleList = list
+                    self.refreshRuleLists()
                 }
             } else {
                 // Fallback to built-in rules if an OTA or custom rule fails compilation
@@ -365,8 +382,9 @@ final class WebBrowserStore: NSObject, ObservableObject {
                     encodedContentRuleList: fallbackJSON
                 ) { [weak self] fallbackList, _ in
                     Task { @MainActor in
-                        self?.adBlockRuleList = fallbackList
-                        self?.refreshRuleLists()
+                        guard let self, self.ruleCompileGeneration == gen else { return }
+                        self.adBlockRuleList = fallbackList
+                        self.refreshRuleLists()
                     }
                 }
             }
@@ -377,8 +395,9 @@ final class WebBrowserStore: NSObject, ObservableObject {
             encodedContentRuleList: ContentBlockerRules.noImagesJSON
         ) { [weak self] list, _ in
             Task { @MainActor in
-                self?.noImagesRuleList = list
-                self?.refreshRuleLists()
+                guard let self, self.ruleCompileGeneration == gen else { return }
+                self.noImagesRuleList = list
+                self.refreshRuleLists()
             }
         }
     }
@@ -397,7 +416,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
                 hideShorts: settings.hideYouTubeShorts,
                 leakDetector: settings.leakDetectorEnabled,
                 extraHideSelectors: combinedExtraHideSelectors,
-                otaPatchJS: otaManager.loadPatchJS(),
+                otaPatchJS: "",
                 volume: settings.musicVolume,
                 muted: settings.isMuted,
                 speed: settings.playbackSpeed,
@@ -408,6 +427,17 @@ final class WebBrowserStore: NSObject, ObservableObject {
             forMainFrameOnly: false
         )
         ucc.addUserScript(script)
+
+        // Register OTA hot-patch as an isolated WKUserScript (main frame only) so a syntax error never breaks core script
+        let otaJS = otaManager.loadPatchJS().trimmingCharacters(in: .whitespacesAndNewlines)
+        if !otaJS.isEmpty {
+            let otaScript = WKUserScript(
+                source: otaJS,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+            ucc.addUserScript(otaScript)
+        }
     }
 
     func syncOTAAndReload() async {
@@ -449,11 +479,13 @@ final class WebBrowserStore: NSObject, ObservableObject {
     }
 
     func pushLeakDetectorToPage() {
+        reinstallUserScripts()
         let flag = settings.leakDetectorEnabled ? "true" : "false"
         webView.evaluateJavaScript("window.__ltSetLeakDetector && window.__ltSetLeakDetector(\(flag));", completionHandler: nil)
     }
 
     func applyShieldChanges() {
+        reinstallUserScripts()
         compileAndApplyContentBlockers()
         pushShieldConfigToPage()
     }
@@ -465,24 +497,43 @@ final class WebBrowserStore: NSObject, ObservableObject {
         showToast("KONG SHIELD: \(title)")
     }
 
-    func addCustomBlockedDomain(_ raw: String) {
-        let cleaned = raw
+    @discardableResult
+    func addCustomBlockedDomain(_ raw: String) -> Bool {
+        var cleaned = raw
             .lowercased()
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "https://", with: "")
             .replacingOccurrences(of: "http://", with: "")
             .split(separator: "/").first.map(String.init) ?? ""
-        guard !cleaned.isEmpty, cleaned.contains(".") else { return }
+        if cleaned.hasPrefix("*.") { cleaned = String(cleaned.dropFirst(2)) }
+        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789.-")
+        guard !cleaned.isEmpty,
+              cleaned.contains("."),
+              cleaned.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
+            showToast("รูปแบบโดเมนไม่ถูกต้อง (เช่น ads.example.com)")
+            return false
+        }
         if !settings.customBlockedDomains.contains(cleaned) {
             settings.customBlockedDomains.append(cleaned)
             applyShieldChanges()
             showToast("บล็อกโดเมน \(cleaned) แล้ว")
+        } else {
+            showToast("โดเมน \(cleaned) อยู่ในรายการแล้ว")
         }
+        return true
     }
 
     func removeCustomBlockedDomain(_ domain: String) {
         settings.customBlockedDomains.removeAll { $0 == domain }
         applyShieldChanges()
+    }
+
+    func removeCustomHiddenSelector(_ selector: String) {
+        settings.customHiddenSelectors.removeAll { $0 == selector }
+        reinstallUserScripts()
+        pushExtraSelectorsToPage()
+        showToast("ลบตัวซ่อนโฆษณาออกแล้ว")
     }
 
     func resetShieldStats() {
@@ -541,6 +592,11 @@ final class WebBrowserStore: NSObject, ObservableObject {
         showToast("Mode: \(label)")
     }
 
+    private static func looksLikeDomain(_ input: String) -> Bool {
+        guard !input.contains(" "), input.contains(".") else { return false }
+        return input.range(of: "^[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*\\.[a-zA-Z]{2,}(:[0-9]+)?(/.*)?$", options: .regularExpression) != nil
+    }
+
     func navigateWebBrowser(_ rawInput: String) {
         let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
@@ -553,14 +609,15 @@ final class WebBrowserStore: NSObject, ObservableObject {
             return
         }
 
-        if !input.contains(" "), input.contains("."), let url = URL(string: "https://\(input)") {
+        if Self.looksLikeDomain(input), let url = URL(string: "https://\(input)") {
             applyUserAgent(for: url)
             webView.load(URLRequest(url: url))
             return
         }
 
-        let encoded = input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? input
-        if let searchUrl = URL(string: "https://www.google.com/search?q=\(encoded)") {
+        var comps = URLComponents(string: "https://www.google.com/search")
+        comps?.queryItems = [URLQueryItem(name: "q", value: input)]
+        if let searchUrl = comps?.url {
             applyUserAgent(for: searchUrl)
             webView.load(URLRequest(url: searchUrl))
         }
@@ -588,14 +645,15 @@ final class WebBrowserStore: NSObject, ObservableObject {
             return
         }
 
-        if !input.contains(" "), input.contains("."), let url = URL(string: "https://\(input)") {
+        if Self.looksLikeDomain(input), let url = URL(string: "https://\(input)") {
             applyUserAgent(for: url)
             webView.load(URLRequest(url: url))
             return
         }
 
-        let encoded = input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? input
-        if let searchUrl = URL(string: "https://music.youtube.com/search?q=\(encoded)") {
+        var comps = URLComponents(string: "https://music.youtube.com/search")
+        comps?.queryItems = [URLQueryItem(name: "q", value: input)]
+        if let searchUrl = comps?.url {
             applyUserAgent(for: searchUrl)
             webView.load(URLRequest(url: searchUrl))
         }
@@ -717,6 +775,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
 
     func toggleAdBlock() {
         settings.adBlockEnabled.toggle()
+        reinstallUserScripts()
         refreshRuleLists()
         pushShieldConfigToPage()
     }
@@ -732,6 +791,15 @@ final class WebBrowserStore: NSObject, ObservableObject {
         AudioSessionManager.shared.configure(mixWithGames: settings.mixWithGames)
     }
 
+    func syncVolumeToPage(_ percent: Int) {
+        let clamped = max(0, min(100, percent))
+        webView.evaluateJavaScript("window.__ltSetVolume && window.__ltSetVolume(\(clamped));", completionHandler: nil)
+    }
+
+    func syncMuteStateToPage() {
+        pushMuteToPage()
+    }
+
     func setVolumeExact(_ percent: Int) {
         let clamped = max(0, min(100, percent))
         settings.musicVolume = clamped
@@ -740,7 +808,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
             pushMuteToPage()
         }
         AudioSessionManager.shared.setFineSystemVolume(percent: clamped)
-        webView.evaluateJavaScript("window.__ltSetVolume && window.__ltSetVolume(\(clamped));", completionHandler: nil)
+        syncVolumeToPage(clamped)
     }
 
     func toggleMute() {
@@ -770,6 +838,8 @@ final class WebBrowserStore: NSObject, ObservableObject {
     }
 
     func sendMediaCommand(_ cmd: String) {
+        let allowedCommands: Set<String> = ["play", "pause", "playpause", "next", "prev"]
+        guard allowedCommands.contains(cmd) else { return }
         if cmd == "pause" {
             userRequestedPause = true
             lastExplicitPauseAt = Date()
@@ -911,13 +981,13 @@ extension WebBrowserStore: WKScriptMessageHandler {
                 let duration = (dict["duration"] as? Double) ?? 0.0
                 let currentTime = (dict["currentTime"] as? Double) ?? 0.0
                 let userPaused = (dict["userPaused"] as? Bool) ?? false
+                let safeProgress = progress.isFinite ? max(0.0, min(1.0, progress)) : 0.0
                 self.nowPlayingTitle = title.isEmpty ? "KONG_TUBE" : title
                 self.isPlaying = playing
-                self.playbackProgress = max(0.0, min(1.0, progress))
+                self.playbackProgress = safeProgress
                 if self.isWebFallbackActive {
                     let recentlyPaused = self.userRequestedPause && Date().timeIntervalSince(self.lastExplicitPauseAt) < 1.0
                     if playing && recentlyPaused {
-                        // Ignore stale in-flight playing=true frame right after user tapped Pause
                         self.webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('pause');", completionHandler: nil)
                         return
                     }
@@ -930,7 +1000,7 @@ extension WebBrowserStore: WKScriptMessageHandler {
                         self.stopKeepAliveTask?.cancel()
                         AudioSessionManager.shared.stopBackgroundKeepAlive()
                     }
-                    self.onWebNowPlayingUpdate?(self.nowPlayingTitle, playing, progress, duration, currentTime)
+                    self.onWebNowPlayingUpdate?(self.nowPlayingTitle, playing, safeProgress, duration, currentTime)
                 }
             } else if type == "shieldEvent" {
                 let category = (dict["category"] as? String) ?? "AD"
@@ -1007,21 +1077,23 @@ extension WebBrowserStore: WKNavigationDelegate {
         preferences: WKWebpagePreferences,
         decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
-        let url = navigationAction.request.url
-        let mode = UserDefaults.standard.string(forKey: "lt_uaMode") ?? "auto"
-        let host = (url?.host ?? "").lowercased()
-        let useDesktop: Bool
-        switch mode {
-        case "desktop": useDesktop = true
-        case "mobile": useDesktop = false
-        default: useDesktop = (host == "music.youtube.com" || host.hasSuffix(".music.youtube.com"))
-        }
+        if navigationAction.targetFrame?.isMainFrame == true {
+            let url = navigationAction.request.url
+            let mode = UserDefaults.standard.string(forKey: "lt_uaMode") ?? "auto"
+            let host = (url?.host ?? "").lowercased()
+            let useDesktop: Bool
+            switch mode {
+            case "desktop": useDesktop = true
+            case "mobile": useDesktop = false
+            default: useDesktop = (host == "music.youtube.com" || host.hasSuffix(".music.youtube.com"))
+            }
 
-        preferences.preferredContentMode = useDesktop ? .desktop : .mobile
-        Task { @MainActor in
-            let targetUA = useDesktop ? self.desktopSafariUA : self.mobileSafariUA
-            if webView.customUserAgent != targetUA {
-                webView.customUserAgent = targetUA
+            preferences.preferredContentMode = useDesktop ? .desktop : .mobile
+            MainActor.assumeIsolated {
+                let targetUA = useDesktop ? self.desktopSafariUA : self.mobileSafariUA
+                if webView.customUserAgent != targetUA {
+                    webView.customUserAgent = targetUA
+                }
             }
         }
         decisionHandler(.allow, preferences)
@@ -1029,12 +1101,14 @@ extension WebBrowserStore: WKNavigationDelegate {
 
     nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         Task { @MainActor in
+            self.playKickstartTask?.cancel()
             self.detectedWebMedia.removeAll()
         }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
+            self.pageTitle = webView.title ?? ""
             self.pushEcoConfigToPage()
             self.pushShieldConfigToPage()
             self.pushExtraSelectorsToPage()
@@ -1048,10 +1122,11 @@ extension WebBrowserStore: WKNavigationDelegate {
             // actively kickstart playback so the next song starts immediately without waiting for screen unlock.
             if self.isWebFallbackActive && !self.userRequestedPause {
                 AudioSessionManager.shared.startBackgroundKeepAlive()
-                Task { @MainActor [weak self] in
+                self.playKickstartTask?.cancel()
+                self.playKickstartTask = Task { @MainActor [weak self] in
                     for delayMs in [300, 900, 1800] {
                         try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
-                        guard let self, self.isWebFallbackActive, !self.userRequestedPause else { return }
+                        guard let self, !Task.isCancelled, self.isWebFallbackActive, !self.userRequestedPause else { return }
                         if !self.isPlaying {
                             self.webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('play');", completionHandler: nil)
                         }
@@ -1069,10 +1144,21 @@ extension WebBrowserStore: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
-            Task { @MainActor in
-                webView.load(URLRequest(url: url))
+        guard navigationAction.targetFrame == nil,
+              navigationAction.navigationType == .linkActivated,
+              let url = navigationAction.request.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        let host = (url.host ?? "").lowercased()
+        let adPopupHints = ["doubleclick.net", "googlesyndication", "popads", "popcash", "propellerads", "exoclick", "adsterra", "taboola", "outbrain"]
+        Task { @MainActor in
+            if self.settings.adBlockEnabled && self.settings.annoyanceBlocker && adPopupHints.contains(where: { host.contains($0) }) {
+                self.sessionBlockedCount += 1
+                return
             }
+            webView.load(URLRequest(url: url))
         }
         return nil
     }
@@ -1080,6 +1166,29 @@ extension WebBrowserStore: WKUIDelegate {
 
 struct LiteWebViewRepresentable: UIViewRepresentable {
     let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .clear
+        attachWebView(to: container)
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        if webView.superview !== uiView {
+            attachWebView(to: uiView)
+        }
+    }
+
+    private func attachWebView(to container: UIView) {
+        webView.removeFromSuperview()
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: container.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+    }
 }

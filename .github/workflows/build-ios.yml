@@ -3,7 +3,14 @@ name: Build & Release KONG_TUBE iOS (.ipa)
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - 'ota/**'
+      - '*.md'
   workflow_dispatch:
+
+concurrency:
+  group: ios-release-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -11,6 +18,10 @@ permissions:
 jobs:
   build-ipa:
     runs-on: macos-latest
+    env:
+      APP_VER: 1.0.${{ github.run_number }}
+      BUILD_NUM: ${{ github.run_number }}
+      REPO: ${{ github.repository }}
 
     steps:
       - name: Checkout repository
@@ -19,16 +30,13 @@ jobs:
       - name: Install XcodeGen
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
 
       - name: Generate Xcode project
         run: xcodegen generate
 
       - name: Build unsigned iOS app (ARM64)
-        env:
-          APP_VER: 1.0.${{ github.run_number }}
-          BUILD_NUM: ${{ github.run_number }}
         run: |
           xcodebuild \
             -project LiteTune.xcodeproj \
@@ -45,10 +53,8 @@ jobs:
             clean build
 
       - name: Package KONG_TUBE.ipa & SideStore/AltStore apps.json
-        env:
-          APP_VER: 1.0.${{ github.run_number }}
-          REPO: ${{ github.repository }}
         run: |
+          rm -rf Payload KONG_TUBE.ipa
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/LiteTune.app Payload/LiteTune.app
           zip -qry KONG_TUBE.ipa Payload
@@ -64,8 +70,8 @@ jobs:
                 "name": "KONG_TUBE",
                 "bundleIdentifier": "com.litetune.browser",
                 "developerName": "KONG_TUBE",
-                "localizedDescription": "Ultra-light music browser for gaming with AdBlock, Audio-Only mode, multi-playlists, OLED Blackout, Sleep Timer, and 1% fine volume slider.",
-                "iconURL": "https://raw.githubusercontent.com/${REPO}/main/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+                "localizedDescription": "Native YouTube Music & Video player for iOS with AVPlayer background playback, KONG SHIELD 5-layer AdBlock, offline M4A/MP4 downloads, OLED Blackout, Sleep Timer, and 1% fine volume slider.",
+                "iconURL": "https://raw.githubusercontent.com/${REPO}/${{ github.ref_name }}/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
                 "tintColor": "#F9243C",
                 "versions": [
                   {
@@ -86,12 +92,12 @@ jobs:
       - name: Publish GitHub Release (Auto-Update Endpoint)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APP_VER: 1.0.${{ github.run_number }}
         run: |
           if gh release view "v${APP_VER}" >/dev/null 2>&1; then
             gh release upload "v${APP_VER}" KONG_TUBE.ipa apps.json --clobber
           else
             gh release create "v${APP_VER}" KONG_TUBE.ipa apps.json \
+              --target "${{ github.sha }}" \
               --title "KONG_TUBE iOS v${APP_VER}" \
               --notes "KONG_TUBE iOS v${APP_VER} — อัปเดตอัตโนมัติผ่าน GitHub Actions (รองรับ SideStore / AltStore / Sideloadly)" \
               --latest

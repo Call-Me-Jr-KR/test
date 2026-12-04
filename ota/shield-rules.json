@@ -14,7 +14,7 @@
     "cdn.taboola.com"
   ],
   "extraAdPaths": [
-    "^https?://([^/]*\\.)?youtube\\.com/api/stats/qoe.*(&|\\?)adformat="
+    "^https?://([^/]*\\.)?youtube\\.com/api/stats/qoe.*[&?]adformat="
   ],
   "extraTrackerHosts": [
     "stats.g.doubleclick.net",

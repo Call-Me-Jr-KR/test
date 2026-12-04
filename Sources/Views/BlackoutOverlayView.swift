@@ -6,10 +6,9 @@ struct BlackoutOverlayView: View {
     let onExit: () -> Void
 
     @State private var savedBrightness: CGFloat = 0.5
-    @State private var now = Date()
+    @State private var isDimmed = false
     @State private var isPressingUnlock = false
 
-    private let clockTimer = Timer.publish(every: 15, on: .main, in: .common).autoconnect()
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
@@ -18,6 +17,11 @@ struct BlackoutOverlayView: View {
     private let dimText = Color.white.opacity(0.45)
     private let dimBorder = Color.white.opacity(0.18)
 
+    private var activeScreen: UIScreen? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return (scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first)?.screen
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -25,11 +29,13 @@ struct BlackoutOverlayView: View {
             VStack(spacing: 28) {
                 Spacer()
 
-                // Minimal dim clock (saves OLED pixels)
-                Text(timeString(now))
-                    .font(.system(size: 52, weight: .thin, design: .rounded))
-                    .foregroundColor(Color.white.opacity(0.32))
-                    .monospacedDigit()
+                // Zero-churn minute-synced dim clock (no recreated Timer on playback ticks!)
+                TimelineView(.everyMinute) { context in
+                    Text(timeString(context.date))
+                        .font(.system(size: 52, weight: .thin, design: .rounded))
+                        .foregroundColor(Color.white.opacity(0.32))
+                        .monospacedDigit()
+                }
 
                 // Now playing title + sleep timer badge
                 VStack(spacing: 8) {
@@ -60,6 +66,7 @@ struct BlackoutOverlayView: View {
                             .clipShape(Circle())
                             .overlay(Circle().stroke(dimBorder, lineWidth: 1))
                     }
+                    .accessibilityLabel("เพลงก่อนหน้า")
 
                     Button {
                         player.togglePlayPause()
@@ -72,6 +79,7 @@ struct BlackoutOverlayView: View {
                             .clipShape(Circle())
                             .overlay(Circle().stroke(Color(red: 249/255, green: 36/255, blue: 60/255).opacity(0.5), lineWidth: 1.5))
                     }
+                    .accessibilityLabel(player.isPlaying ? "หยุดชั่วคราว" : "เล่น")
 
                     Button {
                         player.playNext()
@@ -84,6 +92,7 @@ struct BlackoutOverlayView: View {
                             .clipShape(Circle())
                             .overlay(Circle().stroke(dimBorder, lineWidth: 1))
                     }
+                    .accessibilityLabel("เพลงถัดไป")
                 }
 
                 Spacer()
@@ -98,11 +107,11 @@ struct BlackoutOverlayView: View {
                         .background(isPressingUnlock ? Color.white.opacity(0.18) : Color.white.opacity(0.05))
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(dimBorder, lineWidth: 1))
-                        .onLongPressGesture(minimumDuration: 0.7, pressing: { pressing in
-                            isPressingUnlock = pressing
-                        }) {
+                        .onLongPressGesture(minimumDuration: 0.7, perform: {
                             onExit()
-                        }
+                        }, onPressingChanged: { pressing in
+                            isPressingUnlock = pressing
+                        })
 
                     Text("OLED Blackout Mode • ประหยัดแบตสูงสุด")
                         .font(.system(size: 11))
@@ -112,23 +121,32 @@ struct BlackoutOverlayView: View {
             }
         }
         .statusBarHidden(true)
-        .onReceive(clockTimer) { date in
-            now = date
-        }
+        .persistentSystemOverlays(.hidden)
         .onAppear {
-            savedBrightness = UIScreen.main.brightness
-            UIScreen.main.brightness = min(savedBrightness, 0.08)
+            applyDimIfNeeded()
         }
         .onDisappear {
-            UIScreen.main.brightness = savedBrightness
+            restoreBrightnessIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
-            UIScreen.main.brightness = savedBrightness
+            restoreBrightnessIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            savedBrightness = UIScreen.main.brightness
-            UIScreen.main.brightness = min(savedBrightness, 0.08)
+            applyDimIfNeeded()
         }
+    }
+
+    private func applyDimIfNeeded() {
+        guard !isDimmed, let screen = activeScreen else { return }
+        savedBrightness = screen.brightness
+        screen.brightness = min(savedBrightness, 0.08)
+        isDimmed = true
+    }
+
+    private func restoreBrightnessIfNeeded() {
+        guard isDimmed, let screen = activeScreen else { return }
+        screen.brightness = savedBrightness
+        isDimmed = false
     }
 
     private func timeString(_ date: Date) -> String {

@@ -1,6 +1,42 @@
 import Foundation
 import SwiftUI
 
+enum AppStoragePaths {
+    static var appSupportDir: URL {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("KONG_TUBE", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func migratedFileURL(fileName: String) -> URL {
+        let fm = FileManager.default
+        let dest = appSupportDir.appendingPathComponent(fileName)
+        if !fm.fileExists(atPath: dest.path) {
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            let legacy = docs.appendingPathComponent(fileName)
+            if fm.fileExists(atPath: legacy.path) {
+                try? fm.moveItem(at: legacy, to: dest)
+            }
+        }
+        return dest
+    }
+
+    static func migratedDirectoryURL(dirName: String) -> URL {
+        let fm = FileManager.default
+        let dest = appSupportDir.appendingPathComponent(dirName, isDirectory: true)
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let legacy = docs.appendingPathComponent(dirName, isDirectory: true)
+        if !fm.fileExists(atPath: dest.path), fm.fileExists(atPath: legacy.path) {
+            try? fm.moveItem(at: legacy, to: dest)
+        }
+        try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        return dest
+    }
+}
+
 struct PlaylistTrack: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var title: String
@@ -32,14 +68,14 @@ private struct WindowsTrackDTO: Codable {
 
 @MainActor
 final class PlaylistStore: ObservableObject {
-    @Published var playlists: [MusicPlaylist] = []
+    @Published private(set) var playlists: [MusicPlaylist] = []
     @Published var activePlaylistId: String = ""
 
     private let fileURL: URL
+    private let ioQueue = DispatchQueue(label: "com.litetune.playlist.io", qos: .utility)
 
     init() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        self.fileURL = docs.appendingPathComponent("playlists.json")
+        self.fileURL = AppStoragePaths.migratedFileURL(fileName: "playlists.json")
         load()
     }
 
@@ -50,34 +86,62 @@ final class PlaylistStore: ObservableObject {
     }
 
     var activePlaylistIndex: Int {
-        playlists.firstIndex(where: { $0.id == activePlaylistId }) ?? 0
+        if let idx = playlists.firstIndex(where: { $0.id == activePlaylistId }) {
+            return idx
+        }
+        return 0
     }
 
     func load() {
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([MusicPlaylist].self, from: data),
-           !decoded.isEmpty {
-            playlists = decoded
+        let fm = FileManager.default
+        let exists = fm.fileExists(atPath: fileURL.path)
+        if exists {
+            do {
+                let data = try Data(contentsOf: fileURL)
+                let decoded = try JSONDecoder().decode([MusicPlaylist].self, from: data)
+                if !decoded.isEmpty {
+                    playlists = decoded
+                } else {
+                    seedDefaults(shouldSave: false)
+                }
+            } catch {
+                // Preserve corrupt/unreadable file as backup instead of silently wiping user playlists
+                let backupName = "playlists.backup.\(Int(Date().timeIntervalSince1970)).json"
+                let backupURL = fileURL.deletingLastPathComponent().appendingPathComponent(backupName)
+                try? fm.copyItem(at: fileURL, to: backupURL)
+                seedDefaults(shouldSave: false)
+            }
         } else {
-            playlists = [
-                MusicPlaylist(name: "Gaming Hype"),
-                MusicPlaylist(name: "Chill / Farm"),
-                MusicPlaylist(name: "Favorites")
-            ]
-            save()
+            seedDefaults(shouldSave: true)
         }
+
         let savedId = UserDefaults.standard.string(forKey: "lt_activePlaylistId") ?? ""
         if playlists.contains(where: { $0.id == savedId }) {
             activePlaylistId = savedId
-        } else {
-            activePlaylistId = playlists[0].id
+        } else if let first = playlists.first {
+            activePlaylistId = first.id
+        }
+    }
+
+    private func seedDefaults(shouldSave: Bool) {
+        playlists = [
+            MusicPlaylist(name: "Gaming Hype"),
+            MusicPlaylist(name: "Chill / Farm"),
+            MusicPlaylist(name: "Favorites")
+        ]
+        if shouldSave {
+            save()
         }
     }
 
     func save() {
         UserDefaults.standard.set(activePlaylistId, forKey: "lt_activePlaylistId")
-        if let data = try? JSONEncoder().encode(playlists) {
-            try? data.write(to: fileURL, options: .atomic)
+        let snapshot = playlists
+        let targetURL = fileURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
 
@@ -91,7 +155,11 @@ final class PlaylistStore: ObservableObject {
     func createPlaylist(name: String, tracks: [PlaylistTrack] = []) -> MusicPlaylist? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let pl = MusicPlaylist(name: trimmed, tracks: tracks)
+        var uniqueId = String(UUID().uuidString.prefix(8))
+        while playlists.contains(where: { $0.id == uniqueId }) {
+            uniqueId = String(UUID().uuidString.prefix(8))
+        }
+        let pl = MusicPlaylist(id: uniqueId, name: trimmed, tracks: tracks)
         playlists.append(pl)
         activePlaylistId = pl.id
         save()
@@ -100,15 +168,15 @@ final class PlaylistStore: ObservableObject {
 
     func renameActivePlaylist(to newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
         let idx = activePlaylistIndex
+        guard !trimmed.isEmpty, playlists.indices.contains(idx) else { return }
         playlists[idx].name = trimmed
         save()
     }
 
     func deleteActivePlaylist() -> Bool {
-        guard playlists.count > 1 else { return false }
         let idx = activePlaylistIndex
+        guard playlists.count > 1, playlists.indices.contains(idx) else { return false }
         playlists.remove(at: idx)
         activePlaylistId = playlists[0].id
         save()
@@ -118,8 +186,8 @@ final class PlaylistStore: ObservableObject {
     @discardableResult
     func addTrack(title: String, url: String) -> Bool {
         let trimmedUrl = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedUrl.isEmpty else { return false }
         let idx = activePlaylistIndex
+        guard !trimmedUrl.isEmpty, playlists.indices.contains(idx) else { return false }
         if playlists[idx].tracks.contains(where: { $0.url.caseInsensitiveCompare(trimmedUrl) == .orderedSame }) {
             return false
         }
@@ -131,13 +199,21 @@ final class PlaylistStore: ObservableObject {
 
     func removeTracks(at offsets: IndexSet) {
         let idx = activePlaylistIndex
-        playlists[idx].tracks.remove(atOffsets: offsets)
+        guard playlists.indices.contains(idx) else { return }
+        let valid = IndexSet(offsets.filter { playlists[idx].tracks.indices.contains($0) })
+        guard !valid.isEmpty else { return }
+        playlists[idx].tracks.remove(atOffsets: valid)
         save()
     }
 
     func moveTracks(from source: IndexSet, to destination: Int) {
         let idx = activePlaylistIndex
-        playlists[idx].tracks.move(fromOffsets: source, toOffset: destination)
+        guard playlists.indices.contains(idx) else { return }
+        let count = playlists[idx].tracks.count
+        let clampedDest = max(0, min(count, destination))
+        let valid = IndexSet(source.filter { playlists[idx].tracks.indices.contains($0) })
+        guard !valid.isEmpty else { return }
+        playlists[idx].tracks.move(fromOffsets: valid, toOffset: clampedDest)
         save()
     }
 
@@ -172,7 +248,20 @@ final class PlaylistStore: ObservableObject {
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
         guard let data = try? Data(contentsOf: url) else { return (0, 0) }
+        return importJSONData(data)
+    }
 
+    func importJSONAsync(from url: URL) async -> (importedPlaylists: Int, importedTracks: Int) {
+        let data: Data? = await Task.detached(priority: .utility) {
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            return try? Data(contentsOf: url)
+        }.value
+        guard let data else { return (0, 0) }
+        return importJSONData(data)
+    }
+
+    private func importJSONData(_ data: Data) -> (importedPlaylists: Int, importedTracks: Int) {
         var incoming: [MusicPlaylist] = []
 
         if let winStore = try? JSONDecoder().decode(WindowsPlaylistStoreDTO.self, from: data) {
@@ -193,18 +282,44 @@ final class PlaylistStore: ObservableObject {
         var addedPlaylists = 0
         var addedTracks = 0
 
-        for pl in incoming {
-            if let existingIdx = playlists.firstIndex(where: { $0.name.caseInsensitiveCompare(pl.name) == .orderedSame }) {
-                for t in pl.tracks {
+        for rawPl in incoming {
+            let cleanName = rawPl.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanName.isEmpty else { continue }
+
+            // Deduplicate & validate incoming tracks
+            var sanitizedTracks: [PlaylistTrack] = []
+            var seenUrls = Set<String>()
+            for t in rawPl.tracks {
+                let u = t.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !u.isEmpty else { continue }
+                let key = u.lowercased()
+                guard !seenUrls.contains(key) else { continue }
+                seenUrls.insert(key)
+                sanitizedTracks.append(PlaylistTrack(
+                    title: Self.cleanTitle(t.title, fallbackUrl: u),
+                    url: u
+                ))
+            }
+
+            if let existingIdx = playlists.firstIndex(where: { $0.name.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+                for t in sanitizedTracks {
                     if !playlists[existingIdx].tracks.contains(where: { $0.url.caseInsensitiveCompare(t.url) == .orderedSame }) {
                         playlists[existingIdx].tracks.append(t)
                         addedTracks += 1
                     }
                 }
             } else {
-                playlists.append(pl)
+                var newId = rawPl.id.trimmingCharacters(in: .whitespacesAndNewlines)
+                if newId.isEmpty || playlists.contains(where: { $0.id == newId }) {
+                    newId = String(UUID().uuidString.prefix(8))
+                    while playlists.contains(where: { $0.id == newId }) {
+                        newId = String(UUID().uuidString.prefix(8))
+                    }
+                }
+                let cleanPl = MusicPlaylist(id: newId, name: cleanName, tracks: sanitizedTracks)
+                playlists.append(cleanPl)
                 addedPlaylists += 1
-                addedTracks += pl.tracks.count
+                addedTracks += sanitizedTracks.count
             }
         }
 
@@ -300,7 +415,18 @@ final class AppSettings: ObservableObject {
         didSet { UserDefaults.standard.set(leakDetectorEnabled, forKey: "lt_leakDetector") }
     }
     @Published var lifetimeBlockedCount: Int {
-        didSet { UserDefaults.standard.set(lifetimeBlockedCount, forKey: "lt_lifetimeBlocked") }
+        didSet { scheduleFlushLifetimeBlocked() }
+    }
+    private var flushBlockedTask: Task<Void, Never>? = nil
+
+    private func scheduleFlushLifetimeBlocked() {
+        let value = lifetimeBlockedCount
+        flushBlockedTask?.cancel()
+        flushBlockedTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            UserDefaults.standard.set(value, forKey: "lt_lifetimeBlocked")
+        }
     }
 
     init() {
@@ -308,14 +434,17 @@ final class AppSettings: ObservableObject {
         self.audioOnlyEco = d.object(forKey: "lt_audioOnly") as? Bool ?? true
         self.adBlockEnabled = d.object(forKey: "lt_adBlock") as? Bool ?? true
         self.blockImages = d.object(forKey: "lt_blockImages") as? Bool ?? false
-        self.mixWithGames = d.object(forKey: "lt_mixWithGames") as? Bool ?? true
-        self.musicVolume = d.object(forKey: "lt_musicVolume") as? Int ?? 80
+        // Default false so Lock Screen / Control Center Now Playing & Prev/Next controls work out of the box on iOS.
+        self.mixWithGames = d.object(forKey: "lt_mixWithGames") as? Bool ?? false
+        let rawVol = d.object(forKey: "lt_musicVolume") as? Int ?? 80
+        self.musicVolume = max(0, min(100, rawVol))
         self.shuffleEnabled = d.object(forKey: "lt_shuffle") as? Bool ?? false
         self.repeatPlaylist = d.object(forKey: "lt_repeat") as? Bool ?? true
         let savedSpeed = d.double(forKey: "lt_playbackSpeed")
         self.playbackSpeed = (savedSpeed >= 0.5 && savedSpeed <= 2.0) ? savedSpeed : 1.0
         self.userAgentMode = d.string(forKey: "lt_uaMode") ?? "auto"
-        self.lastUrl = d.string(forKey: "lt_lastUrl") ?? "https://music.youtube.com"
+        let savedUrl = d.string(forKey: "lt_lastUrl") ?? "https://music.youtube.com"
+        self.lastUrl = (savedUrl == "about:blank" || savedUrl.isEmpty) ? "https://music.youtube.com" : savedUrl
 
         self.shieldLevel = d.string(forKey: "lt_shieldLevel") ?? "aggressive"
         self.ytDeepPruner = d.object(forKey: "lt_ytDeepPruner") as? Bool ?? true
@@ -330,27 +459,41 @@ final class AppSettings: ObservableObject {
     }
 
     func applyShieldPreset(_ level: String) {
-        shieldLevel = level
         adBlockEnabled = true
         switch level {
         case "standard":
+            shieldLevel = "standard"
             ytDeepPruner = true
             antiAdBlockKiller = true
             trackerShield = false
             annoyanceBlocker = false
             hideYouTubeShorts = false
         case "nuclear":
+            shieldLevel = "nuclear"
             ytDeepPruner = true
             antiAdBlockKiller = true
             trackerShield = true
             annoyanceBlocker = true
             hideYouTubeShorts = true
         default: // "aggressive"
+            shieldLevel = "aggressive"
             ytDeepPruner = true
             antiAdBlockKiller = true
             trackerShield = true
             annoyanceBlocker = true
             hideYouTubeShorts = false
+        }
+    }
+
+    func markCustomShieldLevelIfNeeded() {
+        if ytDeepPruner && antiAdBlockKiller && !trackerShield && !annoyanceBlocker && !hideYouTubeShorts {
+            shieldLevel = "standard"
+        } else if ytDeepPruner && antiAdBlockKiller && trackerShield && annoyanceBlocker && !hideYouTubeShorts {
+            shieldLevel = "aggressive"
+        } else if ytDeepPruner && antiAdBlockKiller && trackerShield && annoyanceBlocker && hideYouTubeShorts {
+            shieldLevel = "nuclear"
+        } else {
+            shieldLevel = "custom"
         }
     }
 }

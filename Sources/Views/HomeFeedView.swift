@@ -6,12 +6,14 @@ struct HomeFeedView: View {
     @ObservedObject var settings: AppSettings
 
     @State private var searchText: String = ""
+    @State private var activeSearchQuery: String = ""
     @State private var selectedCategory: MusicCategory = MusicCategory.presets[0]
     @State private var isSearchMode: Bool = false
     @State private var videos: [YouTubeVideoItem] = []
     @State private var suggestions: [String] = []
     @State private var isLoadingFeed: Bool = false
     @State private var errorMessage: String? = nil
+    @State private var feedRequestId: UUID = UUID()
     @State private var suggestionTask: Task<Void, Never>? = nil
     @State private var searchTask: Task<Void, Never>? = nil
     @FocusState private var searchFocused: Bool
@@ -61,7 +63,8 @@ struct HomeFeedView: View {
                                     .foregroundColor(textMuted)
                                     .multilineTextAlignment(.center)
                                 Button("ลองใหม่อีกครั้ง") {
-                                    loadFeed(query: isSearchMode ? searchText : selectedCategory.query)
+                                    let q = (isSearchMode && !activeSearchQuery.isEmpty) ? activeSearchQuery : selectedCategory.query
+                                    loadFeed(query: q)
                                 }
                                 .font(.system(size: 13, weight: .bold))
                                 .padding(.horizontal, 18)
@@ -93,39 +96,46 @@ struct HomeFeedView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 16)
                 }
+                .scrollDismissesKeyboard(.immediately)
                 .refreshable {
-                    await loadFeedAsync(query: isSearchMode && !searchText.isEmpty ? searchText : selectedCategory.query)
+                    searchTask?.cancel()
+                    let q = (isSearchMode && !activeSearchQuery.isEmpty) ? activeSearchQuery : selectedCategory.query
+                    await loadFeedAsync(query: q)
                 }
 
                 // Live Autocomplete Suggestions Dropdown
                 if searchFocused && !suggestions.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(suggestions, id: \.self) { sug in
-                            Button {
-                                searchText = sug
-                                suggestions = []
-                                searchFocused = false
-                                submitSearch(sug)
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "magnifyingglass")
-                                        .font(.system(size: 12))
-                                        .foregroundColor(textMuted)
-                                    Text(sug)
-                                        .font(.system(size: 14))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Image(systemName: "arrow.up.left")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(textMuted)
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(suggestions.enumerated()), id: \.offset) { _, sug in
+                                Button {
+                                    suggestionTask?.cancel()
+                                    searchText = sug
+                                    suggestions = []
+                                    searchFocused = false
+                                    submitSearch(sug)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "magnifyingglass")
+                                            .font(.system(size: 12))
+                                            .foregroundColor(textMuted)
+                                        Text(sug)
+                                            .font(.system(size: 14))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Image(systemName: "arrow.up.left")
+                                            .font(.system(size: 11))
+                                            .foregroundColor(textMuted)
+                                    }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 11)
                                 }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 11)
+                                Divider().background(border)
                             }
-                            Divider().background(border)
                         }
                     }
+                    .frame(maxHeight: 240)
                     .background(bgCard)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(border, lineWidth: 1))
@@ -140,6 +150,10 @@ struct HomeFeedView: View {
             if videos.isEmpty {
                 loadFeed(query: selectedCategory.query)
             }
+        }
+        .onDisappear {
+            suggestionTask?.cancel()
+            searchTask?.cancel()
         }
     }
 
@@ -161,9 +175,19 @@ struct HomeFeedView: View {
                     .submitLabel(.search)
                     .focused($searchFocused)
                     .onChange(of: searchText) { newValue in
-                        fetchSuggestionsDebounced(newValue)
+                        if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isSearchMode {
+                            isSearchMode = false
+                            activeSearchQuery = ""
+                            suggestions = []
+                            loadFeed(query: selectedCategory.query)
+                            return
+                        }
+                        if searchFocused {
+                            fetchSuggestionsDebounced(newValue)
+                        }
                     }
                     .onSubmit {
+                        suggestionTask?.cancel()
                         suggestions = []
                         searchFocused = false
                         submitSearch(searchText)
@@ -269,7 +293,7 @@ struct HomeFeedView: View {
                 HStack(spacing: 10) {
                     ForEach(historyStore.recentVideos.prefix(12)) { item in
                         Button {
-                            player.playVideo(item)
+                            player.playVideo(item, openPlayer: !settings.audioOnlyEco)
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 ZStack(alignment: .bottomTrailing) {
@@ -326,7 +350,7 @@ struct HomeFeedView: View {
 
     private var feedHeaderRow: some View {
         HStack {
-            Text(isSearchMode ? "ผลการค้นหา: \"\(searchText)\"" : selectedCategory.title)
+            Text(isSearchMode ? "ผลการค้นหา: \"\(activeSearchQuery)\"" : selectedCategory.title)
                 .font(.system(size: 14, weight: .bold))
                 .foregroundColor(.white)
                 .lineLimit(1)
@@ -419,6 +443,7 @@ struct HomeFeedView: View {
                                 .padding(5)
                         }
                     }
+                    .frame(width: 128, height: 74)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text(video.title)
@@ -496,8 +521,10 @@ struct HomeFeedView: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(textMuted)
-                    .frame(width: 28, height: 40)
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("ตัวเลือกวิดีโอ")
         }
         .padding(8)
         .background(isCurrent ? crimsonBg.opacity(0.45) : bgCard)
@@ -511,34 +538,41 @@ struct HomeFeedView: View {
     // MARK: - Actions
 
     private func submitSearch(_ raw: String) {
+        suggestionTask?.cancel()
+        suggestions = []
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             isSearchMode = false
+            activeSearchQuery = ""
             loadFeed(query: selectedCategory.query)
             return
         }
 
-        // If user pasted a YouTube Playlist / Mix URL -> load & play all tracks natively!
-        if let playlistId = YouTubeNativeService.extractPlaylistId(from: trimmed) {
-            let startVid = YouTubeNativeService.extractVideoId(from: trimmed)
-            player.playYouTubePlaylist(playlistId: playlistId, startVideoId: startVid, openPlayer: true)
-            return
-        }
+        let lower = trimmed.lowercased()
+        let looksLikeURL = lower.hasPrefix("http://") || lower.hasPrefix("https://") ||
+            lower.contains("youtube.com/") || lower.contains("youtu.be/")
 
-        // If user pasted a direct YouTube video URL -> play immediately!
-        if let videoId = YouTubeNativeService.extractVideoId(from: trimmed) {
-            let item = YouTubeVideoItem(id: videoId, title: "YouTube Video", channel: "YouTube")
-            player.playVideo(item, openPlayer: true)
-            return
-        }
-
-        // If user pasted a direct audio stream or web URL -> play directly!
-        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
-            player.playUrl(trimmed)
-            return
+        // Only parse as direct YouTube URL/playlist when input actually looks like a URL
+        // (prevents 11-letter words like "imagination" or "taylorswift" from hijacking search!)
+        if looksLikeURL {
+            if let playlistId = YouTubeNativeService.extractPlaylistId(from: trimmed) {
+                let startVid = YouTubeNativeService.extractVideoId(from: trimmed)
+                player.playYouTubePlaylist(playlistId: playlistId, startVideoId: startVid, openPlayer: true)
+                return
+            }
+            if let videoId = YouTubeNativeService.extractVideoId(from: trimmed) {
+                let item = YouTubeVideoItem(id: videoId, title: "YouTube Video", channel: "YouTube")
+                player.playVideo(item, openPlayer: true)
+                return
+            }
+            if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+                player.playUrl(trimmed)
+                return
+            }
         }
 
         isSearchMode = true
+        activeSearchQuery = trimmed
         loadFeed(query: trimmed)
     }
 
@@ -553,9 +587,12 @@ struct HomeFeedView: View {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
             let list = await YouTubeNativeService.fetchSuggestions(query: trimmed)
+            guard !Task.isCancelled else { return }
+            var unique: [String] = []
+            for s in list where !unique.contains(s) { unique.append(s) }
             await MainActor.run {
-                if self.searchText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
-                    self.suggestions = list
+                if self.searchFocused && self.searchText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed {
+                    self.suggestions = unique
                 }
             }
         }
@@ -569,22 +606,25 @@ struct HomeFeedView: View {
     }
 
     private func loadFeedAsync(query: String) async {
+        let reqId = UUID()
+        feedRequestId = reqId
         isLoadingFeed = true
         errorMessage = nil
+        defer {
+            if feedRequestId == reqId {
+                isLoadingFeed = false
+            }
+        }
         do {
             let items = try await YouTubeNativeService.search(
                 query: query,
                 hideShorts: settings.hideYouTubeShorts
             )
-            if !Task.isCancelled {
-                videos = items
-                isLoadingFeed = false
-            }
+            guard !Task.isCancelled, feedRequestId == reqId else { return }
+            videos = items
         } catch {
-            if !Task.isCancelled {
-                errorMessage = error.localizedDescription
-                isLoadingFeed = false
-            }
+            guard !Task.isCancelled, feedRequestId == reqId else { return }
+            errorMessage = error.localizedDescription
         }
     }
 }

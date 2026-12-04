@@ -38,7 +38,8 @@ struct YouTubeVideoItem: Identifiable, Codable, Equatable {
         self.durationText = durationText
         self.viewCountText = viewCountText
         self.isLive = isLive
-        self.thumbnailUrl = thumbnailUrl ?? "https://i.ytimg.com/vi/\(id)/hqdefault.jpg"
+        let defaultThumb = (playlistId != nil || id.hasPrefix("pl_")) ? "" : "https://i.ytimg.com/vi/\(id)/hqdefault.jpg"
+        self.thumbnailUrl = thumbnailUrl ?? defaultThumb
         self.playlistId = playlistId
     }
 }
@@ -55,6 +56,11 @@ struct ExtractedStream: Equatable {
     let adaptiveVideoUrl: URL?
     let userAgent: String
     let sourceClient: String
+    var extractedAt: Date = Date()
+
+    var isExpired: Bool {
+        Date().timeIntervalSince(extractedAt) > 3600 // Refresh YouTube signed URLs after 1 hour
+    }
 
     func preferredUrl(audioOnly: Bool) -> URL? {
         if isLive {
@@ -75,15 +81,22 @@ struct MusicCategory: Identifiable, Equatable {
     let icon: String
     let query: String
 
-    static let presets: [MusicCategory] = [
-        MusicCategory(id: "thai", title: "เพลงไทยฮิต", icon: "flame.fill", query: "เพลงไทย ฮิต ใหม่ล่าสุด 2026"),
-        MusicCategory(id: "pop", title: "สากลฮิต", icon: "globe", query: "top pop hits music 2026"),
-        MusicCategory(id: "lofi", title: "Lo-Fi / ชิล", icon: "headphones", query: "lofi hip hop chill beats"),
-        MusicCategory(id: "gaming", title: "Gaming / EDM", icon: "gamecontroller.fill", query: "gaming edm hype mix bass"),
-        MusicCategory(id: "kpop", title: "K-Pop", icon: "sparkles", query: "kpop hits playlist 2026"),
-        MusicCategory(id: "hiphop", title: "Hip-Hop", icon: "music.mic", query: "thai hip hop rap music"),
-        MusicCategory(id: "live", title: "Live 24 ชม.", icon: "dot.radiowaves.left.and.right", query: "lofi live music 24/7 radio")
-    ]
+    private static var currentYear: Int {
+        Calendar.current.component(.year, from: Date())
+    }
+
+    static var presets: [MusicCategory] {
+        let y = currentYear
+        return [
+            MusicCategory(id: "thai", title: "เพลงไทยฮิต", icon: "flame.fill", query: "เพลงไทย ฮิต ใหม่ล่าสุด \(y)"),
+            MusicCategory(id: "pop", title: "สากลฮิต", icon: "globe", query: "top pop hits music \(y)"),
+            MusicCategory(id: "lofi", title: "Lo-Fi / ชิล", icon: "headphones", query: "lofi hip hop chill beats"),
+            MusicCategory(id: "gaming", title: "Gaming / EDM", icon: "gamecontroller.fill", query: "gaming edm hype mix bass"),
+            MusicCategory(id: "kpop", title: "K-Pop", icon: "sparkles", query: "kpop hits playlist \(y)"),
+            MusicCategory(id: "hiphop", title: "Hip-Hop", icon: "music.mic", query: "thai hip hop rap music"),
+            MusicCategory(id: "live", title: "Live 24 ชม.", icon: "dot.radiowaves.left.and.right", query: "lofi live music 24/7 radio")
+        ]
+    }
 }
 
 struct RadioStation: Identifiable, Equatable {
@@ -110,32 +123,62 @@ final class HistoryStore: ObservableObject {
     @Published var recentVideos: [YouTubeVideoItem] = []
 
     private let fileURL: URL
+    private let ioQueue = DispatchQueue(label: "com.litetune.history.io", qos: .utility)
 
     init() {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        self.fileURL = docs.appendingPathComponent("recent_history.json")
+        self.fileURL = AppStoragePaths.migratedFileURL(fileName: "recent_history.json")
         load()
     }
 
     func load() {
-        if let data = try? Data(contentsOf: fileURL),
-           let decoded = try? JSONDecoder().decode([YouTubeVideoItem].self, from: data) {
-            recentVideos = decoded
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: fileURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            recentVideos = try JSONDecoder().decode([YouTubeVideoItem].self, from: data)
+        } catch {
+            let backup = fileURL.deletingLastPathComponent()
+                .appendingPathComponent("recent_history.backup.\(Int(Date().timeIntervalSince1970)).json")
+            try? fm.copyItem(at: fileURL, to: backup)
         }
     }
 
     func save() {
-        if let data = try? JSONEncoder().encode(recentVideos) {
-            try? data.write(to: fileURL, options: .atomic)
+        let snapshot = recentVideos
+        let targetURL = fileURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: targetURL, options: .atomic)
+            }
         }
     }
 
     func record(_ video: YouTubeVideoItem) {
+        guard !video.isPlaylist, !video.id.isEmpty else { return }
         recentVideos.removeAll { $0.id == video.id }
         recentVideos.insert(video, at: 0)
         if recentVideos.count > 40 {
             recentVideos.removeLast(recentVideos.count - 40)
         }
+        save()
+    }
+
+    func updateMetadata(videoId: String, title: String, channel: String) {
+        guard let idx = recentVideos.firstIndex(where: { $0.id == videoId }) else { return }
+        let old = recentVideos[idx]
+        let newTitle = title.isEmpty ? old.title : title
+        let newChannel = channel.isEmpty ? old.channel : channel
+        guard newTitle != old.title || newChannel != old.channel else { return }
+        recentVideos[idx] = YouTubeVideoItem(
+            id: old.id,
+            title: newTitle,
+            channel: newChannel,
+            durationText: old.durationText,
+            viewCountText: old.viewCountText,
+            isLive: old.isLive,
+            thumbnailUrl: old.thumbnailUrl,
+            playlistId: old.playlistId
+        )
         save()
     }
 

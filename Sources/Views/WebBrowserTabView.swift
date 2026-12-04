@@ -6,11 +6,13 @@ struct WebBrowserTabView: View {
     @ObservedObject var browser: WebBrowserStore
     @ObservedObject var downloadManager: DownloadManager
     @ObservedObject var settings: AppSettings
+    var isVisibleTab: Bool = true
     let onOpenDownloads: () -> Void
     let onOpenShield: () -> Void
 
     @State private var addressInput: String = ""
     @State private var showDetectedMediaSheet = false
+    @State private var pendingOpenDownloads = false
     @State private var manualMediaUrl: String = ""
     @FocusState private var isAddressFocused: Bool
 
@@ -82,8 +84,9 @@ struct WebBrowserTabView: View {
         }
         .background(bgDark)
         .onAppear {
-            browser.isWebFallbackActive = true
-            browser.setCleanPlayerMode(false)
+            if player.activeEngine != .webFallback {
+                browser.setCleanPlayerMode(false)
+            }
             if browser.currentUrl.isEmpty || browser.currentUrl == "about:blank" {
                 addressInput = "https://www.google.com"
                 browser.navigateWebBrowser("https://www.google.com")
@@ -91,12 +94,29 @@ struct WebBrowserTabView: View {
                 addressInput = browser.currentUrl
             }
         }
+        .onChange(of: isVisibleTab) { visible in
+            if visible {
+                if player.activeEngine != .webFallback {
+                    browser.setCleanPlayerMode(false)
+                }
+                if !browser.currentUrl.isEmpty && browser.currentUrl != "about:blank" && !isAddressFocused {
+                    addressInput = browser.currentUrl
+                }
+            } else {
+                isAddressFocused = false
+            }
+        }
         .onChange(of: browser.currentUrl) { newUrl in
             if !isAddressFocused && newUrl != "about:blank" {
                 addressInput = newUrl
             }
         }
-        .sheet(isPresented: $showDetectedMediaSheet) {
+        .sheet(isPresented: $showDetectedMediaSheet, onDismiss: {
+            if pendingOpenDownloads {
+                pendingOpenDownloads = false
+                onOpenDownloads()
+            }
+        }) {
             detectedMediaSheet
         }
     }
@@ -139,6 +159,17 @@ struct WebBrowserTabView: View {
                         browser.navigateWebBrowser(addressInput)
                     }
 
+                if isAddressFocused && !addressInput.isEmpty {
+                    Button {
+                        addressInput = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundColor(textMuted)
+                    }
+                    .accessibilityLabel("ล้างที่อยู่เว็บ")
+                }
+
                 Button {
                     if browser.isLoading {
                         browser.webView.stopLoading()
@@ -150,6 +181,7 @@ struct WebBrowserTabView: View {
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(textMuted)
                 }
+                .accessibilityLabel(browser.isLoading ? "หยุดโหลด" : "โหลดหน้าใหม่")
             }
             .padding(.horizontal, 10)
             .frame(height: 32)
@@ -206,6 +238,7 @@ struct WebBrowserTabView: View {
             HStack(spacing: 6) {
                 ForEach(bookmarks, id: \.url) { bm in
                     Button {
+                        isAddressFocused = false
                         addressInput = bm.url
                         browser.navigateWebBrowser(bm.url)
                     } label: {
@@ -220,10 +253,17 @@ struct WebBrowserTabView: View {
                 }
 
                 Button {
-                    let next = settings.userAgentMode == "desktop" ? "mobile" : "desktop"
-                    browser.setUserAgentMode(next)
+                    let next: String
+                    switch settings.userAgentMode {
+                    case "auto": next = "desktop"
+                    case "desktop": next = "mobile"
+                    default: next = "auto"
+                    }
+                    player.setUserAgentMode(next)
                 } label: {
-                    Label(settings.userAgentMode == "desktop" ? "Desktop" : "Mobile", systemImage: settings.userAgentMode == "desktop" ? "desktopcomputer" : "iphone")
+                    let label = settings.userAgentMode == "desktop" ? "Desktop" : (settings.userAgentMode == "mobile" ? "Mobile" : "Auto")
+                    let icon = settings.userAgentMode == "desktop" ? "desktopcomputer" : (settings.userAgentMode == "mobile" ? "iphone" : "sparkles")
+                    Label(label, systemImage: icon)
                         .font(.system(size: 11, weight: .semibold))
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -249,7 +289,8 @@ struct WebBrowserTabView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     // Direct YouTube Video Extraction if browsing YouTube
                     if let ytId = currentYouTubeVideoId {
-                        let ytTitle = PlaylistStore.cleanTitle(browser.webView.title ?? "YouTube Video", fallbackUrl: browser.currentUrl)
+                        let rawTitle = browser.pageTitle.isEmpty ? (browser.webView.title ?? "YouTube Video") : browser.pageTitle
+                        let ytTitle = PlaylistStore.cleanTitle(rawTitle, fallbackUrl: browser.currentUrl)
                         let ytItem = YouTubeVideoItem(id: ytId, title: ytTitle, channel: "YouTube")
 
                         VStack(alignment: .leading, spacing: 10) {
@@ -391,6 +432,11 @@ struct WebBrowserTabView: View {
                                 .foregroundColor(.white)
                                 .textInputAutocapitalization(.never)
                                 .disableAutocorrection(true)
+                                .keyboardType(.URL)
+                                .submitLabel(.go)
+                                .onSubmit {
+                                    startManualMediaDownload()
+                                }
                                 .padding(.horizontal, 10)
                                 .frame(height: 36)
                                 .background(bgBar)
@@ -398,22 +444,7 @@ struct WebBrowserTabView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(border, lineWidth: 1))
 
                             Button {
-                                let u = manualMediaUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !u.isEmpty else { return }
-                                let lower = u.lowercased()
-                                let ext = lower.contains(".mp3") ? "MP3" : (lower.contains(".m4a") ? "M4A" : (lower.contains(".m3u8") ? "HLS" : "MP4"))
-                                let item = DetectedWebMedia(
-                                    id: u,
-                                    url: u,
-                                    title: URL(string: u)?.deletingPathExtension().lastPathComponent ?? "Web Download",
-                                    ext: ext,
-                                    isHLS: ext == "HLS",
-                                    pageUrl: browser.currentUrl
-                                )
-                                downloadManager.downloadWebMedia(item, userAgent: browser.webView.customUserAgent)
-                                manualMediaUrl = ""
-                                showDetectedMediaSheet = false
-                                player.showToast("เริ่มดาวน์โหลดแล้ว!")
+                                startManualMediaDownload()
                             } label: {
                                 Text("โหลด")
                                     .font(.system(size: 12.5, weight: .bold))
@@ -434,10 +465,8 @@ struct WebBrowserTabView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
+                        pendingOpenDownloads = true
                         showDetectedMediaSheet = false
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            onOpenDownloads()
-                        }
                     } label: {
                         Label("คลัง Browser (\(downloadManager.items(for: .browser).count))", systemImage: "folder.fill")
                             .font(.system(size: 12, weight: .semibold))
@@ -451,5 +480,31 @@ struct WebBrowserTabView: View {
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func startManualMediaDownload() {
+        let u = manualMediaUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = URL(string: u),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            player.showToast("ลิงก์ไม่ถูกต้อง (ต้องขึ้นต้นด้วย http:// หรือ https://)")
+            return
+        }
+        let lower = u.lowercased()
+        let ext = lower.contains(".mp3") ? "MP3" : (lower.contains(".m4a") ? "M4A" : (lower.contains(".m3u8") ? "HLS" : "MP4"))
+        let baseName = parsed.deletingPathExtension().lastPathComponent
+        let cleanTitle = (baseName.isEmpty || baseName == "/") ? "Web Download" : baseName
+        let item = DetectedWebMedia(
+            id: u,
+            url: u,
+            title: cleanTitle,
+            ext: ext,
+            isHLS: ext == "HLS",
+            pageUrl: browser.currentUrl
+        )
+        downloadManager.downloadWebMedia(item, userAgent: browser.webView.customUserAgent)
+        manualMediaUrl = ""
+        showDetectedMediaSheet = false
+        player.showToast("เริ่มดาวน์โหลดแล้ว!")
     }
 }

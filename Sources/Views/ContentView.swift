@@ -8,19 +8,35 @@ private enum KongTab {
     case menu
 }
 
+private enum ActiveSheet: Identifiable, Equatable {
+    case nowPlaying
+    case downloads(DownloadSource)
+    case shield
+
+    var id: String {
+        switch self {
+        case .nowPlaying: return "nowPlaying"
+        case .downloads(let src): return "downloads_\(src.rawValue)"
+        case .shield: return "shield"
+        }
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var player: NativePlayerController
     @ObservedObject var playlistStore: PlaylistStore
     @ObservedObject var historyStore: HistoryStore
     @ObservedObject var downloadManager: DownloadManager
     @ObservedObject var settings: AppSettings
+    @ObservedObject var updater: AppUpdater
 
     @State private var activeTab: KongTab = .home
+    @State private var browserTabVisited = false
     @State private var showVolumePopup = false
     @State private var showBlackout = false
-    @State private var showShield = false
-    @State private var showDownloads = false
-    @State private var downloadsInitialTab: DownloadSource = .youtube
+    @State private var activeSheet: ActiveSheet? = nil
+    @State private var pendingSheet: ActiveSheet? = nil
+    @State private var pendingBlackout = false
 
     // YouTube Pure Dark + Gorilla Crimson Palette
     private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
@@ -35,12 +51,21 @@ struct ContentView: View {
     private let emeraldBorder = Color(red: 46/255, green: 130/255, blue: 74/255)
     private let textMuted = Color(red: 170/255, green: 170/255, blue: 170/255)
 
+    private func presentSheet(_ target: ActiveSheet) {
+        if activeSheet == nil {
+            activeSheet = target
+        } else if activeSheet != target {
+            pendingSheet = target
+            activeSheet = nil
+        }
+    }
+
     var body: some View {
         ZStack {
             bgDark.ignoresSafeArea()
 
-            // Keep WebView fallback alive off-screen only when active, full player minimized, and not on Browser tab
-            if player.activeEngine == .webFallback && !player.showFullPlayer && activeTab != .browser {
+            // Keep WebView fallback alive off-screen when active, full player minimized, and Browser tab hidden
+            if player.activeEngine == .webFallback && activeSheet != .nowPlaying && activeTab != .browser {
                 LiteWebViewRepresentable(webView: player.browser.webView)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
@@ -51,48 +76,57 @@ struct ContentView: View {
                 topBrandHeader
 
                 ZStack {
-                    if activeTab == .home {
-                        HomeFeedView(
-                            player: player,
-                            historyStore: historyStore,
-                            settings: settings
-                        )
-                    } else if activeTab == .browser {
+                    HomeFeedView(
+                        player: player,
+                        historyStore: historyStore,
+                        settings: settings
+                    )
+                    .opacity(activeTab == .home ? 1 : 0)
+                    .allowsHitTesting(activeTab == .home)
+
+                    if browserTabVisited || activeTab == .browser {
                         WebBrowserTabView(
                             player: player,
                             browser: player.browser,
                             downloadManager: downloadManager,
                             settings: settings,
-                            onOpenDownloads: {
-                                downloadsInitialTab = .browser
-                                showDownloads = true
-                            },
-                            onOpenShield: { showShield = true }
+                            isVisibleTab: activeTab == .browser,
+                            onOpenDownloads: { presentSheet(.downloads(.browser)) },
+                            onOpenShield: { presentSheet(.shield) }
                         )
-                    } else if activeTab == .radio {
-                        RadioNativeView(player: player)
-                    } else if activeTab == .library {
-                        PlaylistSheetView(
-                            player: player,
-                            playlistStore: playlistStore,
-                            settings: settings
-                        )
-                    } else if activeTab == .menu {
-                        ToolsSheetView(
-                            player: player,
-                            settings: settings,
-                            otaManager: player.otaManager,
-                            leakStore: player.leakStore,
-                            downloadManager: downloadManager,
-                            onStartBlackout: { showBlackout = true },
-                            onOpenShield: { showShield = true },
-                            onOpenDownloads: {
-                                downloadsInitialTab = .youtube
-                                showDownloads = true
-                            },
-                            onOpenBrowser: { activeTab = .browser }
-                        )
+                        .opacity(activeTab == .browser ? 1 : 0)
+                        .allowsHitTesting(activeTab == .browser)
                     }
+
+                    RadioNativeView(player: player)
+                        .opacity(activeTab == .radio ? 1 : 0)
+                        .allowsHitTesting(activeTab == .radio)
+
+                    PlaylistSheetView(
+                        player: player,
+                        playlistStore: playlistStore,
+                        settings: settings
+                    )
+                    .opacity(activeTab == .library ? 1 : 0)
+                    .allowsHitTesting(activeTab == .library)
+
+                    ToolsSheetView(
+                        player: player,
+                        settings: settings,
+                        otaManager: player.otaManager,
+                        leakStore: player.leakStore,
+                        downloadManager: downloadManager,
+                        updater: updater,
+                        onStartBlackout: { showBlackout = true },
+                        onOpenShield: { presentSheet(.shield) },
+                        onOpenDownloads: { presentSheet(.downloads(.youtube)) },
+                        onOpenBrowser: {
+                            browserTabVisited = true
+                            activeTab = .browser
+                        }
+                    )
+                    .opacity(activeTab == .menu ? 1 : 0)
+                    .allowsHitTesting(activeTab == .menu)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -133,32 +167,68 @@ struct ContentView: View {
                 .transition(.opacity)
             }
         }
-        .sheet(isPresented: $player.showFullPlayer) {
-            NowPlayingSheetView(
-                player: player,
-                settings: settings,
-                onStartBlackout: { showBlackout = true },
-                onOpenShield: { showShield = true },
-                onOpenDownloads: {
-                    downloadsInitialTab = .youtube
-                    showDownloads = true
+        .onChange(of: player.showFullPlayer) { wantOpen in
+            if wantOpen {
+                presentSheet(.nowPlaying)
+            } else if activeSheet == .nowPlaying {
+                activeSheet = nil
+            }
+        }
+        .onChange(of: activeTab) { tab in
+            if tab == .browser { browserTabVisited = true }
+        }
+        .sheet(item: $activeSheet, onDismiss: {
+            if player.showFullPlayer && pendingSheet != .nowPlaying {
+                player.showFullPlayer = false
+            }
+            if pendingBlackout {
+                pendingBlackout = false
+                showBlackout = true
+                return
+            }
+            if let next = pendingSheet {
+                pendingSheet = nil
+                if next == .nowPlaying {
+                    player.showFullPlayer = true
                 }
-            )
-        }
-        .sheet(isPresented: $showDownloads) {
-            DownloadsSheetView(
-                player: player,
-                downloadManager: downloadManager,
-                initialSource: downloadsInitialTab
-            )
-        }
-        .sheet(isPresented: $showShield) {
-            AdShieldView(
-                browser: player.browser,
-                settings: settings,
-                otaManager: player.otaManager,
-                leakStore: player.leakStore
-            )
+                activeSheet = next
+            }
+        }) { sheet in
+            switch sheet {
+            case .nowPlaying:
+                NowPlayingSheetView(
+                    player: player,
+                    settings: settings,
+                    onStartBlackout: {
+                        pendingBlackout = true
+                        activeSheet = nil
+                    },
+                    onOpenShield: {
+                        presentSheet(.shield)
+                    },
+                    onOpenDownloads: {
+                        presentSheet(.downloads(.youtube))
+                    }
+                )
+            case .downloads(let initialSrc):
+                DownloadsSheetView(
+                    player: player,
+                    downloadManager: downloadManager,
+                    initialSource: initialSrc,
+                    onRequestPlayVideo: { item in
+                        player.playDownloadedItem(item, openPlayer: false)
+                        presentSheet(.nowPlaying)
+                    }
+                )
+            case .shield:
+                AdShieldView(
+                    player: player,
+                    browser: player.browser,
+                    settings: settings,
+                    otaManager: player.otaManager,
+                    leakStore: player.leakStore
+                )
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -180,10 +250,12 @@ struct ContentView: View {
                         .font(.system(size: 16, weight: .heavy, design: .rounded))
                         .tracking(-0.3)
                         .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             HStack(spacing: 6) {
                 // 1-Tap Audio-Only <-> Video HD switch
@@ -203,11 +275,11 @@ struct ContentView: View {
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(settings.audioOnlyEco ? emeraldBorder : crimson, lineWidth: 1))
                 }
+                .accessibilityLabel(settings.audioOnlyEco ? "สลับเป็นโหมดวิดีโอ HD" : "สลับเป็นโหมดเสียงล้วน")
 
                 // Quick Downloads Button with active badge
                 Button {
-                    downloadsInitialTab = (activeTab == .browser) ? .browser : .youtube
-                    showDownloads = true
+                    presentSheet(.downloads((activeTab == .browser) ? .browser : .youtube))
                 } label: {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: "arrow.down.circle.fill")
@@ -228,6 +300,7 @@ struct ContentView: View {
                         }
                     }
                 }
+                .accessibilityLabel("ไฟล์ที่ดาวน์โหลด")
 
                 // OLED Blackout quick button
                 Button {
@@ -240,12 +313,12 @@ struct ContentView: View {
                         .foregroundColor(emeraldFg)
                         .clipShape(Circle())
                 }
+                .accessibilityLabel("เปิดโหมด OLED Blackout")
 
                 // 1% Fine Volume Slider Button
                 Button {
-                    if !showVolumePopup {
-                        let sysVol = AudioSessionManager.shared.currentSystemVolumePercent()
-                        if sysVol > 0 { settings.musicVolume = sysVol }
+                    if !showVolumePopup && !settings.mixWithGames {
+                        settings.musicVolume = AudioSessionManager.shared.currentSystemVolumePercent()
                     }
                     withAnimation(.easeOut(duration: 0.14)) {
                         showVolumePopup.toggle()
@@ -279,12 +352,13 @@ struct ContentView: View {
     private var floatingMiniPlayer: some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
+                let clampedProgress = player.playbackProgress.isFinite ? max(0, min(1, player.playbackProgress)) : 0
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.white.opacity(0.14))
                     Rectangle()
                         .fill(crimson)
-                        .frame(width: geo.size.width * CGFloat(player.playbackProgress))
-                        .animation(.linear(duration: 0.35), value: player.playbackProgress)
+                        .frame(width: geo.size.width * CGFloat(clampedProgress))
+                        .animation(.linear(duration: 0.35), value: clampedProgress)
                 }
             }
             .frame(height: 2.5)
@@ -340,25 +414,36 @@ struct ContentView: View {
                     Button { player.playPrevious() } label: {
                         Image(systemName: "backward.end.fill")
                             .font(.system(size: 14))
-                            .frame(width: 30, height: 34)
+                            .frame(width: 36, height: 40)
+                            .contentShape(Rectangle())
                             .foregroundColor(.white)
                     }
+                    .disabled(player.sourceKind == .none)
+                    .opacity(player.sourceKind == .none ? 0.35 : 1)
+                    .accessibilityLabel("เพลงก่อนหน้า")
 
                     Button { player.togglePlayPause() } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 15, weight: .bold))
-                            .frame(width: 36, height: 36)
+                            .frame(width: 38, height: 38)
                             .background(Color.white)
                             .foregroundColor(.black)
                             .clipShape(Circle())
                     }
+                    .disabled(player.sourceKind == .none)
+                    .opacity(player.sourceKind == .none ? 0.35 : 1)
+                    .accessibilityLabel(player.isPlaying ? "หยุดชั่วคราว" : "เล่น")
 
                     Button { player.playNext() } label: {
                         Image(systemName: "forward.end.fill")
                             .font(.system(size: 14))
-                            .frame(width: 30, height: 34)
+                            .frame(width: 36, height: 40)
+                            .contentShape(Rectangle())
                             .foregroundColor(.white)
                     }
+                    .disabled(player.sourceKind == .none)
+                    .opacity(player.sourceKind == .none ? 0.35 : 1)
+                    .accessibilityLabel("เพลงถัดไป")
                 }
             }
             .padding(.horizontal, 12)

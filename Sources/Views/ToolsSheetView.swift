@@ -6,14 +6,14 @@ struct ToolsSheetView: View {
     @ObservedObject var otaManager: OTAManager
     @ObservedObject var leakStore: UnblockedAdStore
     @ObservedObject var downloadManager: DownloadManager
+    @ObservedObject var updater: AppUpdater
     let onStartBlackout: () -> Void
     var onOpenShield: (() -> Void)? = nil
     var onOpenDownloads: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
-    var onReturnHome: (() -> Void)? = nil
 
-    @StateObject private var updater = AppUpdater()
     @State private var copiedSource = false
+    @State private var copyResetTask: Task<Void, Never>? = nil
 
     private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
     private let bgCard = Color(red: 24/255, green: 24/255, blue: 24/255)
@@ -161,9 +161,12 @@ struct ToolsSheetView: View {
                     actionCard(title: "เต็มจอ HD", icon: "arrow.up.left.and.arrow.down.right", bg: crimsonBg, fg: crimson) {
                         player.enterFullscreenVideo()
                     }
+                    .opacity(player.canUseVideoPresentation ? 1 : 0.45)
+
                     actionCard(title: "จอลอย PiP", icon: "pip.enter", bg: blueBg, fg: blueFg) {
                         player.togglePiP()
                     }
+                    .opacity(player.canUseVideoPresentation ? 1 : 0.45)
                     actionCard(title: "ล้างแคช", icon: "sparkles", bg: amberBg, fg: amberFg) {
                         player.cleanCache()
                     }
@@ -195,7 +198,7 @@ struct ToolsSheetView: View {
                             title: settings.hideYouTubeShorts ? "● ซ่อน Shorts" : "○ แสดงคลิปสั้นปกติ",
                             active: settings.hideYouTubeShorts,
                             bg: amberBg, fg: amberFg
-                        ) { settings.hideYouTubeShorts.toggle() }
+                        ) { player.toggleHideShorts() }
                     }
                 }
 
@@ -366,7 +369,10 @@ struct ToolsSheetView: View {
                         Button {
                             UIPasteboard.general.string = AppUpdater.sideStoreSourceUrl
                             copiedSource = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                            copyResetTask?.cancel()
+                            copyResetTask = Task {
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                guard !Task.isCancelled else { return }
                                 copiedSource = false
                             }
                         } label: {
@@ -463,7 +469,7 @@ struct ToolsSheetView: View {
     private func uaModeBtn(_ title: String, subtitle: String, mode: String) -> some View {
         let active = settings.userAgentMode == mode
         return Button {
-            player.browser.setUserAgentMode(mode)
+            player.setUserAgentMode(mode)
         } label: {
             VStack(spacing: 2) {
                 Text(title)

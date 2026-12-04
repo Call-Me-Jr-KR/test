@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AdShieldView: View {
+    @ObservedObject var player: NativePlayerController
     @ObservedObject var browser: WebBrowserStore
     @ObservedObject var settings: AppSettings
     @ObservedObject var otaManager: OTAManager
@@ -33,6 +34,7 @@ struct AdShieldView: View {
         switch settings.shieldLevel {
         case "nuclear": return "NUCLEAR ZERO-AD"
         case "standard": return "STANDARD SHIELD"
+        case "custom": return "CUSTOM SHIELD"
         default: return "AGGRESSIVE SHIELD"
         }
     }
@@ -68,12 +70,18 @@ struct AdShieldView: View {
             }
             .onAppear {
                 exportReportURL = leakStore.leaks.isEmpty ? nil : leakStore.exportReportFileURL()
-                withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) {
-                    pulse = true
-                }
+                pulse = true
             }
             .onChange(of: leakStore.leaks) { _ in
                 exportReportURL = leakStore.leaks.isEmpty ? nil : leakStore.exportReportFileURL()
+            }
+            .onChange(of: settings.adBlockEnabled) { enabled in
+                pulse = false
+                if enabled {
+                    DispatchQueue.main.async {
+                        pulse = true
+                    }
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -93,6 +101,7 @@ struct AdShieldView: View {
                         Circle()
                             .stroke(activeColor.opacity(pulse ? 0.12 : 0.45), lineWidth: 2)
                             .frame(width: pulse ? 132 : 108, height: pulse ? 132 : 108)
+                            .animation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true), value: pulse)
 
                         Circle()
                             .fill(activeColor.opacity(0.14))
@@ -211,7 +220,7 @@ struct AdShieldView: View {
                 }
                 Spacer()
                 Button {
-                    Task { await browser.syncOTAAndReload() }
+                    Task { await player.syncOTAAndReload() }
                 } label: {
                     HStack(spacing: 5) {
                         if otaManager.isUpdating {
@@ -404,7 +413,7 @@ struct AdShieldView: View {
                     subtitle: "ตัดโฆษณาจาก JSON/API ก่อนเล่น + ข้ามอัตโนมัติ 16x",
                     binding: Binding(
                         get: { settings.ytDeepPruner },
-                        set: { settings.ytDeepPruner = $0; browser.applyShieldChanges() }
+                        set: { settings.ytDeepPruner = $0; settings.markCustomShieldLevelIfNeeded(); browser.applyShieldChanges() }
                     )
                 )
                 Divider().background(border)
@@ -416,7 +425,7 @@ struct AdShieldView: View {
                     subtitle: "ลบหน้าต่างแจ้งเตือนบังคับปิด AdBlock บน YouTube",
                     binding: Binding(
                         get: { settings.antiAdBlockKiller },
-                        set: { settings.antiAdBlockKiller = $0; browser.applyShieldChanges() }
+                        set: { settings.antiAdBlockKiller = $0; settings.markCustomShieldLevelIfNeeded(); browser.applyShieldChanges() }
                     )
                 )
                 Divider().background(border)
@@ -428,7 +437,7 @@ struct AdShieldView: View {
                     subtitle: "บล็อกตัวติดตาม 80+ เครือข่ายระดับ WebKit C++",
                     binding: Binding(
                         get: { settings.trackerShield },
-                        set: { settings.trackerShield = $0; browser.applyShieldChanges() }
+                        set: { settings.trackerShield = $0; settings.markCustomShieldLevelIfNeeded(); browser.applyShieldChanges() }
                     )
                 )
                 Divider().background(border)
@@ -440,7 +449,7 @@ struct AdShieldView: View {
                     subtitle: "บล็อกป๊อปอัปโฆษณา แบนเนอร์ Premium และแถบ Cookie",
                     binding: Binding(
                         get: { settings.annoyanceBlocker },
-                        set: { settings.annoyanceBlocker = $0; browser.applyShieldChanges() }
+                        set: { settings.annoyanceBlocker = $0; settings.markCustomShieldLevelIfNeeded(); browser.applyShieldChanges() }
                     )
                 )
                 Divider().background(border)
@@ -452,7 +461,7 @@ struct AdShieldView: View {
                     subtitle: "ตัดคลิปสั้น Shorts ออก โฟกัสเฉพาะเพลงและวิดีโอยาว",
                     binding: Binding(
                         get: { settings.hideYouTubeShorts },
-                        set: { settings.hideYouTubeShorts = $0; browser.applyShieldChanges() }
+                        set: { settings.hideYouTubeShorts = $0; settings.markCustomShieldLevelIfNeeded(); browser.applyShieldChanges() }
                     )
                 )
             }
@@ -502,6 +511,13 @@ struct AdShieldView: View {
                         .foregroundColor(.white)
                         .textInputAutocapitalization(.never)
                         .disableAutocorrection(true)
+                        .keyboardType(.URL)
+                        .submitLabel(.done)
+                        .onSubmit {
+                            if browser.addCustomBlockedDomain(newDomainText) {
+                                newDomainText = ""
+                            }
+                        }
                         .padding(.horizontal, 10)
                         .frame(height: 36)
                         .background(bgDark)
@@ -509,8 +525,9 @@ struct AdShieldView: View {
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(border, lineWidth: 1))
 
                     Button {
-                        browser.addCustomBlockedDomain(newDomainText)
-                        newDomainText = ""
+                        if browser.addCustomBlockedDomain(newDomainText) {
+                            newDomainText = ""
+                        }
                     } label: {
                         Text("+ บล็อก")
                             .font(.system(size: 12, weight: .bold))
@@ -542,6 +559,36 @@ struct AdShieldView: View {
                                 .padding(.vertical, 5)
                                 .background(bgChip)
                                 .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+
+                if !settings.customHiddenSelectors.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("ตัวซ่อนโฆษณา CSS ที่กดบล็อกเอง (\(settings.customHiddenSelectors.count))")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.gray)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(settings.customHiddenSelectors, id: \.self) { sel in
+                                    HStack(spacing: 5) {
+                                        Text(sel)
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundColor(amber)
+                                        Button {
+                                            browser.removeCustomHiddenSelector(sel)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 12))
+                                                .foregroundColor(.gray)
+                                        }
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(bgChip)
+                                    .clipShape(Capsule())
+                                }
                             }
                         }
                     }

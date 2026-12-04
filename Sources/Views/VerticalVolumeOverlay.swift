@@ -35,6 +35,8 @@ struct VerticalVolumeOverlay: View {
                         .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
+                .disabled(settings.musicVolume >= 100)
+                .opacity(settings.musicVolume >= 100 ? 0.45 : 1)
 
                 GeometryReader { geo in
                     let h = geo.size.height
@@ -80,7 +82,7 @@ struct VerticalVolumeOverlay: View {
                                 let clampedY = max(pad, min(h - pad, value.location.y))
                                 let newRatio = 1.0 - ((clampedY - pad) / usable)
                                 let pct = Int((newRatio * 100.0).rounded())
-                                if pct != settings.musicVolume || settings.isMuted {
+                                if pct != settings.musicVolume || (settings.isMuted && pct > 0) {
                                     player.setVolumeExact(pct)
                                 }
                             }
@@ -98,6 +100,8 @@ struct VerticalVolumeOverlay: View {
                         .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
+                .disabled(settings.musicVolume <= 0)
+                .opacity(settings.musicVolume <= 0 ? 0.45 : 1)
 
                 Button {
                     player.toggleMute()

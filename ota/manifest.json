@@ -1,11 +1,10 @@
 {
-  "version": "1.0.1",
-  "updatedAt": "2026-12-04T00:35:00Z",
-  "notes": "KONG SHIELD OTA Pack v1.0.1 — Fix end-of-track stalling & background playback transitions",
+  "version": "1.0.2",
+  "updatedAt": "2026-12-04T07:00:00Z",
+  "notes": "KONG SHIELD OTA Pack v1.0.2 — Fix WebKit Content Blocker regex, clientId schema & scoped patch script",
   "files": {
     "rules": "ota/shield-rules.json",
     "patchJs": "ota/kong-patch.js",
-    "config": "ota/config.json",
-    "radioHtml": "ota/litetune-radio.html"
+    "config": "ota/config.json"
   }
 }
