@@ -90,11 +90,65 @@ enum EcoUserScripts {
           let userPaused = false;
           const boundMedia = new WeakSet();
           const reportedLeaks = new Set();
+          const reportedMediaUrls = new Set();
 
           function postToNative(payload) {
             try {
               if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.litetune) {
                 window.webkit.messageHandlers.litetune.postMessage(payload);
+              }
+            } catch {}
+          }
+
+          function sniffMediaUrl(rawUrl) {
+            try {
+              if (typeof rawUrl !== 'string' || !rawUrl.startsWith('http')) return;
+              const lower = rawUrl.toLowerCase();
+              // Skip ad domains & YouTube raw MSE range chunks (YouTube pages use native extractor directly)
+              if (lower.includes('googlevideo.com') || lower.includes('doubleclick.net') ||
+                  lower.includes('googlesyndication') || lower.includes('/pagead/') ||
+                  lower.includes('.ts?') || lower.endsWith('.ts') || lower.includes('seg-')) return;
+
+              const cleanPath = lower.split('?')[0].split('#')[0];
+              let ext = '';
+              let isHLS = false;
+              if (cleanPath.endsWith('.mp4') || lower.includes('mime=video%2fmp4') || lower.includes('.mp4?')) {
+                ext = 'MP4';
+              } else if (cleanPath.endsWith('.m3u8') || lower.includes('.m3u8?')) {
+                ext = 'HLS';
+                isHLS = true;
+              } else if (cleanPath.endsWith('.mp3') || lower.includes('.mp3?')) {
+                ext = 'MP3';
+              } else if (cleanPath.endsWith('.m4a') || lower.includes('.m4a?')) {
+                ext = 'M4A';
+              } else if (cleanPath.endsWith('.mov') || lower.includes('.mov?')) {
+                ext = 'MOV';
+              } else if (cleanPath.endsWith('.webm') || lower.includes('.webm?')) {
+                ext = 'WEBM';
+              }
+              if (!ext) return;
+
+              if (reportedMediaUrls.has(rawUrl)) return;
+              reportedMediaUrls.add(rawUrl);
+              if (reportedMediaUrls.size > 40) reportedMediaUrls.clear();
+
+              postToNative({
+                type: 'mediaDetected',
+                url: rawUrl,
+                ext,
+                isHLS,
+                title: (document.title || location.hostname || 'Web Video').trim().slice(0, 80),
+                pageUrl: location.href || ''
+              });
+            } catch {}
+          }
+
+          function sniffDomMedia() {
+            try {
+              const nodes = document.querySelectorAll('video, audio, video source, audio source');
+              for (const el of nodes) {
+                const src = el.currentSrc || el.src || el.getAttribute('src') || '';
+                if (src) sniffMediaUrl(src);
               }
             } catch {}
           }
@@ -239,6 +293,7 @@ enum EcoUserScripts {
             window.fetch = async function(input, init) {
               const cfg = window.__ltConfig;
               const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+              if (url) sniffMediaUrl(url);
               if (cfg && cfg.adBlock && url) {
                 // Return valid empty JSON 200 OK for ad-break / midroll checks so YouTube never stalls waiting on a network error
                 if (url.includes('/get_midroll_info') || url.includes('/youtubei/v1/ad_break')) {
@@ -289,6 +344,7 @@ enum EcoUserScripts {
             const origXhrSend = XMLHttpRequest.prototype.send;
             XMLHttpRequest.prototype.open = function(method, url) {
               this.__ltUrl = typeof url === 'string' ? url : '';
+              if (this.__ltUrl) sniffMediaUrl(this.__ltUrl);
               return origXhrOpen.apply(this, arguments);
             };
             XMLHttpRequest.prototype.send = function() {
@@ -1047,6 +1103,7 @@ enum EcoUserScripts {
             applyAudioAndSpeed();
             bindMediaEvents();
             reportState();
+            sniffDomMedia();
           }, 450);
 
           setInterval(() => {

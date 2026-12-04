@@ -29,6 +29,8 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UIBackgroundModes:
           - audio
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}
         NSAppTransportSecurity:

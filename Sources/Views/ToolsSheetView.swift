@@ -5,8 +5,11 @@ struct ToolsSheetView: View {
     @ObservedObject var settings: AppSettings
     @ObservedObject var otaManager: OTAManager
     @ObservedObject var leakStore: UnblockedAdStore
+    @ObservedObject var downloadManager: DownloadManager
     let onStartBlackout: () -> Void
     var onOpenShield: (() -> Void)? = nil
+    var onOpenDownloads: (() -> Void)? = nil
+    var onOpenBrowser: (() -> Void)? = nil
     var onReturnHome: (() -> Void)? = nil
 
     @StateObject private var updater = AppUpdater()
@@ -95,6 +98,59 @@ struct ToolsSheetView: View {
                         RoundedRectangle(cornerRadius: 14)
                             .stroke(settings.adBlockEnabled ? emeraldFg.opacity(0.4) : border, lineWidth: 1)
                     )
+                }
+
+                // Downloads & Web Video Browser Quick Entry Cards
+                HStack(spacing: 10) {
+                    Button {
+                        onOpenDownloads?()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundColor(crimson)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("ไฟล์ที่ดาวน์โหลด")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(.white)
+                                Text(downloadManager.activeDownloads.isEmpty
+                                     ? "\(downloadManager.downloadedItems.count) ไฟล์ (M4A/MP3/MP4)"
+                                     : "กำลังโหลด \(downloadManager.activeDownloads.count) ไฟล์...")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(downloadManager.activeDownloads.isEmpty ? .gray : emeraldFg)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .padding(11)
+                        .background(bgCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(crimson.opacity(0.35), lineWidth: 1))
+                    }
+
+                    Button {
+                        onOpenBrowser?()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "safari.fill")
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundColor(blueFg)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("เว็บเบราว์เซอร์")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(.white)
+                                Text("เปิดเว็บ & โหลดวิดีโอ")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(.gray)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .padding(11)
+                        .background(bgCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(blueFg.opacity(0.35), lineWidth: 1))
+                    }
                 }
 
                 // Quick Action Cards: OLED Blackout / Fullscreen Video / PiP / Clean Cache

@@ -477,6 +477,20 @@ struct HomeFeedView: View {
                     } label: {
                         Label("บันทึกเข้าเพลย์ลิสต์", systemImage: "heart.fill")
                     }
+
+                    Divider()
+
+                    Button {
+                        player.downloadVideoAudio(video)
+                    } label: {
+                        Label("ดาวน์โหลดเสียง (M4A)", systemImage: "arrow.down.circle")
+                    }
+
+                    Button {
+                        player.downloadVideoMP4(video)
+                    } label: {
+                        Label("ดาวน์โหลดวิดีโอ (MP4)", systemImage: "film")
+                    }
                 }
             } label: {
                 Image(systemName: "ellipsis")

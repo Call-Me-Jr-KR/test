@@ -314,6 +314,46 @@ enum YouTubeNativeService {
         return nil
     }
 
+    /// Prefers a client that returns a direct downloadable muxed MP4 file (e.g. ANDROID_VR)
+    /// so iOS URLSession can download MP4 directly without HLS transcoding.
+    static func extractDirectMP4Stream(
+        videoId: String,
+        otaClients: [OTAInnertubeClient]? = nil
+    ) async -> ExtractedStream? {
+        var orderedClients = builtInClients.sorted { lhs, rhs in
+            if lhs.name == "ANDROID_VR" { return true }
+            if rhs.name == "ANDROID_VR" { return false }
+            return false
+        }
+        for c in (otaClients ?? []) where !c.clientName.isEmpty && !c.clientVersion.isEmpty {
+            var extras: [String: Any] = [:]
+            if let make = c.deviceMake { extras["deviceMake"] = make }
+            if let model = c.deviceModel { extras["deviceModel"] = model }
+            if let os = c.osName { extras["osName"] = os }
+            if let osVer = c.osVersion { extras["osVersion"] = osVer }
+            if let sdk = c.androidSdkVersion { extras["androidSdkVersion"] = sdk }
+            orderedClients.append(
+                InnertubeClientSpec(
+                    name: c.clientName,
+                    version: c.clientVersion,
+                    userAgent: c.userAgent ?? webUA,
+                    extraClientFields: extras
+                )
+            )
+        }
+
+        var fallback: ExtractedStream? = nil
+        for spec in orderedClients {
+            if let extracted = await requestPlayerStream(videoId: videoId, spec: spec) {
+                if extracted.muxedVideoUrl != nil {
+                    return extracted
+                }
+                if fallback == nil { fallback = extracted }
+            }
+        }
+        return fallback
+    }
+
     private static func requestPlayerStream(videoId: String, spec: InnertubeClientSpec) async -> ExtractedStream? {
         var clientDict: [String: Any] = [
             "clientName": spec.name,

@@ -2,6 +2,7 @@ import SwiftUI
 
 private enum KongTab {
     case home
+    case browser
     case radio
     case library
     case menu
@@ -11,12 +12,14 @@ struct ContentView: View {
     @ObservedObject var player: NativePlayerController
     @ObservedObject var playlistStore: PlaylistStore
     @ObservedObject var historyStore: HistoryStore
+    @ObservedObject var downloadManager: DownloadManager
     @ObservedObject var settings: AppSettings
 
     @State private var activeTab: KongTab = .home
     @State private var showVolumePopup = false
     @State private var showBlackout = false
     @State private var showShield = false
+    @State private var showDownloads = false
 
     // YouTube Pure Dark + Gorilla Crimson Palette
     private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
@@ -35,8 +38,8 @@ struct ContentView: View {
         ZStack {
             bgDark.ignoresSafeArea()
 
-            // Keep WebView fallback alive off-screen only when active and full player is minimized
-            if player.activeEngine == .webFallback && !player.showFullPlayer {
+            // Keep WebView fallback alive off-screen only when active, full player minimized, and not on Browser tab
+            if player.activeEngine == .webFallback && !player.showFullPlayer && activeTab != .browser {
                 LiteWebViewRepresentable(webView: player.browser.webView)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
@@ -53,6 +56,15 @@ struct ContentView: View {
                             historyStore: historyStore,
                             settings: settings
                         )
+                    } else if activeTab == .browser {
+                        WebBrowserTabView(
+                            player: player,
+                            browser: player.browser,
+                            downloadManager: downloadManager,
+                            settings: settings,
+                            onOpenDownloads: { showDownloads = true },
+                            onOpenShield: { showShield = true }
+                        )
                     } else if activeTab == .radio {
                         RadioNativeView(player: player)
                     } else if activeTab == .library {
@@ -67,8 +79,11 @@ struct ContentView: View {
                             settings: settings,
                             otaManager: player.otaManager,
                             leakStore: player.leakStore,
+                            downloadManager: downloadManager,
                             onStartBlackout: { showBlackout = true },
-                            onOpenShield: { showShield = true }
+                            onOpenShield: { showShield = true },
+                            onOpenDownloads: { showDownloads = true },
+                            onOpenBrowser: { activeTab = .browser }
                         )
                     }
                 }
@@ -116,7 +131,14 @@ struct ContentView: View {
                 player: player,
                 settings: settings,
                 onStartBlackout: { showBlackout = true },
-                onOpenShield: { showShield = true }
+                onOpenShield: { showShield = true },
+                onOpenDownloads: { showDownloads = true }
+            )
+        }
+        .sheet(isPresented: $showDownloads) {
+            DownloadsSheetView(
+                player: player,
+                downloadManager: downloadManager
             )
         }
         .sheet(isPresented: $showShield) {
@@ -171,6 +193,30 @@ struct ContentView: View {
                     .overlay(Capsule().stroke(settings.audioOnlyEco ? emeraldBorder : crimson, lineWidth: 1))
                 }
 
+                // Quick Downloads Button with active badge
+                Button {
+                    showDownloads = true
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 14))
+                            .frame(width: 32, height: 32)
+                            .background(bgIcon)
+                            .foregroundColor(downloadManager.activeDownloads.isEmpty ? .white : crimson)
+                            .clipShape(Circle())
+
+                        if !downloadManager.activeDownloads.isEmpty {
+                            Text("\(downloadManager.activeDownloads.count)")
+                                .font(.system(size: 8.5, weight: .heavy))
+                                .padding(.horizontal, 4)
+                                .background(crimson)
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                                .offset(x: 3, y: -3)
+                        }
+                    }
+                }
+
                 // OLED Blackout quick button
                 Button {
                     showBlackout = true
@@ -200,7 +246,7 @@ struct ContentView: View {
                             .font(.system(size: 11.5, weight: .semibold))
                             .monospacedDigit()
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .frame(height: 32)
                     .background(settings.isMuted ? crimsonBg : bgIcon)
                     .foregroundColor(settings.isMuted ? crimson : .white)
@@ -220,7 +266,6 @@ struct ContentView: View {
 
     private var floatingMiniPlayer: some View {
         VStack(spacing: 0) {
-            // Live Crimson Progress Bar
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Rectangle().fill(Color.white.opacity(0.14))
@@ -321,12 +366,15 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 4-Tab Bottom Bar
+    // MARK: - 5-Tab Bottom Bar (Home / Browser / Radio / Library / Menu)
 
     private var youtubeBottomTabBar: some View {
         HStack(spacing: 0) {
             tabBarItem(.home, title: "Home", icon: "house.fill", inactiveIcon: "house") {
                 activeTab = .home
+            }
+            tabBarItem(.browser, title: "Browser", icon: "safari.fill", inactiveIcon: "safari") {
+                activeTab = .browser
             }
             tabBarItem(.radio, title: "Radio", icon: "dot.radiowaves.left.and.right", inactiveIcon: "dot.radiowaves.left.and.right") {
                 activeTab = .radio
@@ -357,7 +405,7 @@ struct ContentView: View {
         return Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: selected ? icon : inactiveIcon)
-                    .font(.system(size: 18, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 17, weight: selected ? .semibold : .regular))
                 Text(title)
                     .font(.system(size: 10, weight: selected ? .semibold : .regular))
             }

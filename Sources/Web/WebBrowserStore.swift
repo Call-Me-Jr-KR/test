@@ -44,9 +44,10 @@ final class WebBrowserStore: NSObject, ObservableObject {
     @Published var sleepAtEndOfTrack: Bool = false
     private var sleepTimer: Timer? = nil
 
-    // KONG SHIELD Live Telemetry
+    // KONG SHIELD Live Telemetry & Webpage Media Sniffer
     @Published var sessionBlockedCount: Int = 0
     @Published var recentShieldLogs: [ShieldLogEntry] = []
+    @Published var detectedWebMedia: [DetectedWebMedia] = []
 
     private var adBlockRuleList: WKContentRuleList?
     private var noImagesRuleList: WKContentRuleList?
@@ -521,6 +522,31 @@ final class WebBrowserStore: NSObject, ObservableObject {
         showToast("Mode: \(label)")
     }
 
+    func navigateWebBrowser(_ rawInput: String) {
+        let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty else { return }
+
+        detectedWebMedia.removeAll()
+        if input.lowercased().hasPrefix("http://") || input.lowercased().hasPrefix("https://"),
+           let url = URL(string: input) {
+            applyUserAgent(for: url)
+            webView.load(URLRequest(url: url))
+            return
+        }
+
+        if !input.contains(" "), input.contains("."), let url = URL(string: "https://\(input)") {
+            applyUserAgent(for: url)
+            webView.load(URLRequest(url: url))
+            return
+        }
+
+        let encoded = input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? input
+        if let searchUrl = URL(string: "https://www.google.com/search?q=\(encoded)") {
+            applyUserAgent(for: searchUrl)
+            webView.load(URLRequest(url: searchUrl))
+        }
+    }
+
     func navigateSmart(_ rawInput: String, resetPlaylist: Bool = true) {
         let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
@@ -893,6 +919,29 @@ extension WebBrowserStore: WKScriptMessageHandler {
                     domain: domain,
                     sampleText: sample
                 )
+            } else if type == "mediaDetected" {
+                let url = (dict["url"] as? String) ?? ""
+                guard !url.isEmpty else { return }
+                let ext = (dict["ext"] as? String) ?? "MP4"
+                let isHLS = (dict["isHLS"] as? Bool) ?? false
+                let title = (dict["title"] as? String) ?? "Web Video"
+                let pageUrl = (dict["pageUrl"] as? String) ?? self.currentUrl
+                if !self.detectedWebMedia.contains(where: { $0.url == url }) {
+                    self.detectedWebMedia.insert(
+                        DetectedWebMedia(
+                            id: url,
+                            url: url,
+                            title: title.isEmpty ? "Web Video" : title,
+                            ext: ext,
+                            isHLS: isHLS,
+                            pageUrl: pageUrl
+                        ),
+                        at: 0
+                    )
+                    if self.detectedWebMedia.count > 25 {
+                        self.detectedWebMedia.removeLast(self.detectedWebMedia.count - 25)
+                    }
+                }
             } else if type == "trackEnded" {
                 if self.isWebFallbackActive {
                     if let handler = self.onWebTrackEnded {
@@ -933,6 +982,12 @@ extension WebBrowserStore: WKNavigationDelegate {
             }
         }
         decisionHandler(.allow, preferences)
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        Task { @MainActor in
+            self.detectedWebMedia.removeAll()
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

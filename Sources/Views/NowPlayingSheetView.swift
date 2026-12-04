@@ -5,6 +5,7 @@ struct NowPlayingSheetView: View {
     @ObservedObject var settings: AppSettings
     let onStartBlackout: () -> Void
     let onOpenShield: () -> Void
+    var onOpenDownloads: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var isDraggingSlider = false
@@ -139,7 +140,7 @@ struct NowPlayingSheetView: View {
                     .frame(height: 230)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(crimson.opacity(0.45), lineWidth: 1))
-            } else if !settings.audioOnlyEco && player.sourceKind == .youtube {
+            } else if (!settings.audioOnlyEco && player.sourceKind == .youtube) || player.isPlayingOfflineVideo {
                 NativeVideoPlayerView(player: player.avPlayer)
                     .frame(height: 230)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -353,6 +354,21 @@ struct NowPlayingSheetView: View {
                             player.toggleAudioOnly()
                         }
                         showNativeFullscreen = true
+                    }
+
+                    quickChip(title: "โหลดเสียง", icon: "arrow.down.circle", active: false) {
+                        player.downloadCurrentAudio()
+                    }
+
+                    quickChip(title: "โหลด MP4", icon: "film", active: false) {
+                        player.downloadCurrentVideo()
+                    }
+                }
+
+                quickChip(title: "ไฟล์โหลด", icon: "folder.fill", active: false) {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        onOpenDownloads?()
                     }
                 }
 

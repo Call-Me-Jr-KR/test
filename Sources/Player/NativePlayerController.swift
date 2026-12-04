@@ -29,10 +29,12 @@ final class NativePlayerController: ObservableObject {
     let playlistStore: PlaylistStore
     let historyStore: HistoryStore
     let browser: WebBrowserStore
+    let downloadManager: DownloadManager
     let avPlayer: AVPlayer
 
     @Published var activeEngine: PlaybackEngine = .nativeAVPlayer
     @Published var sourceKind: PlaybackSourceKind = .none
+    @Published var isPlayingOfflineVideo: Bool = false
     @Published var currentVideo: YouTubeVideoItem? = nil
     @Published var currentStream: ExtractedStream? = nil
     @Published var currentRadioStation: RadioStation? = nil
@@ -110,12 +112,14 @@ final class NativePlayerController: ObservableObject {
         settings: AppSettings,
         playlistStore: PlaylistStore,
         historyStore: HistoryStore,
-        browser: WebBrowserStore
+        browser: WebBrowserStore,
+        downloadManager: DownloadManager
     ) {
         self.settings = settings
         self.playlistStore = playlistStore
         self.historyStore = historyStore
         self.browser = browser
+        self.downloadManager = downloadManager
 
         let player = AVPlayer()
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
@@ -280,6 +284,7 @@ final class NativePlayerController: ObservableObject {
 
         fallbackAttemptedForVideoId = nil
         userExplicitlyPaused = false
+        isPlayingOfflineVideo = false
         sourceKind = .youtube
         currentVideo = video
         currentRadioStation = nil
@@ -625,6 +630,7 @@ final class NativePlayerController: ObservableObject {
         playlistPlaybackActive = false
         activeEngine = .nativeAVPlayer
         sourceKind = .localFile
+        isPlayingOfflineVideo = false
         currentLocalIndex = index
         currentVideo = nil
         currentStream = nil
@@ -648,6 +654,76 @@ final class NativePlayerController: ObservableObject {
         avPlayer.isMuted = settings.isMuted
         avPlayer.playImmediately(atRate: Float(settings.playbackSpeed))
         publishNowPlaying()
+    }
+
+    // MARK: - Offline Downloaded Media Playback & Download Shortcuts
+
+    func playDownloadedItem(_ item: DownloadedMediaItem) {
+        let url = downloadManager.fileURL(for: item)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            showToast("ไม่พบไฟล์ในเครื่องแล้ว")
+            return
+        }
+        loadTask?.cancel()
+        browser.stopAndIdle()
+
+        playlistPlaybackActive = false
+        userExplicitlyPaused = false
+        activeEngine = .nativeAVPlayer
+        sourceKind = .localFile
+        isPlayingOfflineVideo = item.isVideo
+        currentVideo = nil
+        currentStream = nil
+        currentRadioStation = nil
+        currentTrackUrl = url.absoluteString
+        nowPlayingTitle = item.title
+        nowPlayingSubtitle = "ไฟล์ออฟไลน์ (\(item.format) • \(item.formattedSize))"
+        nowPlayingThumbnailUrl = item.thumbnailUrl
+        currentTime = 0
+        duration = 0
+        playbackProgress = 0
+
+        let avItem = AVPlayerItem(url: url)
+        observePlayerItemStatus(avItem, videoForFallback: nil)
+
+        AudioSessionManager.shared.ensureSessionActive()
+        avPlayer.replaceCurrentItem(with: avItem)
+        avPlayer.defaultRate = Float(settings.playbackSpeed)
+        avPlayer.volume = Float(max(0, min(100, settings.musicVolume))) / 100.0
+        avPlayer.isMuted = settings.isMuted
+        avPlayer.preventsDisplaySleepDuringVideoPlayback = item.isVideo
+        avPlayer.playImmediately(atRate: Float(settings.playbackSpeed))
+        publishNowPlaying()
+
+        if item.isVideo {
+            showFullPlayer = true
+        }
+    }
+
+    func downloadVideoAudio(_ video: YouTubeVideoItem) {
+        downloadManager.downloadYouTubeAudio(video: video, otaClients: otaManager.loadConfig()?.innertubeClients)
+        showToast("เริ่มดาวน์โหลดเสียง (M4A): \(video.title.prefix(24))")
+    }
+
+    func downloadVideoMP4(_ video: YouTubeVideoItem) {
+        downloadManager.downloadYouTubeVideo(video: video, otaClients: otaManager.loadConfig()?.innertubeClients)
+        showToast("เริ่มดาวน์โหลดวิดีโอ (MP4): \(video.title.prefix(24))")
+    }
+
+    func downloadCurrentAudio() {
+        guard let video = currentVideo else {
+            showToast("รองรับดาวน์โหลดเสียงสำหรับวิดีโอ YouTube")
+            return
+        }
+        downloadVideoAudio(video)
+    }
+
+    func downloadCurrentVideo() {
+        guard let video = currentVideo else {
+            showToast("รองรับดาวน์โหลด MP4 สำหรับวิดีโอ YouTube")
+            return
+        }
+        downloadVideoMP4(video)
     }
 
     // MARK: - Playback Controls
