@@ -18,7 +18,7 @@
   - โหมด **Audio-Only** ดึงสตรีมเสียง **M4A / AAC 128kbps ล้วน** ไม่โหลดภาพวิดีโอ ประหยัดแบตและเน็ตสูงสุด
   - โหมด **Video HD** เล่นสตรีม **HLS HD** ผ่าน `AVPlayerViewController` รองรับ **Picture-in-Picture (PiP)**, **Fullscreen HD**, และ **AirPlay** แบบ Native แท้
   - สลับ **`Audio-Only ↔ Video HD`** ได้ใน 1 แตะ โดยเล่นต่อจากวินาทีเดิมทันที
-  - **Auto-Fallback:** หากวิดีโอใดไม่สามารถดึงสตรีมตรงได้ (หรือเปิดลิงก์เว็บอื่น เช่น SoundCloud) แอปจะสลับไปเล่นผ่าน `WKWebView + KONG SHIELD` ให้อัตโนมัติ และปิด `WKWebView` ให้ idle เมื่อกลับมาใช้ `AVPlayer` เพื่อประหยัด RAM
+  - **Auto-Fallback (Clean Player Mode):** หากวิดีโอใดไม่สามารถดึงสตรีมตรงได้ (หรือเปิดลิงก์เว็บอื่น เช่น SoundCloud) แอปจะสลับไปเล่นผ่าน `WKWebView + KONG SHIELD` แบบเต็มกรอบวิดีโอล้วน (ซ่อนแถบ YouTube ด้านบน / ปุ่ม `เปิดแอป` / ปุ่ม `แตะเพื่อเปิดเสียง` / ชื่อคลิปซ้ำด้านล่าง และเปิดเสียงให้อัตโนมัติ) พร้อมใช้ `AVURLAssetHTTPUserAgentKey` มาตรฐาน iOS 16+ เพื่อให้ Native `AVPlayer` เล่นเสียง M4A ได้เสถียรบน iOS เวอร์ชันล่าสุด
   - เพิ่มหน้าตัวเล่นเต็มจอ (`NowPlayingSheetView`) แสดงแถบเลื่อนเวลา (Seek), ปุ่ม Shuffle/Repeat/Speed/GameMix/OLED Blackout และรายการ **Up Next** ด้านล่าง
 
 - **หน้าวิทยุและไฟล์เพลงในเครื่องแบบ Native (`RadioNativeView.swift`)**

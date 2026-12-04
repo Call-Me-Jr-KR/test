@@ -15,7 +15,8 @@ enum EcoUserScripts {
         volume: Int,
         muted: Bool,
         speed: Double,
-        playlistActive: Bool
+        playlistActive: Bool,
+        cleanPlayerMode: Bool = false
     ) -> String {
         let a = audioOnly ? "true" : "false"
         let b = adBlock ? "true" : "false"
@@ -27,6 +28,7 @@ enum EcoUserScripts {
         let leak = leakDetector ? "true" : "false"
         let m = muted ? "true" : "false"
         let p = playlistActive ? "true" : "false"
+        let cpm = cleanPlayerMode ? "true" : "false"
         let v = max(0, min(100, volume))
         let s = String(format: "%.2f", max(0.5, min(2.0, speed)))
 
@@ -74,7 +76,8 @@ enum EcoUserScripts {
             volume: \(v),
             muted: \(m),
             speed: \(s),
-            playlistActive: \(p)
+            playlistActive: \(p),
+            cleanPlayerMode: \(cpm)
           };
 
           let wasMutedBeforeAd = false;
@@ -436,6 +439,79 @@ enum EcoUserScripts {
               }
             `;
 
+            // Auto-hide YouTube's annoying white "Tap to unmute" ("แตะเพื่อเปิดเสียง") box when app isn't muted
+            if (!cfg.muted) {
+              css += `
+                .ytp-unmute,
+                button.ytp-unmute,
+                .ytp-unmute-inner {
+                  display: none !important;
+                  opacity: 0 !important;
+                  pointer-events: none !important;
+                }
+              `;
+            }
+
+            // Clean Theater / Player-Only Mode (when embedded inside NowPlayingSheetView):
+            // Removes YouTube mobile header ("YouTube / Search / เปิดแอป") and duplicate title/metadata below video
+            if (cfg.cleanPlayerMode && isYT) {
+              css += `
+                ytm-mobile-topbar-renderer,
+                .mobile-topbar-header,
+                #header-bar,
+                ytd-masthead,
+                #masthead-container,
+                ytm-app-promo-banner-renderer,
+                .open-in-app-banner,
+                ytm-watch-below-the-player,
+                .watch-below-the-player,
+                ytm-slim-video-metadata-section-renderer,
+                ytm-slim-owner-renderer,
+                ytm-item-section-renderer,
+                ytm-comments-entry-point-header-renderer,
+                ytm-engagement-panel-section-list-renderer,
+                .related-chips-slot-wrapper,
+                #below,
+                #secondary,
+                #related,
+                #comments {
+                  display: none !important;
+                }
+                html, body {
+                  background: #000000 !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  overflow: hidden !important;
+                  height: 100% !important;
+                }
+                .player-container,
+                #player-container-id,
+                #player-container,
+                .html5-video-player,
+                #movie_player {
+                  position: fixed !important;
+                  top: 0 !important;
+                  left: 0 !important;
+                  right: 0 !important;
+                  bottom: 0 !important;
+                  width: 100vw !important;
+                  height: 100vh !important;
+                  max-height: 100vh !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  background: #000000 !important;
+                  z-index: 9999 !important;
+                }
+                video.html5-main-video {
+                  width: 100vw !important;
+                  height: 100vh !important;
+                  left: 0 !important;
+                  top: 0 !important;
+                  object-fit: contain !important;
+                }
+              `;
+            }
+
             if (cfg.adBlock) {
               css += `
                 ytd-ad-slot-renderer,
@@ -776,6 +852,24 @@ enum EcoUserScripts {
               }
             }
 
+            // Auto-dismiss YouTube mobile's "Tap to unmute" ("แตะเพื่อเปิดเสียง") button immediately
+            if (!cfg.muted && !inAd) {
+              const unmuteBtn = document.querySelector(
+                '.ytp-unmute, button.ytp-unmute, button[aria-label*="เปิดเสียง"], button[aria-label*="Unmute"]'
+              );
+              if (unmuteBtn) {
+                try { unmuteBtn.click(); } catch {}
+                if (video) {
+                  try {
+                    video.muted = false;
+                    if (video.paused && !userPaused) video.play().catch(() => {});
+                  } catch {}
+                }
+              } else if (video && video.muted) {
+                try { video.muted = false; } catch {}
+              }
+            }
+
             // Skip YouTube's 10-second Up-Next autoplay countdown immediately when a video ends
             if (!inAd && !cfg.playlistActive && !userPaused) {
               const upNextBtn = document.querySelector('.ytp-autonav-endscreen-upnext-play-button, .ytp-upnext-autoplay-icon');
@@ -880,7 +974,13 @@ enum EcoUserScripts {
 
           window.__ltSetMuted = (muted) => {
             window.__ltConfig.muted = !!muted;
+            ensureStyle();
             applyAudioAndSpeed();
+          };
+
+          window.__ltSetCleanPlayerMode = (enabled) => {
+            window.__ltConfig.cleanPlayerMode = !!enabled;
+            ensureStyle();
           };
 
           window.__ltSetSpeed = (rate) => {

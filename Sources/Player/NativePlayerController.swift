@@ -365,8 +365,7 @@ final class NativePlayerController: ObservableObject {
             duration = stream.durationSeconds
         }
 
-        let headers = ["User-Agent": stream.userAgent]
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: stream.userAgent])
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 20
 
@@ -421,8 +420,9 @@ final class NativePlayerController: ObservableObject {
         isLoadingTrack = false
         isBuffering = false
         browser.isWebFallbackActive = true
+        browser.setCleanPlayerMode(true)
         browser.navigateSmart(video.watchUrl, resetPlaylist: !playlistPlaybackActive)
-        showToast("สลับไปโหมดสำรอง WebView + Shield อัตโนมัติ")
+        showToast("สลับไปโหมดวิดีโอสำรอง (Clean Player + Shield)")
     }
 
     // MARK: - Play YouTube Playlist / Mix Directly via Native AVPlayer
@@ -989,13 +989,18 @@ final class NativePlayerController: ObservableObject {
         avPlayer.preventsDisplaySleepDuringVideoPlayback = !settings.audioOnlyEco
         browser.pushEcoConfigToPage()
 
-        // Hot-swap stream cleanly between M4A (Audio-Only) and HLS (Video HD) at current position
-        if activeEngine == .nativeAVPlayer,
-           sourceKind == .youtube,
-           let stream = currentStream,
-           let newUrl = stream.preferredUrl(audioOnly: settings.audioOnlyEco) {
-            let resumeSec = currentTime
-            startNativeStream(stream: stream, url: newUrl, seekTo: resumeSec)
+        if sourceKind == .youtube, let video = currentVideo {
+            if let stream = currentStream,
+               let newUrl = stream.preferredUrl(audioOnly: settings.audioOnlyEco) {
+                let resumeSec = currentTime
+                startNativeStream(stream: stream, url: newUrl, seekTo: resumeSec)
+            } else if settings.audioOnlyEco && activeEngine == .webFallback {
+                // Switching back from Web Fallback Video HD to Audio-Only -> try Native AVPlayer M4A!
+                playVideo(video, fromPlaylist: playlistPlaybackActive, keepExistingQueue: true, recordHistory: false)
+            } else if !settings.audioOnlyEco && activeEngine == .nativeAVPlayer {
+                // Current stream has no direct HD video (only M4A) -> use Clean Web Player for HD video!
+                fallbackToWebView(for: video)
+            }
         }
 
         showToast(settings.audioOnlyEco ? "โหมด Audio-Only (ประหยัดแบตสูงสุด)" : "โหมดวิดีโอ HD (ไม่มีโฆษณา)")

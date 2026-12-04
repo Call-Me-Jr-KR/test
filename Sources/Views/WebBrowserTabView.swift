@@ -83,6 +83,7 @@ struct WebBrowserTabView: View {
         .background(bgDark)
         .onAppear {
             browser.isWebFallbackActive = true
+            browser.setCleanPlayerMode(false)
             if browser.currentUrl.isEmpty || browser.currentUrl == "about:blank" {
                 addressInput = "https://www.google.com"
                 browser.navigateWebBrowser("https://www.google.com")

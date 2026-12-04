@@ -95,6 +95,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
     var onWebTrackEnded: (() -> Void)? = nil
     var onWebNowPlayingUpdate: ((String, Bool, Double, Double, Double) -> Void)? = nil
     var isWebFallbackActive: Bool = false
+    var cleanPlayerMode: Bool = false
 
     init(settings: AppSettings, playlistStore: PlaylistStore, autoLoadInitialUrl: Bool = false) {
         self.settings = settings
@@ -163,11 +164,22 @@ final class WebBrowserStore: NSObject, ObservableObject {
 
     func stopAndIdle() {
         isWebFallbackActive = false
+        cleanPlayerMode = false
         userRequestedPause = true
         sendMediaCommand("pause")
         if let blank = URL(string: "about:blank") {
             webView.load(URLRequest(url: blank))
         }
+    }
+
+    func setCleanPlayerMode(_ enabled: Bool) {
+        let changed = (cleanPlayerMode != enabled)
+        cleanPlayerMode = enabled
+        if changed {
+            reinstallUserScripts()
+        }
+        let flag = enabled ? "true" : "false"
+        webView.evaluateJavaScript("window.__ltSetCleanPlayerMode && window.__ltSetCleanPlayerMode(\(flag));", completionHandler: nil)
     }
 
     private func setupKVO() {
@@ -383,7 +395,8 @@ final class WebBrowserStore: NSObject, ObservableObject {
                 volume: settings.musicVolume,
                 muted: settings.isMuted,
                 speed: settings.playbackSpeed,
-                playlistActive: playlistPlaybackActive
+                playlistActive: playlistPlaybackActive,
+                cleanPlayerMode: cleanPlayerMode
             ),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
@@ -999,6 +1012,7 @@ extension WebBrowserStore: WKNavigationDelegate {
             self.pushMuteToPage()
             self.pushSpeedToPage()
             self.pushPlaylistStateToPage()
+            self.setCleanPlayerMode(self.cleanPlayerMode)
         }
     }
 }

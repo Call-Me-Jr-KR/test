@@ -62,7 +62,9 @@ struct ExtractedStream: Equatable {
         if audioOnly {
             return audioUrl ?? hlsUrl ?? muxedVideoUrl
         }
-        return hlsUrl ?? muxedVideoUrl ?? audioUrl
+        // In Video HD mode, only return actual video streams (HLS or muxed MP4).
+        // If YouTube only provides audio-only adaptive streams, return nil so clean Video Player handles HD video.
+        return hlsUrl ?? muxedVideoUrl
     }
 }
 
