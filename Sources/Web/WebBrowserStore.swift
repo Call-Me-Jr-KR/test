@@ -168,7 +168,9 @@ final class WebBrowserStore: NSObject, ObservableObject {
         isWebFallbackActive = false
         cleanPlayerMode = false
         userRequestedPause = true
-        sendMediaCommand("pause")
+        // Pause DOM media directly WITHOUT stopping AudioSessionManager's background keep-alive
+        // (NativePlayerController calls stopAndIdle() right before starting the next AVPlayer track!).
+        webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('pause');", completionHandler: nil)
         if let blank = URL(string: "about:blank") {
             webView.load(URLRequest(url: blank))
         }
@@ -1041,6 +1043,21 @@ extension WebBrowserStore: WKNavigationDelegate {
             self.pushSpeedToPage()
             self.pushPlaylistStateToPage()
             self.setCleanPlayerMode(self.cleanPlayerMode)
+
+            // When a new track finishes loading in Web Fallback while screen is locked/backgrounded,
+            // actively kickstart playback so the next song starts immediately without waiting for screen unlock.
+            if self.isWebFallbackActive && !self.userRequestedPause {
+                AudioSessionManager.shared.startBackgroundKeepAlive()
+                Task { @MainActor [weak self] in
+                    for delayMs in [300, 900, 1800] {
+                        try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                        guard let self, self.isWebFallbackActive, !self.userRequestedPause else { return }
+                        if !self.isPlaying {
+                            self.webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('play');", completionHandler: nil)
+                        }
+                    }
+                }
+            }
         }
     }
 }

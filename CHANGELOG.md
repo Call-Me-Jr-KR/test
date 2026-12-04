@@ -44,6 +44,11 @@
   - เพิ่ม **Native Silent Audio Keep-Alive** (`AVAudioPlayer` เล่นเสียงเงียบ 0-amplitude ในหน่วยความจำ) พร้อมช่วงเผื่อเวลา 8 วินาทีตอนรอยต่อเปลี่ยนเพลง เพื่อคงสิทธิ์ `UIBackgroundModes: audio` แม้เปิดโหมด `GameMix` (`.mixWithOthers`)
   - เพิ่มการดัก `willResignActive` / `didEnterBackground` พร้อม `beginBackgroundTask` และตัวแยกแยะระหว่าง *"ผู้ใช้กดหยุดเอง"* กับ *"WebKit สั่งหยุดตอนปิดจอ"* สำหรับโหมด Web Fallback
   - เพิ่มปกเพลง (`MPMediaItemArtwork`) และแถบเลื่อนเวลาบนหน้าจอล็อก (`changePlaybackPositionCommand`)
+  - **แก้ปัญหาตอนล็อกหน้าจอพอเพลงจบแล้วดับไปเลย ไม่ยอมเล่นเพลงถัดไป:**
+    - ดึงคิว **Up Next (เพลงแนะนำถัดไป)** ให้ครบทั้งในโหมด Native `AVPlayer` และโหมด Web Fallback (เดิมดึงเฉพาะฝั่ง `AVPlayer` ทำให้พอเพลงจบใน Web Fallback ไม่มีคิวเพลงถัดไป) และหากคิวว่างตอนจบเพลงจะดึงเพลงที่เกี่ยวข้องแล้วเล่นต่อทันที
+    - คงสิทธิ์ `UIBackgroundModes: audio` ด้วย Silent Keep-Alive + `UIApplication.beginBackgroundTask` ตลอดช่วงรอยต่อระหว่างจบเพลงเก่าถึงเริ่มเล่นเพลงใหม่ และแก้ `browser.stopAndIdle()` ไม่ให้ไปตัด Keep-Alive กลางคันก่อน `AVPlayer` เริ่มบัฟเฟอร์เพลงถัดไป
+    - แก้ `EcoUserScripts` ให้รู้สถานะ `document.hidden` ตั้งแต่โหลดหน้าเพลงใหม่ตอนหน้าจอล็อก, เปิดตรวจจับใกล้จบเพลง (`duration - currentTime <= 0.65s`) ในโหมด Clean Player ด้วย และสั่งเริ่มเล่นเพลงใหม่อัตโนมัติใน `WKWebView.didFinish` แม้หน้าจอล็อกอยู่
+    - รองรับการเล่นต่อเนื่องเพลงถัดไป/ก่อนหน้า สำหรับไฟล์ออฟไลน์ที่ดาวน์โหลดไว้ (`downloadManager.items`) ด้วย
   - **แก้ปัญหากดหยุด (Pause) บนหน้าจอล็อกและ Control Center แล้วเพลงไม่ยอมหยุด:**
     - จำกัดหน้าต่าง Auto-Resume ตอนเข้าพื้นหลังให้ทำงานเฉพาะเมื่อ `document.hidden === true` ภายใน 1.8 วินาทีแรกหลัง `didEnterBackground` เท่านั้น (ไม่จับ `willResignActive` ตอนดึง Control Center ลงมา และไม่รีซูมซ้ำเมื่อผู้ใช้กด Pause บนหน้าจอล็อก/Control Center)
     - หยุด Silent Keep-Alive ทันทีที่ผู้ใช้กด Pause พร้อมกันข้อความ `playing: true` ค้างท่อจาก WebKit และสั่งหยุดทั้ง `movie_player.pauseVideo()` และ `<audio>/<video>`

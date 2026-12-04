@@ -86,6 +86,8 @@ final class NativePlayerController: ObservableObject {
     private var fallbackAttemptedForVideoId: String? = nil
     private var userExplicitlyPaused: Bool = false
     private var lastUserPauseAt: Date = .distantPast
+    private var transitionBgTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var currentDownloadedItemId: String? = nil
 
     var otaManager: OTAManager { browser.otaManager }
     var leakStore: UnblockedAdStore { browser.leakStore }
@@ -171,6 +173,12 @@ final class NativePlayerController: ObservableObject {
             self.playbackProgress = progress
             self.duration = dur
             self.currentTime = elapsed
+            if playing {
+                self.endTrackTransitionKeepAlive()
+                if progress >= 0.65 {
+                    self.preloadNextTrackIfNeeded()
+                }
+            }
             AudioSessionManager.shared.updateNowPlaying(
                 title: self.nowPlayingTitle,
                 artist: self.nowPlayingSubtitle,
@@ -232,7 +240,8 @@ final class NativePlayerController: ObservableObject {
                     self.isPlaying = true
                     self.isBuffering = false
                     self.isLoadingTrack = false
-                    AudioSessionManager.shared.ensureSessionActive()
+                    self.endTrackTransitionKeepAlive()
+                    AudioSessionManager.shared.startBackgroundKeepAlive()
                     self.publishNowPlaying()
                 case .waitingToPlayAtSpecifiedRate:
                     self.isBuffering = true
@@ -301,6 +310,8 @@ final class NativePlayerController: ObservableObject {
 
         fallbackAttemptedForVideoId = nil
         userExplicitlyPaused = false
+        lastUserPauseAt = .distantPast
+        currentDownloadedItemId = nil
         isPlayingOfflineVideo = false
         sourceKind = .youtube
         currentVideo = video
@@ -322,8 +333,25 @@ final class NativePlayerController: ObservableObject {
             historyStore.record(video)
         }
         loadArtworkImage(from: video.thumbnailUrl)
-        AudioSessionManager.shared.ensureSessionActive()
+        beginTrackTransitionKeepAlive()
         publishNowPlaying()
+
+        // Always fetch Up-Next related videos in background (for BOTH AVPlayer and Web Fallback!)
+        // so Lock Screen auto-next always has a queue ready when the current track finishes.
+        if !fromPlaylist && !keepExistingQueue {
+            let hideShorts = self.settings.hideYouTubeShorts
+            let targetVideoId = video.id
+            Task { [weak self] in
+                let related = await YouTubeNativeService.fetchRelated(videoId: targetVideoId, hideShorts: hideShorts)
+                await MainActor.run {
+                    guard let self, self.currentVideo?.id == targetVideoId else { return }
+                    if !related.isEmpty {
+                        self.upNextQueue = related
+                        self.preloadNextTrackIfNeeded()
+                    }
+                }
+            }
+        }
 
         let otaClients = otaManager.loadConfig()?.innertubeClients
 
@@ -346,20 +374,6 @@ final class NativePlayerController: ObservableObject {
 
             if let stream = extracted, let targetUrl = stream.preferredUrl(audioOnly: self.settings.audioOnlyEco) {
                 self.startNativeStream(stream: stream, url: targetUrl, seekTo: 0)
-
-                // Fetch Up-Next related videos in background when not playing a saved or YouTube playlist
-                if !fromPlaylist && !keepExistingQueue {
-                    let hideShorts = self.settings.hideYouTubeShorts
-                    Task { [weak self] in
-                        let related = await YouTubeNativeService.fetchRelated(videoId: video.id, hideShorts: hideShorts)
-                        await MainActor.run {
-                            guard let self, self.currentVideo?.id == video.id else { return }
-                            if !related.isEmpty {
-                                self.upNextQueue = related
-                            }
-                        }
-                    }
-                }
             } else {
                 // Automatic seamless fallback to WKWebView + KONG SHIELD if YouTube blocks direct extraction
                 self.fallbackToWebView(for: video)
@@ -388,7 +402,7 @@ final class NativePlayerController: ObservableObject {
 
         observePlayerItemStatus(item, videoForFallback: currentVideo)
 
-        AudioSessionManager.shared.ensureSessionActive()
+        AudioSessionManager.shared.startBackgroundKeepAlive()
         avPlayer.replaceCurrentItem(with: item)
         avPlayer.defaultRate = Float(settings.playbackSpeed)
         avPlayer.volume = Float(max(0, min(100, settings.musicVolume))) / 100.0
@@ -436,10 +450,28 @@ final class NativePlayerController: ObservableObject {
         sourceKind = .youtube
         isLoadingTrack = false
         isBuffering = false
+        beginTrackTransitionKeepAlive()
         browser.isWebFallbackActive = true
         browser.setCleanPlayerMode(true)
         browser.navigateSmart(video.watchUrl, resetPlaylist: !playlistPlaybackActive)
         showToast("สลับไปโหมดวิดีโอสำรอง (Clean Player + Shield)")
+    }
+
+    private func beginTrackTransitionKeepAlive() {
+        AudioSessionManager.shared.startBackgroundKeepAlive()
+        endTrackTransitionKeepAlive()
+        transitionBgTaskId = UIApplication.shared.beginBackgroundTask(withName: "KONG_TUBE_TRACK_TRANSITION") { [weak self] in
+            Task { @MainActor in
+                self?.endTrackTransitionKeepAlive()
+            }
+        }
+    }
+
+    private func endTrackTransitionKeepAlive() {
+        if transitionBgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(transitionBgTaskId)
+            transitionBgTaskId = .invalid
+        }
     }
 
     // MARK: - Play YouTube Playlist / Mix Directly via Native AVPlayer
@@ -604,7 +636,7 @@ final class NativePlayerController: ObservableObject {
         let item = AVPlayerItem(url: url)
         observePlayerItemStatus(item, videoForFallback: nil)
 
-        AudioSessionManager.shared.ensureSessionActive()
+        AudioSessionManager.shared.startBackgroundKeepAlive()
         avPlayer.replaceCurrentItem(with: item)
         avPlayer.defaultRate = 1.0
         avPlayer.volume = Float(max(0, min(100, settings.musicVolume))) / 100.0
@@ -645,6 +677,9 @@ final class NativePlayerController: ObservableObject {
         browser.stopAndIdle()
 
         playlistPlaybackActive = false
+        userExplicitlyPaused = false
+        lastUserPauseAt = .distantPast
+        currentDownloadedItemId = nil
         activeEngine = .nativeAVPlayer
         sourceKind = .localFile
         isPlayingOfflineVideo = false
@@ -664,7 +699,7 @@ final class NativePlayerController: ObservableObject {
         let item = AVPlayerItem(url: track.fileURL)
         observePlayerItemStatus(item, videoForFallback: nil)
 
-        AudioSessionManager.shared.ensureSessionActive()
+        AudioSessionManager.shared.startBackgroundKeepAlive()
         avPlayer.replaceCurrentItem(with: item)
         avPlayer.defaultRate = Float(settings.playbackSpeed)
         avPlayer.volume = Float(max(0, min(100, settings.musicVolume))) / 100.0
@@ -686,6 +721,8 @@ final class NativePlayerController: ObservableObject {
 
         playlistPlaybackActive = false
         userExplicitlyPaused = false
+        lastUserPauseAt = .distantPast
+        currentDownloadedItemId = item.id
         activeEngine = .nativeAVPlayer
         sourceKind = .localFile
         isPlayingOfflineVideo = item.isVideo
@@ -703,7 +740,7 @@ final class NativePlayerController: ObservableObject {
         let avItem = AVPlayerItem(url: url)
         observePlayerItemStatus(avItem, videoForFallback: nil)
 
-        AudioSessionManager.shared.ensureSessionActive()
+        AudioSessionManager.shared.startBackgroundKeepAlive()
         avPlayer.replaceCurrentItem(with: avItem)
         avPlayer.defaultRate = Float(settings.playbackSpeed)
         avPlayer.volume = Float(max(0, min(100, settings.musicVolume))) / 100.0
@@ -748,9 +785,8 @@ final class NativePlayerController: ObservableObject {
     func play() {
         userExplicitlyPaused = false
         lastUserPauseAt = .distantPast
-        AudioSessionManager.shared.ensureSessionActive()
+        AudioSessionManager.shared.startBackgroundKeepAlive()
         if activeEngine == .webFallback {
-            AudioSessionManager.shared.startBackgroundKeepAlive()
             browser.sendMediaCommand("play")
             isPlaying = true
         } else {
@@ -764,6 +800,7 @@ final class NativePlayerController: ObservableObject {
         userExplicitlyPaused = true
         lastUserPauseAt = Date()
         isPlaying = false
+        endTrackTransitionKeepAlive()
         AudioSessionManager.shared.stopBackgroundKeepAlive()
         if activeEngine == .webFallback {
             browser.sendMediaCommand("pause")
@@ -809,10 +846,13 @@ final class NativePlayerController: ObservableObject {
             triggerSleepStop()
             return
         }
+        beginTrackTransitionKeepAlive()
         playNext()
     }
 
     func playNext() {
+        beginTrackTransitionKeepAlive()
+
         if sourceKind == .radio {
             let list = RadioStation.presets
             if let cur = currentRadioStation, let idx = list.firstIndex(of: cur) {
@@ -823,9 +863,18 @@ final class NativePlayerController: ObservableObject {
             return
         }
 
-        if sourceKind == .localFile, !localTracks.isEmpty {
-            playLocalTrack(at: (currentLocalIndex + 1) % localTracks.count)
-            return
+        if sourceKind == .localFile {
+            if let dlId = currentDownloadedItemId, !downloadManager.items.isEmpty {
+                if let idx = downloadManager.items.firstIndex(where: { $0.id == dlId }) {
+                    let nextIdx = (idx + 1) % downloadManager.items.count
+                    playDownloadedItem(downloadManager.items[nextIdx])
+                    return
+                }
+            }
+            if !localTracks.isEmpty {
+                playLocalTrack(at: (currentLocalIndex + 1) % localTracks.count)
+                return
+            }
         }
 
         if playlistPlaybackActive {
@@ -865,6 +914,25 @@ final class NativePlayerController: ObservableObject {
             return
         }
 
+        // If Up-Next queue wasn't populated yet for a YouTube video, fetch related now while keeping background alive!
+        if sourceKind == .youtube, let cur = currentVideo {
+            let hideShorts = settings.hideYouTubeShorts
+            let curId = cur.id
+            Task { [weak self] in
+                let related = await YouTubeNativeService.fetchRelated(videoId: curId, hideShorts: hideShorts)
+                await MainActor.run {
+                    guard let self else { return }
+                    if let first = related.first {
+                        self.upNextQueue = Array(related.dropFirst())
+                        self.playVideo(first, fromPlaylist: false, keepExistingQueue: false)
+                    } else if self.activeEngine == .webFallback {
+                        self.browser.sendMediaCommand("next")
+                    }
+                }
+            }
+            return
+        }
+
         if activeEngine == .webFallback {
             browser.sendMediaCommand("next")
         }
@@ -877,6 +945,8 @@ final class NativePlayerController: ObservableObject {
             return
         }
 
+        beginTrackTransitionKeepAlive()
+
         if sourceKind == .radio {
             let list = RadioStation.presets
             if let cur = currentRadioStation, let idx = list.firstIndex(of: cur) {
@@ -885,9 +955,18 @@ final class NativePlayerController: ObservableObject {
             return
         }
 
-        if sourceKind == .localFile, !localTracks.isEmpty {
-            playLocalTrack(at: (currentLocalIndex - 1 + localTracks.count) % localTracks.count)
-            return
+        if sourceKind == .localFile {
+            if let dlId = currentDownloadedItemId, !downloadManager.items.isEmpty {
+                if let idx = downloadManager.items.firstIndex(where: { $0.id == dlId }) {
+                    let prevIdx = (idx - 1 + downloadManager.items.count) % downloadManager.items.count
+                    playDownloadedItem(downloadManager.items[prevIdx])
+                    return
+                }
+            }
+            if !localTracks.isEmpty {
+                playLocalTrack(at: (currentLocalIndex - 1 + localTracks.count) % localTracks.count)
+                return
+            }
         }
 
         if playlistPlaybackActive {

@@ -88,9 +88,14 @@ enum EcoUserScripts {
           let lastAutoNextUrl = '';
           let lastQualityKey = '';
           let wasAudioOnly = \(a);
-          let isAppBackgrounded = false;
-          let bgTransitionAt = 0;
+          let isAppBackgrounded = !!(document.hidden || document.visibilityState === 'hidden');
+          let bgTransitionAt = isAppBackgrounded ? Date.now() : 0;
           let userPaused = false;
+          document.addEventListener('visibilitychange', () => {
+            const hidden = !!(document.hidden || document.visibilityState === 'hidden');
+            isAppBackgrounded = hidden;
+            if (hidden) bgTransitionAt = Date.now();
+          });
           const boundMedia = new WeakSet();
           const reportedLeaks = new Set();
           const reportedMediaUrls = new Set();
@@ -823,16 +828,19 @@ enum EcoUserScripts {
                 // When next song finishes loading while screen is locked/backgrounded, start it immediately
                 // (only for freshly loaded tracks near 0s so mid-song pauses never auto-resume)
                 const autoStartInBg = () => {
-                  const isFreshTrack = (Number(m.currentTime) || 0) < 1.5;
-                  if (isFreshTrack && isAppBackgrounded && !userPaused && !inAd && m.paused && !m.ended) {
+                  const isFreshTrack = (Number(m.currentTime) || 0) < 2.0;
+                  const hidden = !!(isAppBackgrounded || document.hidden || document.visibilityState === 'hidden');
+                  if (isFreshTrack && hidden && !userPaused && !inAd && m.paused && !m.ended) {
+                    try { m.muted = !!window.__ltConfig.muted; } catch {}
                     m.play().catch(() => {});
                   }
                 };
                 m.addEventListener('canplay', autoStartInBg);
                 m.addEventListener('loadeddata', autoStartInBg);
+                m.addEventListener('loadedmetadata', autoStartInBg);
               }
-              if (window.__ltConfig.playlistActive && !inAd && Number.isFinite(m.duration) && m.duration > 15) {
-                if (!m.paused && m.currentTime > 0 && (m.duration - m.currentTime) <= 0.65) {
+              if ((window.__ltConfig.playlistActive || window.__ltConfig.cleanPlayerMode) && !inAd && Number.isFinite(m.duration) && m.duration > 10) {
+                if (m.currentTime > 0 && (m.duration - m.currentTime) <= 0.65) {
                   notifyTrackEnded();
                 }
               }
