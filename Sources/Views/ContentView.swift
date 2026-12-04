@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var showBlackout = false
     @State private var showShield = false
     @State private var showDownloads = false
+    @State private var downloadsInitialTab: DownloadSource = .youtube
 
     // YouTube Pure Dark + Gorilla Crimson Palette
     private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
@@ -62,7 +63,10 @@ struct ContentView: View {
                             browser: player.browser,
                             downloadManager: downloadManager,
                             settings: settings,
-                            onOpenDownloads: { showDownloads = true },
+                            onOpenDownloads: {
+                                downloadsInitialTab = .browser
+                                showDownloads = true
+                            },
                             onOpenShield: { showShield = true }
                         )
                     } else if activeTab == .radio {
@@ -82,7 +86,10 @@ struct ContentView: View {
                             downloadManager: downloadManager,
                             onStartBlackout: { showBlackout = true },
                             onOpenShield: { showShield = true },
-                            onOpenDownloads: { showDownloads = true },
+                            onOpenDownloads: {
+                                downloadsInitialTab = .youtube
+                                showDownloads = true
+                            },
                             onOpenBrowser: { activeTab = .browser }
                         )
                     }
@@ -132,13 +139,17 @@ struct ContentView: View {
                 settings: settings,
                 onStartBlackout: { showBlackout = true },
                 onOpenShield: { showShield = true },
-                onOpenDownloads: { showDownloads = true }
+                onOpenDownloads: {
+                    downloadsInitialTab = .youtube
+                    showDownloads = true
+                }
             )
         }
         .sheet(isPresented: $showDownloads) {
             DownloadsSheetView(
                 player: player,
-                downloadManager: downloadManager
+                downloadManager: downloadManager,
+                initialSource: downloadsInitialTab
             )
         }
         .sheet(isPresented: $showShield) {
@@ -195,6 +206,7 @@ struct ContentView: View {
 
                 // Quick Downloads Button with active badge
                 Button {
+                    downloadsInitialTab = (activeTab == .browser) ? .browser : .youtube
                     showDownloads = true
                 } label: {
                     ZStack(alignment: .topTrailing) {

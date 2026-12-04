@@ -438,7 +438,7 @@ struct WebBrowserTabView: View {
                             onOpenDownloads()
                         }
                     } label: {
-                        Label("คลังไฟล์ (\(downloadManager.downloadedItems.count))", systemImage: "folder.fill")
+                        Label("คลัง Browser (\(downloadManager.items(for: .browser).count))", systemImage: "folder.fill")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(emeraldFg)
                     }

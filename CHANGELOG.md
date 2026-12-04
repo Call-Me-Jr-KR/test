@@ -26,7 +26,10 @@
 
 - **ระบบดาวน์โหลดเพลง & วิดีโอเก็บไว้ฟังออฟไลน์ (`DownloadManager.swift`, `DownloadsSheetView.swift`)**
   - ดาวน์โหลดจาก YouTube เป็น **ไฟล์เสียง (`.m4a` AAC 128kbps)** หรือ **ไฟล์วิดีโอ (`.mp4`)** ได้จากเมนู 3 จุดบนการ์ดหน้า Home และจากหน้า Full Player
-  - มีหน้า **`ไฟล์ที่ดาวน์โหลด`** แสดงแถบความคืบหน้าเรียลไทม์, ยกเลิกกลางคันได้, แตะเพื่อเล่นออฟไลน์ผ่าน Native `AVPlayer` (ทั้งเสียงและวิดีโอ MP4), แชร์ไฟล์ออกด้วย `ShareLink` และเปิด `UIFileSharingEnabled` ให้เห็นไฟล์โดยตรงในแอป **Files → On My iPhone → KONG_TUBE → Downloads**
+  - มีหน้า **`ไฟล์ที่ดาวน์โหลด`** แยกหมวดหมู่ชัดเจนระหว่างแท็บ **`YouTube`** และแท็บ **`Browser`** พร้อมแยกโฟลเดอร์เก็บไฟล์จริงในแอป **Files**:
+    - `On My iPhone → KONG_TUBE → Downloads → YouTube`
+    - `On My iPhone → KONG_TUBE → Downloads → Browser`
+  - แสดงแถบความคืบหน้าเรียลไทม์, ยกเลิกกลางคันได้, แตะเพื่อเล่นออฟไลน์ผ่าน Native `AVPlayer` (ทั้งเสียงและวิดีโอ MP4) และแชร์ไฟล์ออกด้วย `ShareLink`
 
 - **แท็บเว็บเบราว์เซอร์ + ตัวตรวจจับดาวน์โหลดวิดีโอจากหน้าเว็บ (`WebBrowserTabView.swift`, `EcoUserScripts.swift`)**
   - เพิ่มแท็บ **`Browser`** (แถบล่าง 5 แท็บ: `Home`, `Browser`, `Radio`, `Library`, `Menu`) เปิดเว็บไซต์ต่าง ๆ ได้เต็มรูปแบบพร้อมค้นหา Google, สลับ Desktop/Mobile UA, บุ๊กมาร์ก และ KONG SHIELD บล็อกโฆษณา 5 ชั้น

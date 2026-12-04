@@ -2,6 +2,25 @@ import AVFoundation
 import Foundation
 import SwiftUI
 
+enum DownloadSource: String, Codable, Equatable {
+    case youtube
+    case browser
+
+    var folderName: String {
+        switch self {
+        case .youtube: return "YouTube"
+        case .browser: return "Browser"
+        }
+    }
+
+    var displayLabel: String {
+        switch self {
+        case .youtube: return "YouTube"
+        case .browser: return "Browser"
+        }
+    }
+}
+
 struct DownloadedMediaItem: Identifiable, Codable, Equatable {
     let id: UUID
     let title: String
@@ -11,6 +30,14 @@ struct DownloadedMediaItem: Identifiable, Codable, Equatable {
     let createdAt: Date
     let sourceUrl: String
     let thumbnailUrl: String?
+    var source: DownloadSource? = .youtube
+
+    var resolvedSource: DownloadSource {
+        if let source { return source }
+        return sourceUrl.lowercased().contains("youtube.com") || sourceUrl.lowercased().contains("youtu.be")
+            ? .youtube
+            : .browser
+    }
 
     var isVideo: Bool {
         format.uppercased() == "MP4" || format.uppercased() == "MOV"
@@ -25,6 +52,7 @@ struct ActiveDownloadItem: Identifiable, Equatable {
     let id: UUID
     let title: String
     let format: String
+    let source: DownloadSource
     var progress: Double // 0.0 ... 1.0
     var statusText: String
 }
@@ -45,6 +73,8 @@ final class DownloadManager: NSObject, ObservableObject {
     @Published var lastStatusMessage: String? = nil
 
     private let downloadsDir: URL
+    private let youtubeDir: URL
+    private let browserDir: URL
     private let indexFileURL: URL
     private var activeTasks: [UUID: URLSessionDownloadTask] = [:]
     private var activeExports: [UUID: AVAssetExportSession] = [:]
@@ -54,14 +84,33 @@ final class DownloadManager: NSObject, ObservableObject {
     override init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         self.downloadsDir = docs.appendingPathComponent("Downloads", isDirectory: true)
+        self.youtubeDir = downloadsDir.appendingPathComponent("YouTube", isDirectory: true)
+        self.browserDir = downloadsDir.appendingPathComponent("Browser", isDirectory: true)
         self.indexFileURL = docs.appendingPathComponent("downloads_index.json")
         super.init()
-        try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: youtubeDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: browserDir, withIntermediateDirectories: true)
         loadIndex()
     }
 
+    func items(for source: DownloadSource) -> [DownloadedMediaItem] {
+        downloadedItems.filter { $0.resolvedSource == source }
+    }
+
+    func activeItems(for source: DownloadSource) -> [ActiveDownloadItem] {
+        activeDownloads.filter { $0.source == source }
+    }
+
+    func directory(for source: DownloadSource) -> URL {
+        source == .youtube ? youtubeDir : browserDir
+    }
+
     func fileURL(for item: DownloadedMediaItem) -> URL {
-        downloadsDir.appendingPathComponent(item.fileName)
+        let sub = directory(for: item.resolvedSource).appendingPathComponent(item.fileName)
+        if FileManager.default.fileExists(atPath: sub.path) {
+            return sub
+        }
+        return downloadsDir.appendingPathComponent(item.fileName)
     }
 
     private func loadIndex() {
@@ -109,7 +158,7 @@ final class DownloadManager: NSObject, ObservableObject {
     ) {
         let dlId = UUID()
         activeDownloads.insert(
-            ActiveDownloadItem(id: dlId, title: video.title, format: "M4A", progress: 0.05, statusText: "กำลังดึงลิงก์เสียง..."),
+            ActiveDownloadItem(id: dlId, title: video.title, format: "M4A", source: .youtube, progress: 0.05, statusText: "กำลังดึงลิงก์เสียง..."),
             at: 0
         )
 
@@ -128,6 +177,7 @@ final class DownloadManager: NSObject, ObservableObject {
                     title: stream.title.isEmpty ? video.title : stream.title,
                     fileExt: "m4a",
                     formatLabel: "M4A",
+                    source: .youtube,
                     sourceUrl: video.watchUrl,
                     thumbnailUrl: video.thumbnailUrl,
                     userAgent: stream.userAgent,
@@ -139,6 +189,7 @@ final class DownloadManager: NSObject, ObservableObject {
                     hlsUrl: hls,
                     title: stream.title.isEmpty ? video.title : stream.title,
                     audioOnly: true,
+                    source: .youtube,
                     sourceUrl: video.watchUrl,
                     thumbnailUrl: video.thumbnailUrl,
                     userAgent: stream.userAgent,
@@ -156,7 +207,7 @@ final class DownloadManager: NSObject, ObservableObject {
     ) {
         let dlId = UUID()
         activeDownloads.insert(
-            ActiveDownloadItem(id: dlId, title: video.title, format: "MP4", progress: 0.05, statusText: "กำลังดึงลิงก์วิดีโอ MP4..."),
+            ActiveDownloadItem(id: dlId, title: video.title, format: "MP4", source: .youtube, progress: 0.05, statusText: "กำลังดึงลิงก์วิดีโอ MP4..."),
             at: 0
         )
 
@@ -175,6 +226,7 @@ final class DownloadManager: NSObject, ObservableObject {
                     title: stream.title.isEmpty ? video.title : stream.title,
                     fileExt: "mp4",
                     formatLabel: "MP4",
+                    source: .youtube,
                     sourceUrl: video.watchUrl,
                     thumbnailUrl: video.thumbnailUrl,
                     userAgent: stream.userAgent,
@@ -186,6 +238,7 @@ final class DownloadManager: NSObject, ObservableObject {
                     hlsUrl: hls,
                     title: stream.title.isEmpty ? video.title : stream.title,
                     audioOnly: false,
+                    source: .youtube,
                     sourceUrl: video.watchUrl,
                     thumbnailUrl: video.thumbnailUrl,
                     userAgent: stream.userAgent,
@@ -224,7 +277,7 @@ final class DownloadManager: NSObject, ObservableObject {
         }
 
         activeDownloads.insert(
-            ActiveDownloadItem(id: dlId, title: media.title, format: label, progress: 0.05, statusText: "กำลังเชื่อมต่อ..."),
+            ActiveDownloadItem(id: dlId, title: media.title, format: label, source: .browser, progress: 0.05, statusText: "กำลังเชื่อมต่อ..."),
             at: 0
         )
 
@@ -234,6 +287,7 @@ final class DownloadManager: NSObject, ObservableObject {
                 hlsUrl: url,
                 title: media.title,
                 audioOnly: false,
+                source: .browser,
                 sourceUrl: media.pageUrl.isEmpty ? media.url : media.pageUrl,
                 thumbnailUrl: nil,
                 userAgent: userAgent,
@@ -246,6 +300,7 @@ final class DownloadManager: NSObject, ObservableObject {
                 title: media.title,
                 fileExt: ext,
                 formatLabel: label,
+                source: .browser,
                 sourceUrl: media.pageUrl.isEmpty ? media.url : media.pageUrl,
                 thumbnailUrl: nil,
                 userAgent: userAgent,
@@ -262,6 +317,7 @@ final class DownloadManager: NSObject, ObservableObject {
         title: String,
         fileExt: String,
         formatLabel: String,
+        source: DownloadSource,
         sourceUrl: String,
         thumbnailUrl: String?,
         userAgent: String?,
@@ -307,7 +363,7 @@ final class DownloadManager: NSObject, ObservableObject {
 
                 let safeBase = Self.sanitizeFileName(title)
                 let finalName = "\(safeBase)_\(String(id.uuidString.prefix(5))).\(fileExt)"
-                let destURL = self.downloadsDir.appendingPathComponent(finalName)
+                let destURL = self.directory(for: source).appendingPathComponent(finalName)
 
                 do {
                     if FileManager.default.fileExists(atPath: destURL.path) {
@@ -325,12 +381,13 @@ final class DownloadManager: NSObject, ObservableObject {
                         fileSizeBytes: size,
                         createdAt: Date(),
                         sourceUrl: sourceUrl,
-                        thumbnailUrl: thumbnailUrl
+                        thumbnailUrl: thumbnailUrl,
+                        source: source
                     )
                     self.downloadedItems.insert(item, at: 0)
                     self.saveIndex()
                     self.activeDownloads.removeAll { $0.id == id }
-                    self.lastStatusMessage = "ดาวน์โหลด \"\(title)\" (\(formatLabel)) สำเร็จ!"
+                    self.lastStatusMessage = "ดาวน์โหลด \"\(title)\" (\(formatLabel)) เข้าโฟลเดอร์ \(source.folderName) สำเร็จ!"
                 } catch {
                     self.finishWithError(id: id, message: "บันทึกไฟล์ไม่สำเร็จ: \(error.localizedDescription)")
                 }
@@ -356,6 +413,7 @@ final class DownloadManager: NSObject, ObservableObject {
         hlsUrl: URL,
         title: String,
         audioOnly: Bool,
+        source: DownloadSource,
         sourceUrl: String,
         thumbnailUrl: String?,
         userAgent: String?,
@@ -379,7 +437,7 @@ final class DownloadManager: NSObject, ObservableObject {
 
         let safeBase = Self.sanitizeFileName(title)
         let finalName = "\(safeBase)_\(String(id.uuidString.prefix(5))).\(fileExt)"
-        let destURL = downloadsDir.appendingPathComponent(finalName)
+        let destURL = directory(for: source).appendingPathComponent(finalName)
         try? FileManager.default.removeItem(at: destURL)
 
         session.outputURL = destURL
@@ -416,12 +474,13 @@ final class DownloadManager: NSObject, ObservableObject {
                         fileSizeBytes: size,
                         createdAt: Date(),
                         sourceUrl: sourceUrl,
-                        thumbnailUrl: thumbnailUrl
+                        thumbnailUrl: thumbnailUrl,
+                        source: source
                     )
                     self.downloadedItems.insert(item, at: 0)
                     self.saveIndex()
                     self.activeDownloads.removeAll { $0.id == id }
-                    self.lastStatusMessage = "บันทึก \"\(title)\" (\(formatLabel)) สำเร็จ!"
+                    self.lastStatusMessage = "บันทึก \"\(title)\" (\(formatLabel)) เข้าโฟลเดอร์ \(source.folderName) สำเร็จ!"
                 } else if session.status == .cancelled {
                     self.activeDownloads.removeAll { $0.id == id }
                 } else {
