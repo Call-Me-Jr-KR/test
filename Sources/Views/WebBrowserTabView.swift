@@ -50,8 +50,11 @@ struct WebBrowserTabView: View {
             quickBookmarksBar
 
             ZStack(alignment: .bottomTrailing) {
-                LiteWebViewRepresentable(webView: browser.webView)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                LiteWebViewRepresentable(
+                    webView: browser.webView,
+                    isActiveHost: isVisibleTab && !player.showFullPlayer
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 // Floating Media Sniffer Download Button
                 Button {

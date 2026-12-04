@@ -1089,10 +1089,19 @@ extension WebBrowserStore: WKNavigationDelegate {
             }
 
             preferences.preferredContentMode = useDesktop ? .desktop : .mobile
-            MainActor.assumeIsolated {
-                let targetUA = useDesktop ? self.desktopSafariUA : self.mobileSafariUA
-                if webView.customUserAgent != targetUA {
-                    webView.customUserAgent = targetUA
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    let targetUA = useDesktop ? self.desktopSafariUA : self.mobileSafariUA
+                    if webView.customUserAgent != targetUA {
+                        webView.customUserAgent = targetUA
+                    }
+                }
+            } else {
+                Task { @MainActor in
+                    let targetUA = useDesktop ? self.desktopSafariUA : self.mobileSafariUA
+                    if webView.customUserAgent != targetUA {
+                        webView.customUserAgent = targetUA
+                    }
                 }
             }
         }
@@ -1109,6 +1118,12 @@ extension WebBrowserStore: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
             self.pageTitle = webView.title ?? ""
+            let isBg = UIApplication.shared.applicationState == .background
+            if isBg {
+                self.webView.evaluateJavaScript("window.__ltOnAppBackground && window.__ltOnAppBackground();", completionHandler: nil)
+            } else {
+                self.webView.evaluateJavaScript("window.__ltOnAppForeground && window.__ltOnAppForeground();", completionHandler: nil)
+            }
             self.pushEcoConfigToPage()
             self.pushShieldConfigToPage()
             self.pushExtraSelectorsToPage()
@@ -1118,13 +1133,13 @@ extension WebBrowserStore: WKNavigationDelegate {
             self.pushPlaylistStateToPage()
             self.setCleanPlayerMode(self.cleanPlayerMode)
 
-            // When a new track finishes loading in Web Fallback while screen is locked/backgrounded,
-            // actively kickstart playback so the next song starts immediately without waiting for screen unlock.
+            // When a new track finishes loading in Web Fallback (foreground OR locked screen),
+            // actively kickstart playback so the video starts immediately without hanging on black screen.
             if self.isWebFallbackActive && !self.userRequestedPause {
                 AudioSessionManager.shared.startBackgroundKeepAlive()
                 self.playKickstartTask?.cancel()
                 self.playKickstartTask = Task { @MainActor [weak self] in
-                    for delayMs in [300, 900, 1800] {
+                    for delayMs in [250, 800, 1600] {
                         try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
                         guard let self, !Task.isCancelled, self.isWebFallbackActive, !self.userRequestedPause else { return }
                         if !self.isPlaying {
@@ -1166,16 +1181,21 @@ extension WebBrowserStore: WKUIDelegate {
 
 struct LiteWebViewRepresentable: UIViewRepresentable {
     let webView: WKWebView
+    var isActiveHost: Bool = true
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
         container.backgroundColor = .clear
-        attachWebView(to: container)
+        if isActiveHost {
+            attachWebView(to: container)
+        }
         return container
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        if webView.superview !== uiView {
+        // CRITICAL: Only attach when this representable is the active visible host!
+        // Prevents a hidden opacity(0) Browser tab from stealing webView out of NowPlayingSheetView.
+        if isActiveHost && webView.superview !== uiView {
             attachWebView(to: uiView)
         }
     }

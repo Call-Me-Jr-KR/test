@@ -1,5 +1,13 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v2.1.1 (2026-12-04) — Fix Video Playback Black Screen & Stall Watchdog
+- **แก้จอวิดีโอดำ / ค้าง `"กำลังเชื่อมต่อสตรีม..."` (`WebBrowserStore.swift`, `EcoUserScripts.swift`, `NativePlayerController.swift`, `WebBrowserTabView.swift`, `NowPlayingSheetView.swift`)**:
+  - เพิ่ม `isActiveHost` ใน `LiteWebViewRepresentable` กันไม่ให้แท็บ Browser ที่ซ่อนอยู่ (`opacity(0)`) ดึง `WKWebView` แย่งออกจากหน้า `NowPlayingSheetView` จนจอดำ
+  - แก้ `EcoUserScripts` ให้เริ่ม `isAppBackgrounded = false` และซิงก์สถานะจริงจาก `UIApplication.shared.applicationState` ใน `didFinish` (เดิมโหลดหน้าขณะซ่อนอยู่ทำให้ `isAppBackgrounded` ค้างเป็น `true` จนไม่ยอมสั่งเปิดเสียง/เล่นวิดีโอ) พร้อมแก้ ID `<style>` (`litetune-eco-style`)
+  - เพิ่ม **6-Second Playback Watchdog** ใน `NativePlayerController.startNativeStream` หาก `AVPlayer` ค้างรอสตรีม HLS/PO-token เกิน 6 วินาทีโดยไม่ error จะสลับไปเล่นใน Clean WebView Player ให้อัตโนมัติทันที และให้ความสำคัญ `ANDROID_VR` ก่อนในโหมด Audio-Only
+
+---
+
 ## v2.1.0 (2026-12-04) — Full Codebase Audit & Hardening (แก้ครบทุกจุด Critical / High / Medium / Low)
 
 ### แก้ไขบั๊กระดับวิกฤต & เสถียรภาพการเล่นเพลง / หน้าจอล็อก

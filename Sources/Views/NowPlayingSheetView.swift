@@ -143,7 +143,7 @@ struct NowPlayingSheetView: View {
     private var mediaStageView: some View {
         ZStack {
             if player.activeEngine == .webFallback {
-                LiteWebViewRepresentable(webView: player.browser.webView)
+                LiteWebViewRepresentable(webView: player.browser.webView, isActiveHost: true)
                     .frame(height: 230)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(crimson.opacity(0.45), lineWidth: 1))

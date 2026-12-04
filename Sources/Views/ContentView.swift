@@ -66,7 +66,7 @@ struct ContentView: View {
 
             // Keep WebView fallback alive off-screen when active, full player minimized, and Browser tab hidden
             if player.activeEngine == .webFallback && activeSheet != .nowPlaying && activeTab != .browser {
-                LiteWebViewRepresentable(webView: player.browser.webView)
+                LiteWebViewRepresentable(webView: player.browser.webView, isActiveHost: true)
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
                     .allowsHitTesting(false)

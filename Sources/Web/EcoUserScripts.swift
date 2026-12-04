@@ -110,8 +110,9 @@ enum EcoUserScripts {
           let lastAutoNextUrl = '';
           let lastQualityKey = '';
           let wasAudioOnly = \(a);
-          let isAppBackgrounded = realDocHidden();
-          let bgTransitionAt = isAppBackgrounded ? Date.now() : 0;
+          // Driven accurately by native __ltOnAppBackground / __ltOnAppForeground (never stuck true from off-screen init!)
+          let isAppBackgrounded = false;
+          let bgTransitionAt = 0;
           let userPaused = false;
           const boundMedia = new WeakSet();
           const reportedLeaks = new Set();
@@ -1368,7 +1369,7 @@ enum EcoUserScripts {
           }
 
           setInterval(() => {
-            if (!document.getElementById('lt-eco-style')) ensureStyle();
+            if (!document.getElementById('litetune-eco-style')) ensureStyle();
             bindMediaEvents();
             reportState();
             if (!isAppBackgrounded && isTopFrame) {

@@ -84,6 +84,7 @@ final class NativePlayerController: ObservableObject {
     private var artworkTask: Task<Void, Never>? = nil
     private var toastTask: Task<Void, Never>? = nil
     private var stopKeepAliveAfterPlayTask: Task<Void, Never>? = nil
+    private var nativePlayWatchdogTask: Task<Void, Never>? = nil
     private var currentArtworkImage: UIImage? = nil
     private var timeObserverToken: Any? = nil
     private var itemStatusObservation: NSKeyValueObservation? = nil
@@ -301,6 +302,7 @@ final class NativePlayerController: ObservableObject {
                     self.isLoadingTrack = false
                     self.userExplicitlyPaused = false
                     self.isInTrackTransition = false
+                    self.nativePlayWatchdogTask?.cancel()
                     self.endTrackTransitionKeepAlive()
                     AudioSessionManager.shared.ensureSessionActive()
                     self.publishNowPlaying(enforceRemoteButtons: true)
@@ -402,6 +404,7 @@ final class NativePlayerController: ObservableObject {
         }
 
         loadTask?.cancel()
+        nativePlayWatchdogTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
         if !fromPlaylist {
             playlistPlaybackActive = false
@@ -473,7 +476,8 @@ final class NativePlayerController: ObservableObject {
             } else {
                 extracted = await YouTubeNativeService.extractStream(
                     videoId: video.id,
-                    otaClients: otaClients
+                    otaClients: otaClients,
+                    preferAndroidVR: self.settings.audioOnlyEco
                 )
             }
 
@@ -534,6 +538,24 @@ final class NativePlayerController: ObservableObject {
             avPlayer.pause()
         }
         publishNowPlaying(enforceRemoteButtons: true)
+
+        // Watchdog: if AVPlayer stalls on YouTube HLS/M4A segments (e.g. 403 PO-token on iPhone IP)
+        // without reporting .failed, seamlessly fall back to Clean WebView Player after 6s!
+        nativePlayWatchdogTask?.cancel()
+        if autoPlay, let video = currentVideo {
+            let expectedVideoId = video.id
+            nativePlayWatchdogTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                guard let self, !Task.isCancelled,
+                      self.activeEngine == .nativeAVPlayer,
+                      self.currentVideo?.id == expectedVideoId,
+                      !self.userExplicitlyPaused,
+                      self.avPlayer.timeControlStatus != .playing,
+                      self.fallbackAttemptedForVideoId != expectedVideoId else { return }
+                self.fallbackAttemptedForVideoId = expectedVideoId
+                self.fallbackToWebView(for: video)
+            }
+        }
     }
 
     private func observePlayerItemStatus(_ item: AVPlayerItem, videoForFallback: YouTubeVideoItem?) {
@@ -562,6 +584,7 @@ final class NativePlayerController: ObservableObject {
     }
 
     private func fallbackToWebView(for video: YouTubeVideoItem) {
+        nativePlayWatchdogTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
@@ -1042,6 +1065,7 @@ final class NativePlayerController: ObservableObject {
         lastUserPauseAt = Date()
         isPlaying = false
         isInTrackTransition = false
+        nativePlayWatchdogTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
         endTrackTransitionKeepAlive()
         AudioSessionManager.shared.stopBackgroundKeepAlive()
