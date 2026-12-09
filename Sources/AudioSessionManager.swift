@@ -12,15 +12,21 @@ final class AudioSessionManager {
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
     var onSeek: ((Double) -> Void)?
+    var onToggleShuffle: ((Bool) -> Void)?
+    var onToggleRepeat: ((Bool) -> Void)?
+    var onChangePlaybackRate: ((Double) -> Void)?
+    var onToggleLike: (() -> Void)?
     var onInterruptionBegan: (() -> Void)?
     var onInterruptionEndedResume: (() -> Void)?
     var onRouteDisconnected: (() -> Void)?
+    var onRouteConnected: ((Bool) -> Void)?
     var onMediaServicesReset: (() -> Void)?
 
     private var remoteCommandsConfigured = false
     private var lastMixWithGames: Bool = false
     private var lastConfiguredMix: Bool? = nil
     private var isSessionActive: Bool = false
+    private(set) var isCarPlayAudioConnected: Bool = false
     private let hiddenVolumeView: MPVolumeView
     private var silentPlayer: AVAudioPlayer?
     private var cachedArtworkSource: UIImage? = nil
@@ -31,6 +37,7 @@ final class AudioSessionManager {
         view.isHidden = false
         view.alpha = 0.01
         self.hiddenVolumeView = view
+        self.isCarPlayAudioConnected = Self.detectCarPlayAudioRoute()
 
         NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -68,10 +75,26 @@ final class AudioSessionManager {
                   let reasonVal = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   let reason = AVAudioSession.RouteChangeReason(rawValue: reasonVal) else { return }
 
-            if reason == .oldDeviceUnavailable {
-                Task { @MainActor in
-                    self?.stopBackgroundKeepAlive()
-                    self?.onRouteDisconnected?()
+            let prevRoute = info[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let disconnectedExternalOutput: Bool = {
+                guard let prevOutputs = prevRoute?.outputs, !prevOutputs.isEmpty else { return true }
+                let externalPorts: Set<AVAudioSession.Port> = [
+                    .headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE,
+                    .carAudio, .usbAudio, .lineOut, .airPlay
+                ]
+                return prevOutputs.contains { externalPorts.contains($0.portType) }
+            }()
+
+            Task { @MainActor in
+                guard let self else { return }
+                let carConnected = Self.detectCarPlayAudioRoute()
+                self.isCarPlayAudioConnected = carConnected
+
+                if reason == .oldDeviceUnavailable && disconnectedExternalOutput {
+                    self.stopBackgroundKeepAlive()
+                    self.onRouteDisconnected?()
+                } else if reason == .newDeviceAvailable || carConnected {
+                    self.onRouteConnected?(carConnected)
                 }
             }
         }
@@ -91,6 +114,10 @@ final class AudioSessionManager {
                 self.onMediaServicesReset?()
             }
         }
+    }
+
+    static func detectCarPlayAudioRoute() -> Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
     }
 
     func configure(mixWithGames: Bool, activate: Bool = true) {
@@ -133,22 +160,31 @@ final class AudioSessionManager {
         enforceTrackButtonsOnRemoteCenter()
     }
 
-    /// Keeps iOS UIBackgroundModes(audio) active for WKWebView fallback playback
-    /// and across brief track-end transitions (stopped automatically when paused or idle).
+    /// Keeps iOS UIBackgroundModes(audio) active in background, during WKWebView fallback,
+    /// and across track-end transitions (stopped automatically when paused or idle in foreground).
     func startBackgroundKeepAlive() {
         ensureSessionActive()
         if silentPlayer == nil {
-            let wav = Self.makeSilentWavData()
-            if let player = try? AVAudioPlayer(data: wav) {
-                player.numberOfLoops = -1
-                player.volume = 0.01
-                player.prepareToPlay()
-                silentPlayer = player
+            silentPlayer = Self.buildSilentPlayer()
+        }
+        if let player = silentPlayer {
+            if !player.isPlaying {
+                if !player.play() {
+                    // Rebuild if iOS invalidated the audio unit after interruption/background transition
+                    silentPlayer = Self.buildSilentPlayer()
+                    silentPlayer?.play()
+                }
             }
         }
-        if silentPlayer?.isPlaying == false {
-            silentPlayer?.play()
-        }
+    }
+
+    private static func buildSilentPlayer() -> AVAudioPlayer? {
+        let wav = makeSilentWavData()
+        guard let player = try? AVAudioPlayer(data: wav) else { return nil }
+        player.numberOfLoops = -1
+        player.volume = 0.005
+        player.prepareToPlay()
+        return player
     }
 
     func stopBackgroundKeepAlive() {
@@ -160,12 +196,18 @@ final class AudioSessionManager {
     func updateNowPlaying(
         title: String,
         artist: String = "KONG_TUBE",
+        albumTitle: String? = nil,
         isPlaying: Bool,
         duration: Double = 0,
         elapsed: Double = 0,
         playbackRate: Double = 1.0,
         isLive: Bool = false,
         artwork: UIImage? = nil,
+        queueIndex: Int? = nil,
+        queueCount: Int? = nil,
+        shuffleEnabled: Bool? = nil,
+        repeatEnabled: Bool? = nil,
+        isLiked: Bool? = nil,
         enforceRemoteButtons: Bool = false
     ) {
         let safeRate = (playbackRate.isFinite && playbackRate > 0) ? playbackRate : 1.0
@@ -173,8 +215,19 @@ final class AudioSessionManager {
             MPMediaItemPropertyTitle: title.isEmpty ? "KONG_TUBE" : title,
             MPMediaItemPropertyArtist: artist.isEmpty ? "KONG_TUBE" : artist,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? safeRate : 0.0,
-            MPNowPlayingInfoPropertyIsLiveStream: isLive
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+            MPNowPlayingInfoPropertyIsLiveStream: isLive,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
         ]
+        if let albumTitle, !albumTitle.isEmpty {
+            info[MPMediaItemPropertyAlbumTitle] = albumTitle
+        }
+        if let queueCount, queueCount > 0 {
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queueCount
+            if let queueIndex, queueIndex >= 0, queueIndex < queueCount {
+                info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = queueIndex
+            }
+        }
         if !isLive && duration > 0 && duration.isFinite {
             let safeElapsed = elapsed.isFinite ? max(0, min(duration, elapsed)) : 0
             info[MPMediaItemPropertyPlaybackDuration] = duration
@@ -192,13 +245,25 @@ final class AudioSessionManager {
             cachedArtworkSource = nil
             cachedMPArtwork = nil
         }
+
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        let cmdCenter = MPRemoteCommandCenter.shared()
+        if let shuffleEnabled {
+            cmdCenter.changeShuffleModeCommand.currentShuffleType = shuffleEnabled ? .items : .off
+        }
+        if let repeatEnabled {
+            cmdCenter.changeRepeatModeCommand.currentRepeatType = repeatEnabled ? .all : .off
+        }
+        if let isLiked {
+            cmdCenter.likeCommand.isActive = isLiked
+        }
         if enforceRemoteButtons {
             enforceTrackButtonsOnRemoteCenter()
         }
     }
 
-    /// Ensures Lock Screen & Control Center always show Previous / Next Track buttons
+    /// Ensures Lock Screen, Control Center, and CarPlay Now Playing always show Previous / Next Track buttons
     /// instead of -10s / +10s skip buttons (even if WKWebView tries to enable skip commands).
     func enforceTrackButtonsOnRemoteCenter() {
         let center = MPRemoteCommandCenter.shared()
@@ -211,6 +276,10 @@ final class AudioSessionManager {
         center.playCommand.isEnabled = true
         center.pauseCommand.isEnabled = true
         center.togglePlayPauseCommand.isEnabled = true
+        center.changeShuffleModeCommand.isEnabled = true
+        center.changeRepeatModeCommand.isEnabled = true
+        center.changePlaybackRateCommand.isEnabled = true
+        center.likeCommand.isEnabled = true
     }
 
     /// Sets iOS output volume at exact 1% resolution using Apple's public MPVolumeView slider.
@@ -246,6 +315,10 @@ final class AudioSessionManager {
         center.nextTrackCommand.removeTarget(nil)
         center.previousTrackCommand.removeTarget(nil)
         center.changePlaybackPositionCommand.removeTarget(nil)
+        center.changeShuffleModeCommand.removeTarget(nil)
+        center.changeRepeatModeCommand.removeTarget(nil)
+        center.changePlaybackRateCommand.removeTarget(nil)
+        center.likeCommand.removeTarget(nil)
         remoteCommandsConfigured = false
     }
 
@@ -255,7 +328,7 @@ final class AudioSessionManager {
 
         let center = MPRemoteCommandCenter.shared()
 
-        // Explicitly disable -10s / +10s skip buttons so Lock Screen & Control Center show Prev / Next Track
+        // Explicitly disable -10s / +10s skip buttons so Lock Screen, Control Center & CarPlay show Prev / Next Track
         center.skipForwardCommand.isEnabled = false
         center.skipBackwardCommand.isEnabled = false
         center.seekForwardCommand.isEnabled = false
@@ -308,6 +381,39 @@ final class AudioSessionManager {
             guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             let targetTime = posEvent.positionTime
             Task { @MainActor in self?.onSeek?(targetTime) }
+            return .success
+        }
+
+        // CarPlay & Lock Screen Shuffle / Repeat / Playback Speed / Like controls
+        center.changeShuffleModeCommand.isEnabled = true
+        center.changeShuffleModeCommand.addTarget { [weak self] event in
+            guard let shuffleEvent = event as? MPChangeShuffleModeCommandEvent else { return .commandFailed }
+            let enable = shuffleEvent.shuffleType != .off
+            Task { @MainActor in self?.onToggleShuffle?(enable) }
+            return .success
+        }
+
+        center.changeRepeatModeCommand.isEnabled = true
+        center.changeRepeatModeCommand.addTarget { [weak self] event in
+            guard let repeatEvent = event as? MPChangeRepeatModeCommandEvent else { return .commandFailed }
+            let enable = repeatEvent.repeatType != .off
+            Task { @MainActor in self?.onToggleRepeat?(enable) }
+            return .success
+        }
+
+        center.changePlaybackRateCommand.isEnabled = true
+        center.changePlaybackRateCommand.supportedPlaybackRates = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
+        center.changePlaybackRateCommand.addTarget { [weak self] event in
+            guard let rateEvent = event as? MPChangePlaybackRateCommandEvent else { return .commandFailed }
+            let rate = Double(rateEvent.playbackRate)
+            Task { @MainActor in self?.onChangePlaybackRate?(rate) }
+            return .success
+        }
+
+        center.likeCommand.isEnabled = true
+        center.likeCommand.localizedTitle = "บันทึกเข้าเพลย์ลิสต์"
+        center.likeCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.onToggleLike?() }
             return .success
         }
     }

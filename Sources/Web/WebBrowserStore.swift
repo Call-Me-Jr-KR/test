@@ -107,6 +107,7 @@ final class WebBrowserStore: NSObject, ObservableObject {
     var isWebFallbackActive: Bool = false
     var cleanPlayerMode: Bool = false
     private var lastExplicitPauseAt: Date = .distantPast
+    private var lastBackgroundEnteredAt: Date = .distantPast
     private var retriedWithoutBlockerForUrl: String? = nil
 
     init(settings: AppSettings, playlistStore: PlaylistStore, autoLoadInitialUrl: Bool = false) {
@@ -284,13 +285,14 @@ final class WebBrowserStore: NSObject, ObservableObject {
         // Note: pulling down Control Center also triggers willResignActiveNotification.
         // Only keep audio session alive here; do NOT fire __ltOnAppBackground() until didEnterBackground
         // so pausing from Control Center is never mistaken for an iOS background-transition pause.
-        guard isWebFallbackActive && isPlaying && !userRequestedPause else { return }
+        guard (isWebFallbackActive || isPlaying) && !userRequestedPause else { return }
         stopKeepAliveTask?.cancel()
         AudioSessionManager.shared.startBackgroundKeepAlive()
     }
 
     private func handleAppDidEnterBackground() {
-        guard isWebFallbackActive && isPlaying && !userRequestedPause else { return }
+        guard (isWebFallbackActive || isPlaying) && !userRequestedPause else { return }
+        lastBackgroundEnteredAt = Date()
         stopKeepAliveTask?.cancel()
         bgResumeTask?.cancel()
         AudioSessionManager.shared.startBackgroundKeepAlive()
@@ -304,20 +306,17 @@ final class WebBrowserStore: NSObject, ObservableObject {
         }
         bgTaskId = capturedId
 
-        webView.evaluateJavaScript("window.__ltOnAppBackground && window.__ltOnAppBackground();", completionHandler: nil)
+        // Pass forceResume=true since Swift knows user did NOT explicitly pause (defeats pause-before-JS race!)
+        webView.evaluateJavaScript("window.__ltOnAppBackground && window.__ltOnAppBackground(true);", completionHandler: nil)
 
         bgResumeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            guard let self, !Task.isCancelled, !self.userRequestedPause else { return }
-            AudioSessionManager.shared.ensureSessionActive()
-            self.webView.evaluateJavaScript("window.__ltResumeIfInterrupted && window.__ltResumeIfInterrupted();", completionHandler: nil)
-
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            guard !Task.isCancelled, !self.userRequestedPause else { return }
-            self.webView.evaluateJavaScript("window.__ltResumeIfInterrupted && window.__ltResumeIfInterrupted();", completionHandler: nil)
-
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            guard !Task.isCancelled, self.bgTaskId == capturedId else { return }
+            for delayMs in [200, 600, 1200, 2200] {
+                try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                guard let self, !Task.isCancelled, !self.userRequestedPause else { return }
+                AudioSessionManager.shared.ensureSessionActive()
+                self.webView.evaluateJavaScript("window.__ltResumeIfInterrupted && window.__ltResumeIfInterrupted();", completionHandler: nil)
+            }
+            guard let self, !Task.isCancelled, self.bgTaskId == capturedId else { return }
             self.endBackgroundTaskIfNeeded()
         }
     }
@@ -1018,9 +1017,12 @@ extension WebBrowserStore: WKScriptMessageHandler {
                         self.stopKeepAliveTask?.cancel()
                         AudioSessionManager.shared.startBackgroundKeepAlive()
                     } else if userPaused {
-                        self.userRequestedPause = true
-                        self.stopKeepAliveTask?.cancel()
-                        AudioSessionManager.shared.stopBackgroundKeepAlive()
+                        let inBgTransition = Date().timeIntervalSince(self.lastBackgroundEnteredAt) < 3.0
+                        if !inBgTransition || self.userRequestedPause {
+                            self.userRequestedPause = true
+                            self.stopKeepAliveTask?.cancel()
+                            AudioSessionManager.shared.stopBackgroundKeepAlive()
+                        }
                     }
                     self.onWebNowPlayingUpdate?(self.nowPlayingTitle, playing, safeProgress, duration, currentTime)
                 }
@@ -1142,7 +1144,8 @@ extension WebBrowserStore: WKNavigationDelegate {
             self.pageTitle = webView.title ?? ""
             let isBg = UIApplication.shared.applicationState == .background
             if isBg {
-                self.webView.evaluateJavaScript("window.__ltOnAppBackground && window.__ltOnAppBackground();", completionHandler: nil)
+                let forceResume = !self.userRequestedPause ? "true" : "false"
+                self.webView.evaluateJavaScript("window.__ltOnAppBackground && window.__ltOnAppBackground(\(forceResume));", completionHandler: nil)
             } else {
                 self.webView.evaluateJavaScript("window.__ltOnAppForeground && window.__ltOnAppForeground();", completionHandler: nil)
             }

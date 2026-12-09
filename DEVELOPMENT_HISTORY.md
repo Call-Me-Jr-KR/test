@@ -60,7 +60,8 @@
 | 19 | `72ece13` | **แก้จบเพลงตอนล็อกหน้าจอแล้วไม่เล่นเพลงถัดไป:** ดึงคิว Up Next ให้ทำงานทั้งใน `AVPlayer` และ `Web Fallback`, คง Background Keep-Alive + `beginBackgroundTask` ข้ามช่วงเปลี่ยนเพลง, และให้ `WKWebView.didFinish` สั่งเริ่มเล่นเพลงใหม่อัตโนมัติขณะล็อกหน้าจอ |
 | 20 | `fb4bc52` | **Full Codebase Audit & Hardening (`v1.0.19` — แก้ครบทั้ง 33 ไฟล์):** ตรวจโค้ดทุกบรรทัดและแก้บั๊กครบทุกระดับ ได้แก่: แก้ compile error `currentDownloadedItemId: UUID?`, แก้ปุ่ม Mute สลับซ้ำ 2 รอบ, แก้เสียงเบาลงแบบยกกำลังสอง (`LockCtrl` vs `GameMix`), ตั้งค่าเริ่มต้น `mixWithGames = false`, จัดการสายเข้า/ถอดหูฟัง/media services reset, แก้ `document.hidden` spoof ขัด Auto-Resume ตัวเอง, แก้ Regex `|` ใน WebKit Content Blocker (`[:/]`, `[&?]`), อุดช่องโหว่ Cookie/Scheme/Path Traversal/Race Condition ใน `DownloadManager`, ใช้ UTF-8 byte scanner ใน `YouTubePlaylistImporter`, ย้ายไฟล์ระบบภายในไป `Application Support`, รวม `.sheet(item: $activeSheet)` เดียวกัน `.sheet` ชนบน iOS 16, และใช้ `ZStack` รักษาสถานะทุกแท็บ |
 | 21 | `aaa8d4e` | **แก้จอดำ & ค้างเชื่อมต่อ (`v1.0.20`):** เพิ่ม `isActiveHost` ใน `LiteWebViewRepresentable` กันแท็บ Browser ที่ซ่อนอยู่แย่ง `WKWebView` ออกจาก `NowPlayingSheetView`, ซิงก์ `isAppBackgrounded` จาก `UIApplication.shared.applicationState`, แก้ ID `<style>` (`litetune-eco-style`), และเพิ่ม 6-second `AVPlayer` stall watchdog |
-| 22 | `0976ac2` | **แก้ค้าง `"กำลังเชื่อมต่อสตรีม..."` & Web Fallback จอดำแบบครบวงจร (`v1.0.21` — ล่าสุด):** รีเซ็ต `userRequestedPause` ผ่าน `prepareForWebFallback`, เพิ่ม `hasPlayedOnce` กัน YouTube initial pause ไม่ให้ poison `userPaused = true`, เปลี่ยน `LiteWebViewRepresentable` เป็น `WebViewHostContainer` แบบ Frame-based (`layoutSubviews`), เพิ่มเกราะกันบล็อกโดเมน/CSS หลักของ YouTube (`isProtectedDomain` / `isUnsafeHiddenSelector`), เพิ่มตัวกู้ navigation error 104 / WebContent process crash, ให้โหมด Video HD ลองไคลเอนต์ถัดไปหาก `IOS` ไม่มีลิงก์วิดีโอ, และแสดงสถานะสตรีมจริงพร้อมปุ่ม **"ลองใหม่"** ใน `NowPlayingSheetView` |
+| 22 | `0976ac2` | **แก้ค้าง `"กำลังเชื่อมต่อสตรีม..."` & Web Fallback จอดำแบบครบวงจร (`v1.0.21`):** รีเซ็ต `userRequestedPause` ผ่าน `prepareForWebFallback`, เพิ่ม `hasPlayedOnce` กัน YouTube initial pause ไม่ให้ poison `userPaused = true`, เปลี่ยน `LiteWebViewRepresentable` เป็น `WebViewHostContainer` แบบ Frame-based (`layoutSubviews`), เพิ่มเกราะกันบล็อกโดเมน/CSS หลักของ YouTube (`isProtectedDomain` / `isUnsafeHiddenSelector`), เพิ่มตัวกู้ navigation error 104 / WebContent process crash, ให้โหมด Video HD ลองไคลเอนต์ถัดไปหาก `IOS` ไม่มีลิงก์วิดีโอ, และแสดงสถานะสตรีมจริงพร้อมปุ่ม **"ลองใหม่"** ใน `NowPlayingSheetView` |
+| 23 | `pending` | **แก้เพลงดับตอนปิดหน้าจอ/ปัดออก & เล่นเพลงถัดไปอัตโนมัติ + รองรับ Apple CarPlay (`v2.2.0`):** เพิ่ม `didEnterBackground`/`willEnterForeground` lifecycle + ถอด `AVPlayerViewController.player` และปิด video tracks ชั่วคราวตอนแบ็กกราวด์ (Apple QA1668), คง Silent Audio Keep-Alive ตลอดช่วงแบ็กกราวด์, ใช้ Native Audio-Only + Multi-Client Retry ก่อนตกไป WebView ตอนล็อกจอ, อุด Race Condition `pause`-before-`didEnterBackground` ใน `EcoUserScripts`/`WebBrowserStore` + Native Web-End Watchdog, และเพิ่มการรองรับ **Apple CarPlay** ครบทั้ง Now Playing / พวงมาลัยรถยนต์ (Shuffle/Repeat/Speed/Like/Queue) และหน้าแอป Native CarPlay 4 แท็บ (`CarPlaySceneDelegate.swift` + `AppContainer.shared`) |
 
 ---
 
@@ -80,9 +81,11 @@ E:\git\test\
 │   ├── shield-rules.json                    # โดเมน/path บล็อกโฆษณาเพิ่มเติม
 │   ├── kong-patch.js                        # JS Hot-patch สำหรับแก้ทางโฆษณา YouTube แบบใหม่
 │   └── litetune-radio.html                  # หน้าวิทยุเวอร์ชัน OTA
-└── Sources/                                 # ซอร์สโค้ด Swift ทั้งหมด 25 ไฟล์
-    ├── LiteTuneApp.swift                    # @main Entry Point + AppContainer (DI ถือ Store ทั้งหมด)
-    ├── AudioSessionManager.swift            # AVAudioSession, Silent Keep-Alive, Now Playing & Remote Commands
+└── Sources/                                 # ซอร์สโค้ด Swift ทั้งหมด 26 ไฟล์
+    ├── LiteTuneApp.swift                    # @main Entry Point + AppContainer.shared (DI ถือ Store ทั้งหมด)
+    ├── AudioSessionManager.swift            # AVAudioSession, Silent Keep-Alive, Now Playing, CarPlay Route & Remote Commands
+    ├── CarPlay/
+    │   └── CarPlaySceneDelegate.swift       # Native Apple CarPlay 4-Tab UI (ล่าสุด/เพลย์ลิสต์/ออฟไลน์/วิทยุ) + Up Next Queue
     ├── Models/
     │   ├── PlaylistModels.swift             # AppStoragePaths, PlaylistStore, AppSettings (UserDefaults)
     │   └── YouTubeModels.swift              # YouTubeVideoItem, ExtractedStream, MusicCategory, RadioStation, HistoryStore

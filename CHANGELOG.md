@@ -1,5 +1,17 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v2.2.0 (2026-12-09) — Bulletproof Background/Lock-Screen Playback, Auto-Next & Apple CarPlay Support
+- **แก้ปัญหาปิดหน้าจอ / ปัดออกหน้าโฮมแล้วเพลงที่เล่นอยู่ดับ และไม่เล่นเพลงถัดไปเมื่อเพลงจบ (`NativePlayerController.swift`, `WebBrowserStore.swift`, `EcoUserScripts.swift`, `AudioSessionManager.swift`, `YouTubeNativeService.swift`, `NowPlayingSheetView.swift`)**:
+  - **แก้ `AVPlayer` ดับเมื่อปิดจอ/ปัดออกในโหมด Video HD / HLS / MP4 ออฟไลน์**: เพิ่ม `UIApplication` lifecycle observers (`willResignActive`, `didEnterBackground`, `willEnterForeground`) และ `AVPlayerViewControllerDelegate` ใน `NativeVideoPlayerView` เพื่อถอด `AVPlayer` ออกจาก `AVPlayerViewController` และปิด video tracks ชั่วคราวเมื่อเข้าแบ็กกราวด์ (กรณีไม่ได้เปิด PiP) แล้วคืนค่าอัตโนมัติเมื่อกลับเข้าแอป ตามแนวทาง Apple QA1668 พร้อมกู้ playback อัตโนมัติหาก iOS สั่ง pause ระหว่างเข้าแบ็กกราวด์
+  - **คง Silent Audio Keep-Alive ตลอดช่วงแบ็กกราวด์ & อุ่นเครื่องก่อนจบเพลงทั้ง M4A/HLS**: ไม่หยุด keep-alive ขณะแอปอยู่แบ็กกราวด์ และใช้ `effectiveDur` รองรับสตรีม HLS เพื่อให้ iOS ไม่ระงับโปรเซสระหว่างรอยต่อเปลี่ยนเพลง
+  - **บังคับดึงสตรีมเสียง Native (`AVPlayer`) ก่อนเสมอเมื่อเปลี่ยนเพลงในแบ็กกราวด์ + Multi-Client Retry**: หากเพลงจบตอนล็อกหน้าจอ จะดึงสตรีม M4A/Audio-Only เล่นผ่าน `AVPlayer` ก่อน (และสลับกลับเป็น Video HD อัตโนมัติเมื่อปลดล็อกกลับมา) พร้อมลอง Innertube client สำรอง (`ANDROID_VR` ↔ `IOS`) ก่อนตกไป WebView Fallback
+  - **แก้ Race Condition ใน Web Fallback / Browser ที่ทำให้เพลงดับทันทีตอนล็อกหน้าจอ**: ดัก `visibilitychange` / `pagehide` ก่อน `stopImmediatePropagation()` เพื่อตั้ง `bgTransitionAt` ทันที, แยก `explicitUserPause` ออกจาก pause ของ iOS WebKit, ส่ง `window.__ltOnAppBackground(true)` จาก Swift, เพิ่ม Native Web-End Watchdog กัน iOS throttle `ended` event ใน `WKWebView`, และคง ad-skip ไว้ขณะแบ็กกราวด์
+- **เพิ่มการรองรับ Apple CarPlay (`CarPlaySceneDelegate.swift`, `AudioSessionManager.swift`, `LiteTuneApp.swift`, `Resources/Info.plist`, `project.yml`, `ToolsSheetView.swift`)**:
+  - **CarPlay Now Playing + พวงมาลัยรถยนต์ (ใช้งานได้ทันทีทุกเครื่อง รวมถึง SideStore / AltStore)**: ส่งข้อมูล Album, Queue Index/Count, MediaType ไปยัง `MPNowPlayingInfoCenter`, เพิ่มปุ่มควบคุม Shuffle / Repeat / Playback Speed / Like บนหน้า Now Playing, และตรวจจับเส้นทางเสียง `.carAudio` พร้อมสลับเข้าโหมด `LockCtrl` อัตโนมัติเมื่อเชื่อมต่อ CarPlay
+  - **Native CarPlay Dashboard App (`CPTemplateApplicationSceneDelegate`)**: เพิ่ม `CarPlaySceneDelegate` แสดง 4 แท็บบนจอรถ (**ล่าสุด**, **เพลย์ลิสต์**, **ออฟไลน์**, **วิทยุ 24 ชม.**) + หน้า **Up Next Queue** + ซิงก์ข้อมูลสดผ่าน Combine ผ่าน `AppContainer.shared` (พร้อมประกาศ `CPTemplateApplicationSceneSessionRoleApplication` อย่างปลอดภัยไม่กระทบการเซ็น SideStore ฟรี)
+
+---
+
 ## v2.1.2 (2026-12-04) — Fix Stuck "กำลังเชื่อมต่อสตรีม..." & Web Fallback Auto-Start
 - **แก้ปัญหาค้าง `"กำลังเชื่อมต่อสตรีม..."` / จอดำเวลาเล่นวิดีโอ (`WebBrowserStore.swift`, `EcoUserScripts.swift`, `NativePlayerController.swift`, `YouTubeNativeService.swift`, `ContentBlockerRules.swift`, `PlaylistModels.swift`, `AudioSessionManager.swift`, `NowPlayingSheetView.swift`)**:
   - **รีเซ็ต `userRequestedPause` ก่อนสลับเข้า Web Fallback (`prepareForWebFallback`)**: แก้บั๊กที่ `stopAndIdle()` ตั้งค่า `userRequestedPause = true` ค้างไว้ ทำให้ `didFinish` ไม่ยอม kickstart สั่งเล่นวิดีโอ

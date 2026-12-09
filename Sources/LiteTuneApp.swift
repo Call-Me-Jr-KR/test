@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct LiteTuneApp: App {
-    @StateObject private var container = AppContainer()
+    @ObservedObject private var container = AppContainer.shared
 
     var body: some Scene {
         WindowGroup {
@@ -20,6 +20,8 @@ struct LiteTuneApp: App {
 
 @MainActor
 final class AppContainer: ObservableObject {
+    static let shared = AppContainer()
+
     let settings: AppSettings
     let playlistStore: PlaylistStore
     let historyStore: HistoryStore

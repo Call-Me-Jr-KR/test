@@ -46,7 +46,7 @@ struct NowPlayingSheetView: View {
         .fullScreenCover(isPresented: $showNativeFullscreen) {
             ZStack(alignment: .topLeading) {
                 Color.black.ignoresSafeArea()
-                NativeVideoPlayerView(player: player.avPlayer)
+                NativeVideoPlayerView(player: player.avPlayer, controller: player)
                     .ignoresSafeArea()
                 Button {
                     showNativeFullscreen = false
@@ -160,7 +160,7 @@ struct NowPlayingSheetView: View {
                         )
                         .overlay(RoundedRectangle(cornerRadius: 16).stroke(border, lineWidth: 1))
                 } else {
-                    NativeVideoPlayerView(player: player.avPlayer)
+                    NativeVideoPlayerView(player: player.avPlayer, controller: player)
                         .frame(height: 230)
                         .clipShape(RoundedRectangle(cornerRadius: 16))
                         .overlay(RoundedRectangle(cornerRadius: 16).stroke(border, lineWidth: 1))

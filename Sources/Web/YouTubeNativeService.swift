@@ -353,9 +353,11 @@ enum YouTubeNativeService {
         videoId: String,
         otaClients: [OTAInnertubeClient]? = nil,
         preferAndroidVR: Bool = false,
-        requireVideo: Bool = false
+        requireVideo: Bool = false,
+        excludingClients: Set<String> = []
     ) async -> ExtractedStream? {
         let specs = buildDeduplicatedSpecs(otaClients: otaClients, preferAndroidVR: preferAndroidVR)
+            .filter { !excludingClients.contains($0.name) }
         var firstAudioOnlyMatch: ExtractedStream? = nil
         for spec in specs {
             if let extracted = await requestPlayerStream(videoId: videoId, spec: spec) {

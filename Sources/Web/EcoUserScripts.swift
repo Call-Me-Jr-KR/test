@@ -67,6 +67,31 @@ enum EcoUserScripts {
             } catch { return false; }
           };
 
+          // Track real visibility transitions BEFORE spoofing/stopping propagation so we record
+          // bgTransitionAt the exact millisecond iOS hides the page (defeats pause-before-didEnterBackground race!).
+          let isAppBackgrounded = false;
+          let bgTransitionAt = 0;
+          let userPaused = false;
+          let explicitUserPause = false;
+          let hasPlayedOnce = false;
+          let trackedPlayUrl = '';
+
+          try {
+            const onRealVisibilityOrHide = () => {
+              const hiddenNow = realDocHidden();
+              if (hiddenNow) {
+                isAppBackgrounded = true;
+                bgTransitionAt = Date.now();
+              }
+            };
+            document.addEventListener('visibilitychange', onRealVisibilityOrHide, true);
+            document.addEventListener('webkitvisibilitychange', onRealVisibilityOrHide, true);
+            window.addEventListener('pagehide', () => {
+              isAppBackgrounded = true;
+              bgTransitionAt = Date.now();
+            }, true);
+          } catch {}
+
           // Keep YouTube / YT Music playing in background & lock screen on iOS (scoped ONLY to YouTube!)
           try {
             if (isYouTubeHost()) {
@@ -110,12 +135,6 @@ enum EcoUserScripts {
           let lastAutoNextUrl = '';
           let lastQualityKey = '';
           let wasAudioOnly = \(a);
-          // Driven accurately by native __ltOnAppBackground / __ltOnAppForeground (never stuck true from off-screen init!)
-          let isAppBackgrounded = false;
-          let bgTransitionAt = 0;
-          let userPaused = false;
-          let hasPlayedOnce = false;
-          let trackedPlayUrl = '';
           const boundMedia = new WeakSet();
           const reportedLeaks = new Set();
           const reportedMediaUrls = new Set();
@@ -205,6 +224,7 @@ enum EcoUserScripts {
               };
               const pauseAllWebMedia = () => {
                 userPaused = true;
+                explicitUserPause = true;
                 try {
                   const p = document.getElementById('movie_player');
                   if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
@@ -213,6 +233,7 @@ enum EcoUserScripts {
               };
               const playAllWebMedia = () => {
                 userPaused = false;
+                explicitUserPause = false;
                 try {
                   const p = document.getElementById('movie_player');
                   if (p && typeof p.playVideo === 'function') p.playVideo();
@@ -267,8 +288,10 @@ enum EcoUserScripts {
                 const media = document.querySelector('audio, video');
                 if (media && !media.paused) {
                   userPaused = true;
+                  explicitUserPause = true;
                 } else if (media && media.paused) {
                   userPaused = false;
+                  explicitUserPause = false;
                 }
               }
             } catch {}
@@ -849,32 +872,37 @@ enum EcoUserScripts {
             if (url === lastEndedUrl) return;
             lastEndedUrl = url;
             postToNative({ type: 'trackEnded', url });
-            triggerAutoNextIfStuck(url);
+            // In Clean Player mode, NativePlayerController owns the Up-Next queue; don't fight it with DOM next click.
+            if (!window.__ltConfig.cleanPlayerMode) {
+              triggerAutoNextIfStuck(url);
+            }
           }
 
           function resumeMediaIfBackgroundInterrupted(m) {
-            if (!m || userPaused || inAd || m.ended) return;
+            if (!m || userPaused || explicitUserPause || inAd || m.ended) return;
             // Ignore YouTube's internal initial-load pause events BEFORE playback actually starts,
             // otherwise userPaused gets poisoned to true and blocks kickstart autoplay!
             if (!hasPlayedOnce && (Number(m.currentTime) || 0) < 0.25) {
               return;
             }
-            // ONLY auto-resume when app is genuinely backgrounded (native __ltOnAppBackground or realDocHidden)
-            // AND within the first 1.8s of entering background (iOS WebKit's native background pause).
-            // Never auto-resume Control Center pauses or Lock Screen user Pause taps!
             const actuallyHidden = isAppBackgrounded || realDocHidden();
-            const inBgTransitionWindow = actuallyHidden && bgTransitionAt > 0 && (Date.now() - bgTransitionAt) < 1800;
-            if (!inBgTransitionWindow) {
+            const inBgTransitionWindow = bgTransitionAt > 0 && (Date.now() - bgTransitionAt) < 3000;
+            // When the page is genuinely hidden (screen locked / swiped to Home) and the user did NOT
+            // tap Pause via Lock Screen / Control Center / web button, iOS WebKit is pausing the video
+            // element on background transition -> ALWAYS auto-resume instead of poisoning userPaused!
+            if (!actuallyHidden && !inBgTransitionWindow) {
               userPaused = true;
               return;
             }
-            setTimeout(() => {
-              try {
-                if (!userPaused && !inAd && m.paused && !m.ended) {
-                  m.play().catch(() => {});
-                }
-              } catch {}
-            }, 80);
+            for (const delay of [80, 350]) {
+              setTimeout(() => {
+                try {
+                  if (!userPaused && !explicitUserPause && !inAd && m.paused && !m.ended) {
+                    m.play().catch(() => {});
+                  }
+                } catch {}
+              }, delay);
+            }
           }
 
           function bindMediaEvents() {
@@ -893,6 +921,7 @@ enum EcoUserScripts {
                   hasPlayedOnce = true;
                   trackedPlayUrl = location.href;
                   userPaused = false;
+                  explicitUserPause = false;
                   if (location.href !== lastEndedUrl) {
                     lastEndedUrl = '';
                     lastAutoNextUrl = '';
@@ -1079,14 +1108,18 @@ enum EcoUserScripts {
             }
           }
 
-          window.__ltOnAppBackground = () => {
+          window.__ltOnAppBackground = (forceResume) => {
             isAppBackgrounded = true;
             bgTransitionAt = Date.now();
+            if (forceResume === true) {
+              userPaused = false;
+              explicitUserPause = false;
+            }
             window.__ltResumeIfInterrupted();
           };
 
           window.__ltResumeIfInterrupted = () => {
-            if (userPaused || inAd) return;
+            if (userPaused || explicitUserPause || inAd) return;
             const medias = document.querySelectorAll('audio, video');
             for (const m of medias) {
               try {
@@ -1215,6 +1248,7 @@ enum EcoUserScripts {
             };
             if (cmd === 'play') {
               userPaused = false;
+              explicitUserPause = false;
               try {
                 const p = document.getElementById('movie_player');
                 if (p && typeof p.playVideo === 'function') p.playVideo();
@@ -1227,6 +1261,7 @@ enum EcoUserScripts {
             }
             if (cmd === 'pause') {
               userPaused = true;
+              explicitUserPause = true;
               try {
                 const p = document.getElementById('movie_player');
                 if (p && typeof p.pauseVideo === 'function') p.pauseVideo();
@@ -1241,6 +1276,7 @@ enum EcoUserScripts {
               const currentMedia = document.querySelector('audio, video');
               if (currentMedia) {
                 userPaused = !currentMedia.paused;
+                explicitUserPause = userPaused;
               }
               if (host.startsWith('music.youtube.com') && clickFirst(['#play-pause-button'])) return;
               if (host.includes('youtube.com') && clickFirst(['.ytp-play-button', '.icon-button[aria-label*="Pause"]', '.icon-button[aria-label*="Play"]'])) return;
@@ -1250,6 +1286,7 @@ enum EcoUserScripts {
             }
             if (cmd === 'next') {
               userPaused = false;
+              explicitUserPause = false;
               if (host.startsWith('music.youtube.com') && clickFirst(['.next-button'])) return;
               if (host.includes('youtube.com') && clickFirst(['.ytp-next-button'])) return;
               if (host.includes('soundcloud.com') && clickFirst(['.skipControl__next'])) return;
@@ -1258,6 +1295,7 @@ enum EcoUserScripts {
             }
             if (cmd === 'prev') {
               userPaused = false;
+              explicitUserPause = false;
               if (host.startsWith('music.youtube.com') && clickFirst(['.previous-button'])) return;
               if (host.includes('youtube.com') && clickFirst(['.ytp-prev-button'])) return;
               if (host.includes('soundcloud.com') && clickFirst(['.skipControl__previous'])) return;
@@ -1389,10 +1427,15 @@ enum EcoUserScripts {
             if (!document.getElementById('litetune-eco-style')) ensureStyle();
             bindMediaEvents();
             reportState();
-            if (!isAppBackgrounded && isTopFrame) {
-              optimizeYouTube();
-              applyAudioAndSpeed();
-              sniffDomMedia();
+            if (isTopFrame) {
+              if (!isAppBackgrounded) {
+                optimizeYouTube();
+                applyAudioAndSpeed();
+                sniffDomMedia();
+              } else if (window.__ltConfig.adBlock && isYouTubeHost()) {
+                // Keep lightweight ad-skip & "Are you still watching?" dismissal running in background
+                optimizeYouTube();
+              }
             }
           }, 550);
 

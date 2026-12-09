@@ -172,6 +172,29 @@ struct ToolsSheetView: View {
                     }
                 }
 
+                // CarPlay Integration Status Card
+                sectionCard(
+                    title: "Apple CarPlay & พวงมาลัยรถยนต์",
+                    badge: player.isCarPlayAudioConnected ? "เชื่อมต่อแล้ว" : "พร้อมใช้งาน"
+                ) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "car.fill")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundColor(player.isCarPlayAudioConnected ? emeraldFg : blueFg)
+                            Text(player.isCarPlayAudioConnected
+                                 ? "กำลังเชื่อมต่อเสียงผ่าน Apple CarPlay (เปิด LockCtrl อัตโนมัติ)"
+                                 : "รองรับ CarPlay Now Playing + ปุ่มพวงมาลัย (Play/Pause/Next/Prev/Shuffle/Repeat/Like)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+                        Text("• หน้าแอป CarPlay เต็มรูปแบบ (4 แท็บ: ล่าสุด / เพลย์ลิสต์ / ออฟไลน์ / วิทยุ) พร้อมทำงานทันทีเมื่อเซ็นด้วยสิทธิ์ CarPlay (Paid Apple Dev / TrollStore) — ส่วนเครื่องที่ลงผ่าน Sideloadly / SideStore ฟรีจะคุมได้เต็มรูปแบบผ่านหน้า \"กำลังเล่น (Now Playing)\" และกล่องเพลงข้างแผนที่บนจอ CarPlay")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(.gray)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 // Playback & Gaming Modes
                 sectionCard(title: "โหมดการเล่น & ประหยัดแบต", badge: settings.audioOnlyEco ? "AUDIO" : "VIDEO HD") {
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {

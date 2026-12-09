@@ -59,6 +59,7 @@ final class NativePlayerController: ObservableObject {
     @Published var duration: Double = 0
     @Published var playbackProgress: Double = 0
     @Published var streamStatusDetail: String = ""
+    @Published var isCarPlayAudioConnected: Bool = AudioSessionManager.shared.isCarPlayAudioConnected
 
     // Playlist playback state
     @Published var playlistPlaybackActive: Bool = false
@@ -86,18 +87,28 @@ final class NativePlayerController: ObservableObject {
     private var toastTask: Task<Void, Never>? = nil
     private var stopKeepAliveAfterPlayTask: Task<Void, Never>? = nil
     private var nativePlayWatchdogTask: Task<Void, Never>? = nil
+    private var bgResumeCheckTask: Task<Void, Never>? = nil
+    private var webEndWatchdogTask: Task<Void, Never>? = nil
     private var currentArtworkImage: UIImage? = nil
     private var timeObserverToken: Any? = nil
     private var itemStatusObservation: NSKeyValueObservation? = nil
     private var playerControlObservation: NSKeyValueObservation? = nil
     private var itemEndedObserver: NSObjectProtocol? = nil
     private var itemFailedObserver: NSObjectProtocol? = nil
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var fallbackAttemptedForVideoId: String? = nil
+    private var triedClientsForCurrentVideo: Set<String> = []
     private var userExplicitlyPaused: Bool = false
     private var lastUserPauseAt: Date = .distantPast
     private var transitionBgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var lastPublishedDuration: Double = 0
     private var isInTrackTransition: Bool = false
+    private var isAppInBackground: Bool = false
+    private var backgroundTransitionAt: Date = .distantPast
+    private var audioOnlyWasForcedForBackground: Bool = false
+    private var hasHandledTrackEndForUrl: String = ""
+    weak var activeVideoPlayerVC: AVPlayerViewController? = nil
+    var isPiPActive: Bool = false
 
     var otaManager: OTAManager { browser.otaManager }
     var leakStore: UnblockedAdStore { browser.leakStore }
@@ -168,6 +179,7 @@ final class NativePlayerController: ObservableObject {
         setupAudioSessionCallbacks()
         setupAVPlayerObservers()
         setupWebFallbackCallbacks()
+        setupAppLifecycleObservers()
         downloadManager.onStatusToast = { [weak self] msg in
             self?.showToast(msg)
         }
@@ -177,6 +189,163 @@ final class NativePlayerController: ObservableObject {
     }
 
     // MARK: - Setup Observers & Callbacks
+
+    private func setupAppLifecycleObservers() {
+        let nc = NotificationCenter.default
+
+        lifecycleObservers.append(
+            nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.sourceKind != .none && !self.userExplicitlyPaused &&
+                        (self.isPlaying || self.isLoadingTrack || self.isBuffering || self.isInTrackTransition) {
+                        self.stopKeepAliveAfterPlayTask?.cancel()
+                        AudioSessionManager.shared.startBackgroundKeepAlive()
+                    }
+                }
+            }
+        )
+
+        lifecycleObservers.append(
+            nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleAppDidEnterBackground()
+                }
+            }
+        )
+
+        lifecycleObservers.append(
+            nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleAppWillEnterForeground()
+                }
+            }
+        )
+    }
+
+    private func handleAppDidEnterBackground() {
+        isAppInBackground = true
+        backgroundTransitionAt = Date()
+        stopKeepAliveAfterPlayTask?.cancel()
+
+        guard sourceKind != .none && !userExplicitlyPaused else { return }
+
+        // Keep UIBackgroundModes(audio) continuously active in background so iOS NEVER suspends
+        // the app mid-track or in the brief gap between tracks.
+        AudioSessionManager.shared.startBackgroundKeepAlive()
+        beginTrackTransitionKeepAlive()
+
+        // Apple QA1668: When an AVPlayer with video is attached to AVPlayerViewController,
+        // iOS automatically pauses playback on lock screen / swipe-home unless PiP is active
+        // OR the player is detached from the view controller.
+        bgResumeCheckTask?.cancel()
+        bgResumeCheckTask = Task { @MainActor [weak self] in
+            // Give automatic PiP ~180ms to engage when swiping Home from inline video
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard let self, !Task.isCancelled, self.isAppInBackground, !self.userExplicitlyPaused else { return }
+
+            if self.activeEngine == .nativeAVPlayer {
+                if !self.isPiPActive {
+                    self.activeVideoPlayerVC?.player = nil
+                    self.setCurrentItemVideoTracksEnabled(false)
+                }
+                if self.avPlayer.currentItem != nil && self.avPlayer.timeControlStatus != .playing {
+                    AudioSessionManager.shared.ensureSessionActive(force: true)
+                    let rate: Float = (self.sourceKind == .radio) ? 1.0 : Float(self.settings.playbackSpeed)
+                    self.avPlayer.playImmediately(atRate: rate)
+                }
+            }
+
+            // Second safeguard check after iOS finishes background snapshot/suspension transition
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, self.isAppInBackground, !self.userExplicitlyPaused else { return }
+            if self.activeEngine == .nativeAVPlayer && self.avPlayer.currentItem != nil && self.avPlayer.timeControlStatus != .playing {
+                if !self.isPiPActive {
+                    self.activeVideoPlayerVC?.player = nil
+                    self.setCurrentItemVideoTracksEnabled(false)
+                }
+                AudioSessionManager.shared.ensureSessionActive(force: true)
+                let rate: Float = (self.sourceKind == .radio) ? 1.0 : Float(self.settings.playbackSpeed)
+                self.avPlayer.playImmediately(atRate: rate)
+            }
+
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled else { return }
+            if !self.isInTrackTransition {
+                self.endTrackTransitionKeepAlive()
+            }
+        }
+    }
+
+    private func handleAppWillEnterForeground() {
+        isAppInBackground = false
+        bgResumeCheckTask?.cancel()
+
+        // Re-enable video tracks & re-attach AVPlayer to inline AVPlayerViewController
+        setCurrentItemVideoTracksEnabled(true)
+        if let vc = activeVideoPlayerVC, vc.player !== avPlayer {
+            vc.player = avPlayer
+        }
+
+        // If a track advanced in background using Audio-Only to stay on native AVPlayer,
+        // seamlessly upgrade back to Video HD when returning to foreground.
+        if audioOnlyWasForcedForBackground && !settings.audioOnlyEco && sourceKind == .youtube,
+           let video = currentVideo {
+            audioOnlyWasForcedForBackground = false
+            let resumeAt = currentTime
+            let shouldPlay = isPlaying && !userExplicitlyPaused
+            if let stream = currentStream, !stream.isExpired,
+               let videoUrl = stream.preferredUrl(audioOnly: false) {
+                startNativeStream(stream: stream, url: videoUrl, seekTo: resumeAt, autoPlay: shouldPlay)
+            } else if activeEngine == .nativeAVPlayer {
+                // Re-extract video stream in foreground at current timestamp
+                let otaClients = otaManager.loadConfig()?.innertubeClients
+                let targetId = video.id
+                loadTask?.cancel()
+                loadTask = Task { [weak self] in
+                    let extracted = await YouTubeNativeService.extractStream(
+                        videoId: targetId,
+                        otaClients: otaClients,
+                        preferAndroidVR: false,
+                        requireVideo: true
+                    )
+                    guard let self, !Task.isCancelled, self.currentVideo?.id == targetId else { return }
+                    if let stream = extracted, let videoUrl = stream.preferredUrl(audioOnly: false) {
+                        self.startNativeStream(stream: stream, url: videoUrl, seekTo: self.currentTime, autoPlay: !self.userExplicitlyPaused)
+                    }
+                }
+            }
+        }
+
+        if activeEngine == .nativeAVPlayer && isPlaying && !isInTrackTransition {
+            scheduleStopKeepAliveInForeground()
+        }
+    }
+
+    private func setCurrentItemVideoTracksEnabled(_ enabled: Bool) {
+        guard let item = avPlayer.currentItem else { return }
+        for track in item.tracks {
+            if track.assetTrack?.mediaType == .video {
+                track.isEnabled = enabled
+            }
+        }
+    }
+
+    private func scheduleStopKeepAliveInForeground() {
+        stopKeepAliveAfterPlayTask?.cancel()
+        stopKeepAliveAfterPlayTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self, !Task.isCancelled,
+                  !self.isAppInBackground,
+                  self.activeEngine == .nativeAVPlayer,
+                  self.isPlaying,
+                  !self.isInTrackTransition else { return }
+            let nearEnd = self.duration > 0 && (self.duration - self.currentTime) <= 4.5
+            if !nearEnd {
+                AudioSessionManager.shared.stopBackgroundKeepAlive()
+            }
+        }
+    }
 
     private func setupAudioSessionCallbacks() {
         let audio = AudioSessionManager.shared
@@ -188,6 +357,39 @@ final class NativePlayerController: ObservableObject {
         audio.onNext = { [weak self] in self?.playNext() }
         audio.onPrevious = { [weak self] in self?.playPrevious() }
         audio.onSeek = { [weak self] seconds in self?.seek(to: seconds) }
+        audio.onToggleShuffle = { [weak self] enable in
+            guard let self else { return }
+            self.settings.shuffleEnabled = enable
+            self.publishNowPlaying()
+        }
+        audio.onToggleRepeat = { [weak self] enable in
+            guard let self else { return }
+            self.settings.repeatPlaylist = enable
+            self.publishNowPlaying()
+        }
+        audio.onChangePlaybackRate = { [weak self] rate in
+            self?.setPlaybackSpeed(rate)
+        }
+        audio.onToggleLike = { [weak self] in
+            guard let self else { return }
+            self.saveCurrentTrack()
+            self.publishNowPlaying()
+        }
+        audio.onRouteConnected = { [weak self] isCarPlay in
+            guard let self else { return }
+            self.isCarPlayAudioConnected = isCarPlay
+            if isCarPlay {
+                // CarPlay requires exclusive playback session (not .mixWithOthers) for dashboard controls
+                if self.settings.mixWithGames {
+                    self.settings.mixWithGames = false
+                    self.applyEffectiveAVPlayerVolume()
+                }
+                AudioSessionManager.shared.configure(mixWithGames: false, activate: self.sourceKind != .none)
+                if self.sourceKind != .none {
+                    self.publishNowPlaying(enforceRemoteButtons: true)
+                }
+            }
+        }
         audio.onInterruptionBegan = { [weak self] in
             guard let self else { return }
             self.isPlaying = false
@@ -205,8 +407,11 @@ final class NativePlayerController: ObservableObject {
             }
         }
         audio.onRouteDisconnected = { [weak self] in
-            guard let self, self.isPlaying else { return }
-            self.pause()
+            guard let self else { return }
+            self.isCarPlayAudioConnected = AudioSessionManager.shared.isCarPlayAudioConnected
+            if self.isPlaying {
+                self.pause()
+            }
         }
         audio.onMediaServicesReset = { [weak self] in
             guard let self else { return }
@@ -236,8 +441,17 @@ final class NativePlayerController: ObservableObject {
                 self.isInTrackTransition = false
                 self.streamStatusDetail = ""
                 self.endTrackTransitionKeepAlive()
-                if safeProgress >= 0.65 {
+                if safeProgress >= 0.45 {
                     self.preloadNextTrackIfNeeded()
+                }
+                // Schedule a native end-of-track watchdog when nearing end in Web Fallback
+                // so even if iOS throttles JS timers on Lock Screen, we still advance to next track!
+                if safeDur > 10 && !self.userExplicitlyPaused {
+                    let remaining = safeDur - safeElapsed
+                    if remaining <= 4.0 && remaining > 0 {
+                        AudioSessionManager.shared.startBackgroundKeepAlive()
+                        self.scheduleWebEndWatchdog(remainingSeconds: remaining, trackUrl: self.currentTrackUrl)
+                    }
                 }
             } else if safeDur > 0 {
                 self.streamStatusDetail = ""
@@ -246,6 +460,7 @@ final class NativePlayerController: ObservableObject {
         }
         browser.onWebTrackEnded = { [weak self] in
             guard let self, self.activeEngine == .webFallback else { return }
+            self.webEndWatchdogTask?.cancel()
             self.handleTrackEnded()
         }
         browser.onWebRemoteCommand = { [weak self] cmd in
@@ -267,6 +482,20 @@ final class NativePlayerController: ObservableObject {
         }
     }
 
+    private func scheduleWebEndWatchdog(remainingSeconds: Double, trackUrl: String) {
+        webEndWatchdogTask?.cancel()
+        let waitSec = max(1.2, remainingSeconds + 1.2)
+        webEndWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000))
+            guard let self, !Task.isCancelled,
+                  self.activeEngine == .webFallback,
+                  !self.userExplicitlyPaused,
+                  self.currentTrackUrl == trackUrl,
+                  self.hasHandledTrackEndForUrl != trackUrl else { return }
+            self.handleTrackEnded()
+        }
+    }
+
     private func setupAVPlayerObservers() {
         let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
         timeObserverToken = avPlayer.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
@@ -277,24 +506,30 @@ final class NativePlayerController: ObservableObject {
                 self.currentTime = sec
 
                 if let item = self.avPlayer.currentItem {
-                    let dur = CMTimeGetSeconds(item.duration)
-                    if dur.isFinite && dur > 0 {
-                        self.duration = dur
-                        self.playbackProgress = max(0, min(1, sec / dur))
+                    let itemDur = CMTimeGetSeconds(item.duration)
+                    let effectiveDur: Double
+                    if itemDur.isFinite && itemDur > 0 {
+                        effectiveDur = itemDur
+                    } else if let streamDur = self.currentStream?.durationSeconds, streamDur > 0 {
+                        effectiveDur = streamDur
+                    } else {
+                        effectiveDur = 0
+                    }
+
+                    if effectiveDur > 0 {
+                        self.duration = effectiveDur
+                        self.playbackProgress = max(0, min(1, sec / effectiveDur))
                         // Republish Now Playing once duration resolves (e.g., local/downloaded files)
-                        if self.lastPublishedDuration == 0 && dur > 0 {
+                        if self.lastPublishedDuration == 0 {
                             self.publishNowPlaying()
                         }
-                        if self.playbackProgress >= 0.65 {
+                        if self.playbackProgress >= 0.45 {
                             self.preloadNextTrackIfNeeded()
                         }
-                        // Warm up silent bridge ~3s before track end so iOS never drops audio between tracks
-                        if (dur - sec) <= 3.5 && !self.userExplicitlyPaused && self.sourceKind != .radio {
+                        // Warm up silent bridge ~4.5s before track end (works for BOTH direct M4A and HLS!)
+                        if (effectiveDur - sec) <= 4.5 && !self.userExplicitlyPaused && self.sourceKind != .radio {
                             AudioSessionManager.shared.startBackgroundKeepAlive()
                         }
-                    } else if let streamDur = self.currentStream?.durationSeconds, streamDur > 0 {
-                        self.duration = streamDur
-                        self.playbackProgress = max(0, min(1, sec / streamDur))
                     } else {
                         self.duration = 0
                         self.playbackProgress = 0
@@ -318,26 +553,35 @@ final class NativePlayerController: ObservableObject {
                     self.endTrackTransitionKeepAlive()
                     AudioSessionManager.shared.ensureSessionActive()
                     self.publishNowPlaying(enforceRemoteButtons: true)
-                    // Stop silent keep-alive once native AVPlayer is steadily outputting audio (saves battery)
-                    self.stopKeepAliveAfterPlayTask?.cancel()
-                    self.stopKeepAliveAfterPlayTask = Task { @MainActor [weak self] in
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        guard let self, !Task.isCancelled,
-                              self.activeEngine == .nativeAVPlayer,
-                              self.isPlaying,
-                              !self.isInTrackTransition else { return }
-                        let nearEnd = self.duration > 0 && (self.duration - self.currentTime) <= 4.0
-                        if !nearEnd {
-                            AudioSessionManager.shared.stopBackgroundKeepAlive()
-                        }
+                    // Keep silent audio alive while backgrounded so iOS NEVER suspends between tracks;
+                    // in foreground, stop silent keep-alive once AVPlayer is steadily playing to save battery.
+                    if self.isAppInBackground {
+                        self.stopKeepAliveAfterPlayTask?.cancel()
+                        AudioSessionManager.shared.startBackgroundKeepAlive()
+                    } else {
+                        self.scheduleStopKeepAliveInForeground()
                     }
                 case .waitingToPlayAtSpecifiedRate:
                     self.isBuffering = true
                 case .paused:
+                    let recentlyBackgrounded = Date().timeIntervalSince(self.backgroundTransitionAt) < 2.5
+                    // If iOS auto-paused AVPlayer during lock-screen / swipe-home transition while user did NOT pause,
+                    // keep audio session alive and immediately resume instead of letting playback die!
+                    if !self.userExplicitlyPaused && (self.isAppInBackground || recentlyBackgrounded) &&
+                        !self.isInTrackTransition && self.avPlayer.currentItem != nil {
+                        if !self.isPiPActive {
+                            self.activeVideoPlayerVC?.player = nil
+                            self.setCurrentItemVideoTracksEnabled(false)
+                        }
+                        AudioSessionManager.shared.startBackgroundKeepAlive()
+                        let rate: Float = (self.sourceKind == .radio) ? 1.0 : Float(self.settings.playbackSpeed)
+                        self.avPlayer.playImmediately(atRate: rate)
+                        return
+                    }
                     self.isPlaying = false
                     self.isBuffering = false
                     self.stopKeepAliveAfterPlayTask?.cancel()
-                    if !self.isInTrackTransition {
+                    if !self.isInTrackTransition && (!self.isAppInBackground || self.userExplicitlyPaused) {
                         self.endTrackTransitionKeepAlive()
                         AudioSessionManager.shared.stopBackgroundKeepAlive()
                     }
@@ -370,9 +614,8 @@ final class NativePlayerController: ObservableObject {
                 guard let self, self.activeEngine == .nativeAVPlayer else { return }
                 guard let failedItem = notification.object as? AVPlayerItem,
                       failedItem === self.avPlayer.currentItem else { return }
-                if let video = self.currentVideo, self.fallbackAttemptedForVideoId != video.id {
-                    self.fallbackAttemptedForVideoId = video.id
-                    self.fallbackToWebView(for: video)
+                if let video = self.currentVideo {
+                    self.retryNextNativeClientOrFallback(for: video, reason: "สตรีมขัดข้องกลางคัน")
                 } else {
                     self.isLoadingTrack = false
                     self.isBuffering = false
@@ -418,6 +661,7 @@ final class NativePlayerController: ObservableObject {
         loadTask?.cancel()
         nativePlayWatchdogTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
+        webEndWatchdogTask?.cancel()
         if !fromPlaylist {
             playlistPlaybackActive = false
         }
@@ -431,6 +675,8 @@ final class NativePlayerController: ObservableObject {
         }
 
         fallbackAttemptedForVideoId = nil
+        triedClientsForCurrentVideo = []
+        hasHandledTrackEndForUrl = ""
         userExplicitlyPaused = false
         lastUserPauseAt = .distantPast
         currentDownloadedItemId = nil
@@ -477,7 +723,11 @@ final class NativePlayerController: ObservableObject {
         }
 
         let otaClients = otaManager.loadConfig()?.innertubeClients
-        let wantAudioOnly = self.settings.audioOnlyEco
+        let isBg = isAppInBackground || (UIApplication.shared.applicationState == .background)
+        // In background / lock screen, ALWAYS prefer native Audio-Only stream (M4A) so AVPlayer
+        // plays seamlessly without ever needing WKWebView fallback or video decoding!
+        let wantAudioOnly = self.settings.audioOnlyEco || isBg
+        self.audioOnlyWasForcedForBackground = isBg && !self.settings.audioOnlyEco
         streamStatusDetail = "กำลังดึงสตรีม YouTube..."
 
         loadTask = Task { [weak self] in
@@ -499,7 +749,8 @@ final class NativePlayerController: ObservableObject {
 
             guard !Task.isCancelled else { return }
 
-            if let stream = extracted, let targetUrl = stream.preferredUrl(audioOnly: self.settings.audioOnlyEco) {
+            if let stream = extracted, let targetUrl = stream.preferredUrl(audioOnly: wantAudioOnly) {
+                self.triedClientsForCurrentVideo.insert(stream.sourceClient)
                 self.startNativeStream(stream: stream, url: targetUrl, seekTo: 0, autoPlay: true)
             } else {
                 self.fallbackToWebView(for: video)
@@ -531,6 +782,9 @@ final class NativePlayerController: ObservableObject {
         observePlayerItemStatus(item, videoForFallback: currentVideo)
 
         AudioSessionManager.shared.startBackgroundKeepAlive()
+        if isAppInBackground && !isPiPActive {
+            activeVideoPlayerVC?.player = nil
+        }
         avPlayer.replaceCurrentItem(with: item)
         avPlayer.defaultRate = Float(settings.playbackSpeed)
         applyEffectiveAVPlayerVolume()
@@ -557,7 +811,7 @@ final class NativePlayerController: ObservableObject {
         publishNowPlaying(enforceRemoteButtons: true)
 
         // Watchdog: if AVPlayer stalls on YouTube HLS/M4A segments (e.g. 403 PO-token on iPhone IP)
-        // without reporting .failed, seamlessly fall back to Clean WebView Player after 6s!
+        // without reporting .failed, try alternate Innertube client first, then Clean WebView Player!
         nativePlayWatchdogTask?.cancel()
         if autoPlay, let video = currentVideo {
             let expectedVideoId = video.id
@@ -567,10 +821,51 @@ final class NativePlayerController: ObservableObject {
                       self.activeEngine == .nativeAVPlayer,
                       self.currentVideo?.id == expectedVideoId,
                       !self.userExplicitlyPaused,
-                      self.avPlayer.timeControlStatus != .playing,
-                      self.fallbackAttemptedForVideoId != expectedVideoId else { return }
-                self.fallbackAttemptedForVideoId = expectedVideoId
+                      self.avPlayer.timeControlStatus != .playing else { return }
+                self.retryNextNativeClientOrFallback(for: video, reason: "สตรีมตอบสนองช้า")
+            }
+        }
+    }
+
+    private func retryNextNativeClientOrFallback(for video: YouTubeVideoItem, reason: String) {
+        let videoId = video.id
+        let otaClients = otaManager.loadConfig()?.innertubeClients
+        let isBg = isAppInBackground || (UIApplication.shared.applicationState == .background)
+        let wantAudioOnly = settings.audioOnlyEco || isBg
+        let excluded = triedClientsForCurrentVideo
+
+        streamStatusDetail = "AVPlayer ขัดข้อง (\(reason)) • ลองเซิร์ฟเวอร์สำรอง..."
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            if let alt = await YouTubeNativeService.extractStream(
+                videoId: videoId,
+                otaClients: otaClients,
+                preferAndroidVR: !excluded.contains("ANDROID_VR"),
+                requireVideo: !wantAudioOnly,
+                excludingClients: excluded
+            ),
+               !Task.isCancelled,
+               self.currentVideo?.id == videoId,
+               let altUrl = alt.preferredUrl(audioOnly: wantAudioOnly) {
+                self.triedClientsForCurrentVideo.insert(alt.sourceClient)
+                self.startNativeStream(stream: alt, url: altUrl, seekTo: self.currentTime, autoPlay: !self.userExplicitlyPaused)
+                return
+            }
+
+            guard !Task.isCancelled, self.currentVideo?.id == videoId else { return }
+            if self.fallbackAttemptedForVideoId != videoId {
+                self.fallbackAttemptedForVideoId = videoId
                 self.fallbackToWebView(for: video)
+            } else {
+                self.isLoadingTrack = false
+                self.isBuffering = false
+                self.isPlaying = false
+                self.isInTrackTransition = false
+                self.streamStatusDetail = "AVPlayer Error: \(reason)"
+                self.endTrackTransitionKeepAlive()
+                AudioSessionManager.shared.stopBackgroundKeepAlive()
+                self.showToast("เล่นสตรีมนี้ไม่สำเร็จ")
             }
         }
     }
@@ -582,10 +877,8 @@ final class NativePlayerController: ObservableObject {
                 guard let self, self.activeEngine == .nativeAVPlayer, self.avPlayer.currentItem === observed else { return }
                 if observed.status == .failed {
                     let errDesc = observed.error?.localizedDescription ?? "Stream failed"
-                    if let video = videoForFallback, self.fallbackAttemptedForVideoId != video.id {
-                        self.fallbackAttemptedForVideoId = video.id
-                        self.streamStatusDetail = "AVPlayer ขัดข้อง (\(errDesc)) • กำลังสลับสำรอง..."
-                        self.fallbackToWebView(for: video)
+                    if let video = videoForFallback {
+                        self.retryNextNativeClientOrFallback(for: video, reason: errDesc)
                     } else {
                         self.isLoadingTrack = false
                         self.isBuffering = false
@@ -598,6 +891,10 @@ final class NativePlayerController: ObservableObject {
                     }
                 } else if observed.status == .readyToPlay {
                     self.isLoadingTrack = false
+                    if self.isAppInBackground && !self.isPiPActive {
+                        self.activeVideoPlayerVC?.player = nil
+                        self.setCurrentItemVideoTracksEnabled(false)
+                    }
                 }
             }
         }
@@ -806,6 +1103,8 @@ final class NativePlayerController: ObservableObject {
         loadTask?.cancel()
         artworkTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
+        webEndWatchdogTask?.cancel()
+        hasHandledTrackEndForUrl = ""
         if !fromPlaylist {
             playlistPlaybackActive = false
         }
@@ -852,6 +1151,8 @@ final class NativePlayerController: ObservableObject {
         loadTask?.cancel()
         artworkTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
+        webEndWatchdogTask?.cancel()
+        hasHandledTrackEndForUrl = ""
         browser.stopAndIdle()
 
         if !fromPlaylist {
@@ -958,6 +1259,8 @@ final class NativePlayerController: ObservableObject {
         loadTask?.cancel()
         artworkTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
+        webEndWatchdogTask?.cancel()
+        hasHandledTrackEndForUrl = ""
         browser.stopAndIdle()
 
         playlistPlaybackActive = false
@@ -1005,6 +1308,8 @@ final class NativePlayerController: ObservableObject {
         loadTask?.cancel()
         artworkTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
+        webEndWatchdogTask?.cancel()
+        hasHandledTrackEndForUrl = ""
         browser.stopAndIdle()
 
         playlistPlaybackActive = false
@@ -1089,8 +1394,32 @@ final class NativePlayerController: ObservableObject {
 
     // MARK: - Playback Controls
 
+    @discardableResult
+    private func startDefaultPlaybackIfIdle() -> Bool {
+        if let recent = historyStore.recentVideos.first {
+            playVideo(recent, openPlayer: false)
+            return true
+        }
+        if !playlistStore.activePlaylist.tracks.isEmpty {
+            startPlaylistFrom(index: 0)
+            return true
+        }
+        if let offline = downloadManager.downloadedItems.first {
+            playDownloadedItem(offline, openPlayer: false)
+            return true
+        }
+        if let station = RadioStation.presets.first {
+            playRadioStation(station)
+            return true
+        }
+        return false
+    }
+
     func play() {
-        guard sourceKind != .none else { return }
+        if sourceKind == .none {
+            _ = startDefaultPlaybackIfIdle()
+            return
+        }
         userExplicitlyPaused = false
         lastUserPauseAt = .distantPast
         if activeEngine == .webFallback {
@@ -1112,6 +1441,8 @@ final class NativePlayerController: ObservableObject {
         isInTrackTransition = false
         nativePlayWatchdogTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
+        bgResumeCheckTask?.cancel()
+        webEndWatchdogTask?.cancel()
         endTrackTransitionKeepAlive()
         AudioSessionManager.shared.stopBackgroundKeepAlive()
         if activeEngine == .webFallback {
@@ -1123,7 +1454,10 @@ final class NativePlayerController: ObservableObject {
     }
 
     func togglePlayPause() {
-        guard sourceKind != .none else { return }
+        if sourceKind == .none {
+            _ = startDefaultPlaybackIfIdle()
+            return
+        }
         if isPlaying {
             pause()
         } else {
@@ -1155,10 +1489,17 @@ final class NativePlayerController: ObservableObject {
     // MARK: - Next / Previous / Auto-Advance (Zero-Spin Preload)
 
     private func handleTrackEnded() {
+        webEndWatchdogTask?.cancel()
+        let urlKey = currentTrackUrl
+        if !urlKey.isEmpty && hasHandledTrackEndForUrl == urlKey {
+            return
+        }
+        hasHandledTrackEndForUrl = urlKey
         if sleepAtEndOfTrack {
             triggerSleepStop()
             return
         }
+        beginTrackTransitionKeepAlive()
         playNext()
     }
 
@@ -1642,7 +1983,7 @@ final class NativePlayerController: ObservableObject {
         showToast(otaManager.statusMessage ?? "อัปเดต OTA สำเร็จ!")
     }
 
-    // MARK: - Lock Screen Artwork & Metadata
+    // MARK: - Lock Screen & CarPlay Artwork & Metadata
 
     private func publishNowPlaying(enforceRemoteButtons: Bool = false) {
         let isLive = (sourceKind == .radio) || (currentVideo?.isLive ?? false) || (currentStream?.isLive ?? false)
@@ -1650,15 +1991,72 @@ final class NativePlayerController: ObservableObject {
         if duration > 0 && duration.isFinite {
             lastPublishedDuration = duration
         }
+
+        let albumTitle: String
+        var queueIndex: Int? = nil
+        var queueCount: Int? = nil
+
+        if playlistPlaybackActive {
+            let tracks = playlistStore.activePlaylist.tracks
+            albumTitle = playlistStore.activePlaylist.name
+            if !tracks.isEmpty && currentTrackIndex >= 0 && currentTrackIndex < tracks.count {
+                queueIndex = currentTrackIndex
+                queueCount = tracks.count
+            }
+        } else if let ytPl = activeYouTubePlaylistTitle, !ytPl.isEmpty {
+            albumTitle = ytPl
+            if !activeYouTubePlaylistTracks.isEmpty {
+                queueCount = activeYouTubePlaylistTracks.count
+                if let vid = currentVideo?.id,
+                   let idx = activeYouTubePlaylistTracks.firstIndex(where: { $0.id == vid }) {
+                    queueIndex = idx
+                }
+            }
+        } else if sourceKind == .radio {
+            albumTitle = "KONG_TUBE Radio 24 ชม."
+            let presets = RadioStation.presets
+            if let cur = currentRadioStation, let idx = presets.firstIndex(of: cur) {
+                queueIndex = idx
+                queueCount = presets.count
+            }
+        } else if sourceKind == .localFile {
+            if let dlId = currentDownloadedItemId {
+                albumTitle = "KONG_TUBE Offline"
+                let items = downloadManager.downloadedItems
+                if let idx = items.firstIndex(where: { $0.id == dlId }) {
+                    queueIndex = idx
+                    queueCount = items.count
+                }
+            } else {
+                albumTitle = "KONG_TUBE Local Audio"
+                if !localTracks.isEmpty && currentLocalIndex >= 0 {
+                    queueIndex = currentLocalIndex
+                    queueCount = localTracks.count
+                }
+            }
+        } else {
+            albumTitle = "KONG_TUBE"
+            if !upNextQueue.isEmpty {
+                queueIndex = 0
+                queueCount = upNextQueue.count + 1
+            }
+        }
+
         AudioSessionManager.shared.updateNowPlaying(
             title: nowPlayingTitle,
             artist: nowPlayingSubtitle,
+            albumTitle: albumTitle,
             isPlaying: isPlaying,
             duration: duration,
             elapsed: currentTime,
             playbackRate: rate,
             isLive: isLive,
             artwork: currentArtworkImage,
+            queueIndex: queueIndex,
+            queueCount: queueCount,
+            shuffleEnabled: settings.shuffleEnabled,
+            repeatEnabled: settings.repeatPlaylist,
+            isLiked: isCurrentTrackSaved,
             enforceRemoteButtons: enforceRemoteButtons
         )
     }
@@ -1683,27 +2081,79 @@ final class NativePlayerController: ObservableObject {
             }
         }
     }
+
+    /// Expose read-only background state for NativeVideoPlayerView
+    var shouldDetachVideoLayerForBackground: Bool {
+        isAppInBackground && !isPiPActive
+    }
 }
 
-// MARK: - Native AVPlayerViewController Wrapper (Video HD + Native PiP + Native Fullscreen)
+// MARK: - Native AVPlayerViewController Wrapper (Video HD + Native PiP + Background Audio Safe)
 
 struct NativeVideoPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
+    weak var controller: NativePlayerController?
+
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        weak var controller: NativePlayerController?
+
+        init(controller: NativePlayerController?) {
+            self.controller = controller
+        }
+
+        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            Task { @MainActor in
+                self.controller?.isPiPActive = true
+            }
+        }
+
+        func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            Task { @MainActor in
+                self.controller?.isPiPActive = false
+            }
+        }
+
+        func playerViewController(_ playerViewController: AVPlayerViewController, failedToStartPictureInPictureWithError error: Error) {
+            Task { @MainActor in
+                self.controller?.isPiPActive = false
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(controller: controller)
+    }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
-        vc.player = player
+        vc.delegate = context.coordinator
         vc.allowsPictureInPicturePlayback = true
         vc.canStartPictureInPictureAutomaticallyFromInline = true
         vc.updatesNowPlayingInfoCenter = false // Managed centrally by AudioSessionManager
         vc.showsPlaybackControls = true
         vc.videoGravity = .resizeAspect
+        if controller?.shouldDetachVideoLayerForBackground != true {
+            vc.player = player
+        }
+        controller?.activeVideoPlayerVC = vc
         return vc
     }
 
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
-        if uiViewController.player !== player {
+        context.coordinator.controller = controller
+        controller?.activeVideoPlayerVC = uiViewController
+        if controller?.shouldDetachVideoLayerForBackground == true {
+            if uiViewController.player != nil {
+                uiViewController.player = nil
+            }
+        } else if uiViewController.player !== player {
             uiViewController.player = player
+        }
+    }
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController, coordinator: Coordinator) {
+        if coordinator.controller?.activeVideoPlayerVC === uiViewController {
+            coordinator.controller?.activeVideoPlayerVC = nil
         }
     }
 }
