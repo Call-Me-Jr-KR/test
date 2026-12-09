@@ -20,6 +20,19 @@ enum YouTubeNativeService {
     private static let searchURL = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false")!
     private static let nextURL = URL(string: "https://www.youtube.com/youtubei/v1/next?prettyPrint=false")!
     private static let playerURL = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false")!
+    private static let visitorURL = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")!
+
+    private actor VisitorCache {
+        private var cache: [String: (value: String, fetchedAt: Date)] = [:]
+        func get(_ key: String) -> String? {
+            guard let entry = cache[key], Date().timeIntervalSince(entry.fetchedAt) < 1800 else { return nil }
+            return entry.value
+        }
+        func set(_ key: String, value: String) {
+            cache[key] = (value, Date())
+        }
+    }
+    private static let visitorCache = VisitorCache()
 
     private static let webUA =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
@@ -48,8 +61,8 @@ enum YouTubeNativeService {
         InnertubeClientSpec(
             name: "ANDROID_VR",
             clientId: "28",
-            version: "1.60.19",
-            userAgent: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            version: "1.65.10",
+            userAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             extraClientFields: [
                 "deviceMake": "Oculus",
                 "deviceModel": "Quest 3",
@@ -360,7 +373,7 @@ enum YouTubeNativeService {
         return deduped
     }
 
-    // MARK: - Direct Stream Extraction (AVPlayer) with Multi-Client + OTA Support
+    // MARK: - Direct Stream Extraction (AVPlayer) with Multi-Client + VisitorData + Fast 403 Probe
 
     static func extractStream(
         videoId: String,
@@ -373,17 +386,158 @@ enum YouTubeNativeService {
         let specs = buildDeduplicatedSpecs(otaClients: otaClients, preferAndroidVR: preferAndroidVR)
             .filter { !excludingClients.contains($0.name) }
         var firstAudioOnlyMatch: ExtractedStream? = nil
+
         for spec in specs {
-            if let extracted = await requestPlayerStream(videoId: videoId, spec: spec, authHeaders: webAuthHeaders) {
-                if !requireVideo || extracted.preferredUrl(audioOnly: false) != nil {
-                    return extracted
+            guard let extracted = await requestPlayerStream(videoId: videoId, spec: spec, authHeaders: webAuthHeaders) else {
+                continue
+            }
+
+            // Live streams use HLS directly
+            if extracted.isLive {
+                return extracted
+            }
+
+            if requireVideo {
+                // Video HD mode: verify HLS or muxed MP4 isn't 403-blocked
+                var validHls: URL? = nil
+                if let hls = extracted.hlsUrl, await isHLSPlayable(hls, userAgent: extracted.userAgent) {
+                    validHls = hls
                 }
-                if firstAudioOnlyMatch == nil {
+                var validMux: URL? = nil
+                if validHls == nil, let mux = extracted.muxedVideoUrl,
+                   await isStreamPlayableBeyond1MB(mux, userAgent: extracted.userAgent) {
+                    validMux = mux
+                }
+                if validHls != nil || validMux != nil {
+                    return ExtractedStream(
+                        videoId: extracted.videoId,
+                        title: extracted.title,
+                        channel: extracted.channel,
+                        durationSeconds: extracted.durationSeconds,
+                        isLive: extracted.isLive,
+                        hlsUrl: validHls,
+                        audioUrl: extracted.audioUrl,
+                        muxedVideoUrl: validMux,
+                        adaptiveVideoUrl: extracted.adaptiveVideoUrl,
+                        userAgent: extracted.userAgent,
+                        sourceClient: extracted.sourceClient
+                    )
+                }
+                if firstAudioOnlyMatch == nil, let aUrl = extracted.audioUrl,
+                   await isStreamPlayableBeyond1MB(aUrl, userAgent: extracted.userAgent) {
                     firstAudioOnlyMatch = extracted
+                }
+            } else {
+                // Audio-Only mode: check M4A first; if PO-token 403s at 1MB+, fall back to verified HLS or muxed MP4!
+                var validAudio: URL? = nil
+                if let aUrl = extracted.audioUrl,
+                   await isStreamPlayableBeyond1MB(aUrl, userAgent: extracted.userAgent) {
+                    validAudio = aUrl
+                }
+                var validHls: URL? = nil
+                if validAudio == nil, let hls = extracted.hlsUrl,
+                   await isHLSPlayable(hls, userAgent: extracted.userAgent) {
+                    validHls = hls
+                }
+                var validMux: URL? = nil
+                if validAudio == nil && validHls == nil, let mux = extracted.muxedVideoUrl,
+                   await isStreamPlayableBeyond1MB(mux, userAgent: extracted.userAgent) {
+                    validMux = mux
+                }
+                if validAudio != nil || validHls != nil || validMux != nil {
+                    return ExtractedStream(
+                        videoId: extracted.videoId,
+                        title: extracted.title,
+                        channel: extracted.channel,
+                        durationSeconds: extracted.durationSeconds,
+                        isLive: extracted.isLive,
+                        hlsUrl: validHls,
+                        audioUrl: validAudio,
+                        muxedVideoUrl: validMux,
+                        adaptiveVideoUrl: extracted.adaptiveVideoUrl,
+                        userAgent: extracted.userAgent,
+                        sourceClient: extracted.sourceClient
+                    )
                 }
             }
         }
         return firstAudioOnlyMatch
+    }
+
+    /// Fast ~150ms probe at 1MB byte offset via URLSession.bytes (headers only, 0 body RAM).
+    /// YouTube PO-token-blocked streams return 206 for bytes=0-1 but 403 at >=1MB;
+    /// valid streams return 206 (or 416 if shorter than 1MB).
+    private static func isStreamPlayableBeyond1MB(_ url: URL, userAgent: String) async -> Bool {
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 5
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("bytes=1048576-1049599", forHTTPHeaderField: "Range")
+        if let (_, resp) = try? await URLSession.shared.bytes(for: req),
+           let http = resp as? HTTPURLResponse {
+            if http.statusCode == 200 || http.statusCode == 206 {
+                return true
+            }
+            if http.statusCode == 416 {
+                // File is smaller than 1MB — verify start of file is also allowed (not 403)
+                var startReq = URLRequest(url: url)
+                startReq.httpMethod = "GET"
+                startReq.timeoutInterval = 5
+                startReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+                startReq.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+                if let (_, sResp) = try? await URLSession.shared.bytes(for: startReq),
+                   let sHttp = sResp as? HTTPURLResponse {
+                    return sHttp.statusCode == 200 || sHttp.statusCode == 206
+                }
+            }
+            return false
+        }
+        return false
+    }
+
+    private static func isHLSPlayable(_ url: URL, userAgent: String) async -> Bool {
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 5
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        if let (_, resp) = try? await URLSession.shared.bytes(for: req),
+           let http = resp as? HTTPURLResponse {
+            return (200...299).contains(http.statusCode)
+        }
+        return false
+    }
+
+    private static func fetchVisitorData(for spec: InnertubeClientSpec) async -> String? {
+        if let cached = await visitorCache.get(spec.name) {
+            return cached
+        }
+        let body: [String: Any] = [
+            "context": [
+                "client": [
+                    "clientName": spec.name,
+                    "clientVersion": spec.version,
+                    "hl": "th",
+                    "gl": "TH"
+                ]
+            ]
+        ]
+        let headers: [String: String] = [
+            "X-YouTube-Client-Name": spec.clientId,
+            "X-YouTube-Client-Version": spec.version
+        ]
+        guard let root = try? await postInnertube(
+            url: visitorURL,
+            body: body,
+            userAgent: spec.userAgent,
+            extraHeaders: headers
+        ) as? [String: Any],
+              let ctx = root["responseContext"] as? [String: Any],
+              let vd = ctx["visitorData"] as? String,
+              !vd.isEmpty else {
+            return nil
+        }
+        await visitorCache.set(spec.name, value: vd)
+        return vd
     }
 
     /// Reads active YouTube cookies from the built-in WKWebView session (if the user opted in & signed in
@@ -568,13 +722,6 @@ enum YouTubeNativeService {
             clientDict[k] = v
         }
 
-        let body: [String: Any] = [
-            "videoId": videoId,
-            "context": ["client": clientDict],
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        ]
-
         var headers: [String: String] = [
             "X-YouTube-Client-Name": spec.clientId,
             "X-YouTube-Client-Version": spec.version
@@ -583,7 +730,17 @@ enum YouTubeNativeService {
             for (k, v) in authHeaders {
                 headers[k] = v
             }
+        } else if let vd = await fetchVisitorData(for: spec) {
+            clientDict["visitorData"] = vd
+            headers["X-Goog-Visitor-Id"] = vd
         }
+
+        let body: [String: Any] = [
+            "videoId": videoId,
+            "context": ["client": clientDict],
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        ]
 
         guard let root = try? await postInnertube(
             url: playerURL,

@@ -22,8 +22,8 @@
     {
       "clientName": "ANDROID_VR",
       "clientId": "28",
-      "clientVersion": "1.60.19",
-      "userAgent": "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+      "clientVersion": "1.65.10",
+      "userAgent": "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
       "deviceMake": "Oculus",
       "deviceModel": "Quest 3",
       "osName": "Android",

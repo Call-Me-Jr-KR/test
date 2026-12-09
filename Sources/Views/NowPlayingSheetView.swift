@@ -35,51 +35,53 @@ struct NowPlayingSheetView: View {
     private let textMuted = Color(red: 170/255, green: 170/255, blue: 170/255)
 
     var body: some View {
-        ZStack {
-            bgDark.ignoresSafeArea()
+        VStack(spacing: 0) {
+            topBar
 
-            // Subtle dynamic album-art ambient glow (disabled in OLED Pure Black mode)
-            if !settings.oledPureBlackEnabled, let art = player.currentArtworkImage {
-                Image(uiImage: art)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .blur(radius: 70)
-                    .opacity(0.22)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-            }
-
-            VStack(spacing: 0) {
-                topBar
-
-                ScrollView {
-                    VStack(spacing: 14) {
-                        if showLyrics {
-                            lyricsStageView
-                        } else {
-                            mediaStageView
-                        }
-                        titleAndSaveRow
-                        seekBarSection
-                        if let skipped = player.lastSkippedSegment {
-                            sponsorSkipUndoBar(skipped)
-                        }
-                        if player.loopPointA != nil {
-                            abLoopStatusBar
-                        }
-                        transportControlsRow
-                        volumeSliderRow
-                        quickActionsStrip
-                        if !player.upNextQueue.isEmpty {
-                            upNextSection
-                        }
+            ScrollView {
+                VStack(spacing: 14) {
+                    if showLyrics {
+                        lyricsStageView
+                    } else {
+                        mediaStageView
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 28)
+                    titleAndSaveRow
+                    seekBarSection
+                    if let skipped = player.lastSkippedSegment {
+                        sponsorSkipUndoBar(skipped)
+                    }
+                    if player.loopPointA != nil {
+                        abLoopStatusBar
+                    }
+                    transportControlsRow
+                    volumeSliderRow
+                    quickActionsStrip
+                    if !player.upNextQueue.isEmpty {
+                        upNextSection
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+        }
+        .background {
+            ZStack {
+                bgDark
+                if !settings.oledPureBlackEnabled, let art = player.currentArtworkImage {
+                    GeometryReader { geo in
+                        Image(uiImage: art)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .blur(radius: 65)
+                            .opacity(0.22)
+                    }
+                    .allowsHitTesting(false)
                 }
             }
+            .ignoresSafeArea()
         }
         .fullScreenCover(isPresented: $showNativeFullscreen) {
             ZStack(alignment: .topLeading) {

@@ -1,5 +1,15 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v2.5.1 (2026-12-10) — Fix Infinite Buffering Spinner, PO-Token 403 Streams & Now Playing Layout
+- **แก้หน้าเล่นเพลงขยายกว้างล้นจอ (`NowPlayingSheetView.swift`)**:
+  - ย้ายพื้นหลังเรืองแสงปกเพลง (`Image.scaledToFill()`) ออกจาก `ZStack` ชั้นนอกเข้าไปอยู่ใน `.background { GeometryReader { ... }.clipped() }` เพื่อไม่ให้ขยายความกว้างหน้าต่างจนปุ่มบน/ล่างและแถบเวลาตกขอบซ้ายขวา
+- **แก้ปัญหาหมุนค้างเล่นไม่ได้ (`NativePlayerController.swift`, `YouTubeNativeService.swift`, `ota/config.json`)**:
+  - ถอด `avPlayer.playImmediately(atRate:)` ออกจาก `status == .readyToPlay` (ซึ่งทำให้ `AVQueuePlayer` สลับเป็น `.playing` ปลอมก่อนมีบัฟเฟอร์เสียง และไปยกเลิก Watchdog จนหมุนค้างถาวรเมื่อสตรีมติด HTTP 403)
+  - เปลี่ยน Watchdog ให้ยกเลิกเฉพาะเมื่อเวลาเล่นเดินจริง (`currentTime > baseline + 0.35s`) เท่านั้น และไม่บังคับเปิด `.spectral` DSP เมื่อไม่ได้เปิดโหมด Slowed/Nightcore
+  - อัปเกรด `ANDROID_VR` เป็น `1.65.10` + ดึง/แคช `visitorData` อัตโนมัติ (แก้ `LOGIN_REQUIRED` บนคลิปเพลงไทย) + เพิ่ม Fast 1MB Range Probe (`isStreamPlayableBeyond1MB`) ตรวจจับลิงก์ M4A ที่ติด PO-Token 403 ภายใน ~150ms แล้วสลับไปใช้สตรีมที่เล่นได้จริง (`muxed MP4` / `HLS` / WebView Session / Clean WebView) ทันที
+
+---
+
 ## v2.5.0 (2026-12-10) — Ultimate Edition + Critical `AVQueuePlayer` Playback Fix
 - **แก้บั๊กวิกฤต "กดเล่นเพลงไม่ได้" ใน v1.0.24 (`NativePlayerController.swift`)**:
   - เปลี่ยน `replaceQueueWithSingleItem(_:)` จาก `avPlayer.replaceCurrentItem(with:)` (ซึ่งไม่รองรับบน `AVQueuePlayer` ที่ว่างอยู่ ทำให้ `currentItem` เป็น `nil` และเล่นไม่ได้) ไปใช้ `avPlayer.removeAllItems()` + `avPlayer.insert(item, after: nil)` ตามมาตรฐาน Apple `AVQueuePlayer` พร้อมระบบกู้ playback อัตโนมัติใน `play()` และลด Watchdog fallback เหลือ 4.5 วินาที

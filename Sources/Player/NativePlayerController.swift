@@ -130,6 +130,7 @@ final class NativePlayerController: ObservableObject {
     private var backgroundTransitionAt: Date = .distantPast
     private var audioOnlyWasForcedForBackground: Bool = false
     private var hasHandledTrackEndForUrl: String = ""
+    private var nativeStreamStartBaseline: Double = 0
     weak var activeVideoPlayerVC: AVPlayerViewController? = nil
     var isPiPActive: Bool = false
 
@@ -536,6 +537,13 @@ final class NativePlayerController: ObservableObject {
                 let sec = CMTimeGetSeconds(time)
                 guard sec.isFinite && sec >= 0 else { return }
                 self.currentTime = sec
+                // Cancel stall watchdog ONLY once playback has genuinely progressed past start baseline!
+                if self.avPlayer.timeControlStatus == .playing && sec > self.nativeStreamStartBaseline + 0.35 {
+                    self.nativePlayWatchdogTask?.cancel()
+                    self.isBuffering = false
+                    self.isLoadingTrack = false
+                    self.streamStatusDetail = ""
+                }
                 if self.isPlaying && !self.userExplicitlyPaused {
                     self.checkABLoopAndPosition(at: sec, duration: self.duration)
                     self.checkAndSkipSponsorSegment(at: sec)
@@ -596,7 +604,6 @@ final class NativePlayerController: ObservableObject {
                     self.userExplicitlyPaused = false
                     self.isInTrackTransition = false
                     self.consecutiveBackgroundSkipCount = 0
-                    self.nativePlayWatchdogTask?.cancel()
                     self.endTrackTransitionKeepAlive()
                     AudioSessionManager.shared.ensureSessionActive()
                     self.publishNowPlaying(enforceRemoteButtons: true)
@@ -818,6 +825,16 @@ final class NativePlayerController: ObservableObject {
                     preferAndroidVR: wantAudioOnly,
                     requireVideo: !wantAudioOnly
                 )
+                if extracted == nil && self.settings.useWebSessionForYouTube,
+                   let webAuth = await YouTubeNativeService.fetchWebViewYouTubeAuthHeaders() {
+                    extracted = await YouTubeNativeService.extractStream(
+                        videoId: video.id,
+                        otaClients: otaClients,
+                        preferAndroidVR: wantAudioOnly,
+                        requireVideo: !wantAudioOnly,
+                        webAuthHeaders: webAuth
+                    )
+                }
             }
 
             guard !Task.isCancelled else { return }
@@ -911,10 +928,13 @@ final class NativePlayerController: ObservableObject {
         let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: stream.userAgent])
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 20
-        item.audioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
+        if settings.varispeedPitchEnabled {
+            item.audioTimePitchAlgorithm = .varispeed
+        }
 
         observePlayerItemStatus(item, videoForFallback: currentVideo)
 
+        nativeStreamStartBaseline = max(0, seconds)
         AudioSessionManager.shared.startBackgroundKeepAlive()
         let inBg = isAppInBackground || UIApplication.shared.applicationState != .active
         if inBg && !isPiPActive {
@@ -952,19 +972,22 @@ final class NativePlayerController: ObservableObject {
             preloadNextTrackIfNeeded(forceAudioOnly: inBg)
         }
 
-        // Watchdog: if AVPlayer stalls on YouTube HLS/M4A segments (e.g. 403 PO-token on iPhone IP)
-        // without reporting .failed, try alternate Innertube client first, then Clean WebView Player (foreground only)!
+        // Watchdog: if AVPlayer stalls or fails silently (e.g. HTTP 403 PO-token after initial 2-byte header)
+        // and playback time has NOT genuinely advanced after 4.5s, retry alternate client or Clean WebView!
         nativePlayWatchdogTask?.cancel()
         if autoPlay, let video = currentVideo {
             let expectedVideoId = video.id
+            let baseline = nativeStreamStartBaseline
             nativePlayWatchdogTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 4_500_000_000)
                 guard let self, !Task.isCancelled,
                       self.activeEngine == .nativeAVPlayer,
                       self.currentVideo?.id == expectedVideoId,
-                      !self.userExplicitlyPaused,
-                      self.avPlayer.timeControlStatus != .playing else { return }
-                self.retryNextNativeClientOrFallback(for: video, reason: "สตรีมตอบสนองช้า")
+                      !self.userExplicitlyPaused else { return }
+                let genuinelyPlaying = self.avPlayer.timeControlStatus == .playing && self.currentTime > baseline + 0.35
+                if !genuinelyPlaying {
+                    self.retryNextNativeClientOrFallback(for: video, reason: "สตรีมไม่ตอบสนอง")
+                }
             }
         }
     }
@@ -1046,15 +1069,14 @@ final class NativePlayerController: ObservableObject {
                         self.activeVideoPlayerVC?.player = nil
                         self.setCurrentItemVideoTracksEnabled(false)
                     }
-                    // CRITICAL: Explicitly start playback once item reaches .readyToPlay so AVPlayer
-                    // NEVER remains stalled/paused on a locked screen after replaceCurrentItem!
+                    // Start playback cleanly respecting automaticallyWaitsToMinimizeStalling
+                    // (do NOT call playImmediately(atRate:) here, which fakes .playing on empty buffers!)
                     if !self.userExplicitlyPaused {
                         AudioSessionManager.shared.ensureSessionActive()
                         let targetRate: Float = (self.sourceKind == .radio) ? 1.0 : Float(self.settings.playbackSpeed)
+                        self.avPlayer.defaultRate = targetRate
                         self.avPlayer.play()
-                        if self.avPlayer.timeControlStatus != .playing {
-                            self.avPlayer.playImmediately(atRate: targetRate)
-                        } else if abs(self.avPlayer.rate - targetRate) > 0.01 {
+                        if self.avPlayer.timeControlStatus == .playing && abs(self.avPlayer.rate - targetRate) > 0.01 {
                             self.avPlayer.rate = targetRate
                         }
                     }
@@ -1453,7 +1475,9 @@ final class NativePlayerController: ObservableObject {
         loadEmbeddedOrRemoteArtwork(fileURL: track.fileURL, remoteUrlString: nil)
 
         let item = AVPlayerItem(url: track.fileURL)
-        item.audioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
+        if settings.varispeedPitchEnabled {
+            item.audioTimePitchAlgorithm = .varispeed
+        }
         observePlayerItemStatus(item, videoForFallback: nil)
 
         beginTrackTransitionKeepAlive()
@@ -1510,7 +1534,9 @@ final class NativePlayerController: ObservableObject {
         loadEmbeddedOrRemoteArtwork(fileURL: url, remoteUrlString: item.thumbnailUrl)
 
         let avItem = AVPlayerItem(url: url)
-        avItem.audioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
+        if settings.varispeedPitchEnabled {
+            avItem.audioTimePitchAlgorithm = .varispeed
+        }
         observePlayerItemStatus(avItem, videoForFallback: nil)
 
         beginTrackTransitionKeepAlive()
@@ -2016,7 +2042,9 @@ final class NativePlayerController: ObservableObject {
         let asset = AVURLAsset(url: targetUrl, options: [AVURLAssetHTTPUserAgentKey: stream.userAgent])
         let nextItem = AVPlayerItem(asset: asset)
         nextItem.preferredForwardBufferDuration = 20
-        nextItem.audioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
+        if settings.varispeedPitchEnabled {
+            nextItem.audioTimePitchAlgorithm = .varispeed
+        }
 
         let items = avPlayer.items()
         if items.count > 1 {
@@ -2672,7 +2700,7 @@ final class NativePlayerController: ObservableObject {
 
     func toggleVarispeedPitch() {
         settings.varispeedPitchEnabled.toggle()
-        let algo: AVAudioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
+        let algo: AVAudioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .timeDomain
         avPlayer.currentItem?.audioTimePitchAlgorithm = algo
         queuedNextItem?.audioTimePitchAlgorithm = algo
         showToast(settings.varispeedPitchEnabled
