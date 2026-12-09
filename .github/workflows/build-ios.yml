@@ -5,6 +5,8 @@ on:
     branches: [ main, master ]
     paths-ignore:
       - 'ota/**'
+      - 'KongMusicPlus/**'
+      - '.github/workflows/build-kong-dylib.yml'
       - '*.md'
   workflow_dispatch:
 

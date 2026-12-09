@@ -1,0 +1,69 @@
+name: Build KongMusicPlus.dylib (ARM64 iOS Tweak)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'KongMusicPlus/**'
+      - '.github/workflows/build-kong-dylib.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-dylib:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile KongMusicPlus.dylib (ARM64 iOS 16.0+)
+        run: |
+          set -euo pipefail
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "Using iOS SDK: $SDK_PATH"
+
+          xcrun -sdk iphoneos clang \
+            -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=16.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -O2 \
+            -Wall -Wextra \
+            -install_name "@rpath/KongMusicPlus.dylib" \
+            -framework Foundation \
+            -framework UIKit \
+            -framework MediaPlayer \
+            -o KongMusicPlus.dylib \
+            KongMusicPlus/KongMusicPlus.m
+
+          # Ad-hoc sign so Sideloadly / AltStore / SideStore can re-sign cleanly
+          codesign --force --sign - KongMusicPlus.dylib
+          file KongMusicPlus.dylib
+          otool -L KongMusicPlus.dylib
+          ls -lh KongMusicPlus.dylib
+
+      - name: Publish KongMusicPlus.dylib Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="kong-music-dylib-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" KongMusicPlus.dylib --clobber
+          else
+            gh release create "$TAG" KongMusicPlus.dylib \
+              --target "${{ github.sha }}" \
+              --title "KongMusicPlus.dylib (Latest ARM64)" \
+              --notes "Custom ARM64 iOS dylib tweak for KONG_MUSIC (SponsorBlock 5-category auto-skip + OLED Blackout + YTMusicUltimate smart defaults)." \
+              --prerelease
+          fi
+
+      - name: Upload KongMusicPlus.dylib Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KongMusicPlus-dylib
+          path: KongMusicPlus.dylib
+          if-no-files-found: error
