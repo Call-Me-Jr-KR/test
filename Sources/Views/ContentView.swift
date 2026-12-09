@@ -105,7 +105,9 @@ struct ContentView: View {
                     PlaylistSheetView(
                         player: player,
                         playlistStore: playlistStore,
-                        settings: settings
+                        downloadManager: downloadManager,
+                        settings: settings,
+                        onOpenFullPlayer: { presentSheet(.nowPlaying) }
                     )
                     .opacity(activeTab == .library ? 1 : 0)
                     .allowsHitTesting(activeTab == .library)
@@ -118,12 +120,7 @@ struct ContentView: View {
                         downloadManager: downloadManager,
                         updater: updater,
                         onStartBlackout: { showBlackout = true },
-                        onOpenShield: { presentSheet(.shield) },
-                        onOpenDownloads: { presentSheet(.downloads(.youtube)) },
-                        onOpenBrowser: {
-                            browserTabVisited = true
-                            activeTab = .browser
-                        }
+                        onOpenShield: { presentSheet(.shield) }
                     )
                     .opacity(activeTab == .menu ? 1 : 0)
                     .allowsHitTesting(activeTab == .menu)
@@ -233,7 +230,7 @@ struct ContentView: View {
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - Top Brand Header
+    // MARK: - Top Brand Header (Clean & Minimal)
 
     private var topBrandHeader: some View {
         HStack(spacing: 8) {
@@ -257,63 +254,25 @@ struct ContentView: View {
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 6) {
-                // 1-Tap Audio-Only <-> Video HD switch
+            HStack(spacing: 8) {
+                // 1-Tap Friendly Audio <-> Video switch
                 Button {
                     player.toggleAudioOnly()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: settings.audioOnlyEco ? "headphones" : "play.tv.fill")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(settings.audioOnlyEco ? "Audio" : "HD")
                             .font(.system(size: 11.5, weight: .bold))
+                        Text(settings.audioOnlyEco ? "ฟังเสียง" : "ดูวิดีโอ")
+                            .font(.system(size: 12, weight: .bold))
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 11)
                     .frame(height: 32)
                     .background(settings.audioOnlyEco ? emeraldBg : crimson)
                     .foregroundColor(settings.audioOnlyEco ? emeraldFg : .white)
                     .clipShape(Capsule())
                     .overlay(Capsule().stroke(settings.audioOnlyEco ? emeraldBorder : crimson, lineWidth: 1))
                 }
-                .accessibilityLabel(settings.audioOnlyEco ? "สลับเป็นโหมดวิดีโอ HD" : "สลับเป็นโหมดเสียงล้วน")
-
-                // Quick Downloads Button with active badge
-                Button {
-                    presentSheet(.downloads((activeTab == .browser) ? .browser : .youtube))
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 14))
-                            .frame(width: 32, height: 32)
-                            .background(bgIcon)
-                            .foregroundColor(downloadManager.activeDownloads.isEmpty ? .white : crimson)
-                            .clipShape(Circle())
-
-                        if !downloadManager.activeDownloads.isEmpty {
-                            Text("\(downloadManager.activeDownloads.count)")
-                                .font(.system(size: 8.5, weight: .heavy))
-                                .padding(.horizontal, 4)
-                                .background(crimson)
-                                .foregroundColor(.white)
-                                .clipShape(Capsule())
-                                .offset(x: 3, y: -3)
-                        }
-                    }
-                }
-                .accessibilityLabel("ไฟล์ที่ดาวน์โหลด")
-
-                // OLED Blackout quick button
-                Button {
-                    showBlackout = true
-                } label: {
-                    Image(systemName: "moon.fill")
-                        .font(.system(size: 13))
-                        .frame(width: 32, height: 32)
-                        .background(bgIcon)
-                        .foregroundColor(emeraldFg)
-                        .clipShape(Circle())
-                }
-                .accessibilityLabel("เปิดโหมด OLED Blackout")
+                .accessibilityLabel(settings.audioOnlyEco ? "สลับเป็นโหมดดูวิดีโอ" : "สลับเป็นโหมดฟังเฉพาะเสียง")
 
                 // 1% Fine Volume Slider Button
                 Button {
@@ -324,23 +283,24 @@ struct ContentView: View {
                         showVolumePopup.toggle()
                     }
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         Image(systemName: settings.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.system(size: 11))
-                        Text(settings.isMuted ? "Mute" : "\(settings.musicVolume)%")
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 11.5))
+                        Text(settings.isMuted ? "ปิดเสียง" : "\(settings.musicVolume)%")
+                            .font(.system(size: 12, weight: .semibold))
                             .monospacedDigit()
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 10)
                     .frame(height: 32)
                     .background(settings.isMuted ? crimsonBg : bgIcon)
                     .foregroundColor(settings.isMuted ? crimson : .white)
                     .clipShape(Capsule())
                 }
+                .accessibilityLabel("ปรับระดับเสียง")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(bgDark)
         .overlay(alignment: .bottom) {
             Rectangle().fill(border).frame(height: 0.7)
@@ -401,9 +361,9 @@ struct ContentView: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(.white)
                                 .lineLimit(1)
-                            Text(player.sourceKind == .none ? "แตะเลือกเพลงจากหน้า Home" : "\(player.engineBadgeText) • \(player.nowPlayingSubtitle)")
+                            Text(miniPlayerSubtitle)
                                 .font(.system(size: 11))
-                                .foregroundColor(textMuted)
+                                .foregroundColor((player.isLoadingTrack || player.isBuffering) ? emeraldFg : textMuted)
                                 .lineLimit(1)
                         }
                     }
@@ -463,27 +423,37 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - 5-Tab Bottom Bar (Home / Browser / Radio / Library / Menu)
+    private var miniPlayerSubtitle: String {
+        if player.sourceKind == .none {
+            return "แตะเลือกเพลงจากหน้าแรกเพื่อเริ่มฟัง"
+        }
+        if player.isLoadingTrack || player.isBuffering {
+            return "กำลังโหลด..."
+        }
+        return "\(player.nowPlayingSubtitle) • แตะเพื่อขยาย"
+    }
+
+    // MARK: - 5-Tab Bottom Bar (Clear Thai Categories)
 
     private var youtubeBottomTabBar: some View {
         HStack(spacing: 0) {
-            tabBarItem(.home, title: "Home", icon: "house.fill", inactiveIcon: "house") {
+            tabBarItem(.home, title: "หน้าแรก", icon: "house.fill", inactiveIcon: "house") {
                 activeTab = .home
             }
-            tabBarItem(.browser, title: "Browser", icon: "safari.fill", inactiveIcon: "safari") {
-                activeTab = .browser
-            }
-            tabBarItem(.radio, title: "Radio", icon: "dot.radiowaves.left.and.right", inactiveIcon: "dot.radiowaves.left.and.right") {
-                activeTab = .radio
-            }
-            tabBarItem(.library, title: "Library", icon: "music.note.list", inactiveIcon: "music.note.list") {
+            tabBarItem(.library, title: "คลังเพลง", icon: "music.note.list", inactiveIcon: "music.note.list", badgeCount: downloadManager.activeDownloads.count) {
                 activeTab = .library
             }
-            tabBarItem(.menu, title: "Menu", icon: "slider.horizontal.3", inactiveIcon: "slider.horizontal.3") {
+            tabBarItem(.radio, title: "วิทยุ", icon: "dot.radiowaves.left.and.right", inactiveIcon: "dot.radiowaves.left.and.right") {
+                activeTab = .radio
+            }
+            tabBarItem(.browser, title: "เว็บ", icon: "safari.fill", inactiveIcon: "safari") {
+                activeTab = .browser
+            }
+            tabBarItem(.menu, title: "ตั้งค่า", icon: "gearshape.fill", inactiveIcon: "gearshape") {
                 activeTab = .menu
             }
         }
-        .padding(.top, 7)
+        .padding(.top, 8)
         .padding(.bottom, 6)
         .background(bgDark)
         .overlay(alignment: .top) {
@@ -496,15 +466,27 @@ struct ContentView: View {
         title: String,
         icon: String,
         inactiveIcon: String,
+        badgeCount: Int = 0,
         action: @escaping () -> Void
     ) -> some View {
         let selected = activeTab == tab
         return Button(action: action) {
             VStack(spacing: 3) {
-                Image(systemName: selected ? icon : inactiveIcon)
-                    .font(.system(size: 17, weight: selected ? .semibold : .regular))
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: selected ? icon : inactiveIcon)
+                        .font(.system(size: 18, weight: selected ? .semibold : .regular))
+                    if badgeCount > 0 {
+                        Text("\(badgeCount)")
+                            .font(.system(size: 8.5, weight: .heavy))
+                            .padding(.horizontal, 4)
+                            .background(crimson)
+                            .foregroundColor(.white)
+                            .clipShape(Capsule())
+                            .offset(x: 9, y: -4)
+                    }
+                }
                 Text(title)
-                    .font(.system(size: 10, weight: selected ? .semibold : .regular))
+                    .font(.system(size: 10.5, weight: selected ? .bold : .regular))
             }
             .foregroundColor(selected ? .white : textMuted)
             .frame(maxWidth: .infinity)

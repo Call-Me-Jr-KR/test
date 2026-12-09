@@ -16,6 +16,7 @@ struct HomeFeedView: View {
     @State private var feedRequestId: UUID = UUID()
     @State private var suggestionTask: Task<Void, Never>? = nil
     @State private var searchTask: Task<Void, Never>? = nil
+    @State private var showClearHistoryConfirm: Bool = false
     @FocusState private var searchFocused: Bool
 
     private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
@@ -155,6 +156,12 @@ struct HomeFeedView: View {
             suggestionTask?.cancel()
             searchTask?.cancel()
         }
+        .confirmationDialog("ล้างประวัติการฟังทั้งหมด?", isPresented: $showClearHistoryConfirm, titleVisibility: .visible) {
+            Button("ล้างประวัติทั้งหมด", role: .destructive) {
+                historyStore.clear()
+            }
+            Button("ยกเลิก", role: .cancel) {}
+        }
     }
 
     // MARK: - Search Bar
@@ -283,7 +290,7 @@ struct HomeFeedView: View {
                     .foregroundColor(.white)
                 Spacer()
                 Button("ล้างประวัติ") {
-                    historyStore.clear()
+                    showClearHistoryConfirm = true
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(textMuted)
@@ -476,25 +483,25 @@ struct HomeFeedView: View {
                     Button {
                         player.playYouTubePlaylist(playlistId: pid, title: video.title, openPlayer: true)
                     } label: {
-                        Label("เล่นทั้งเพลย์ลิสต์ (AVPlayer)", systemImage: "play.fill")
+                        Label("เล่นทั้งเพลย์ลิสต์", systemImage: "play.fill")
                     }
 
                     Button {
                         player.saveYouTubePlaylistToLibrary(playlistId: pid, fallbackTitle: video.title)
                     } label: {
-                        Label("บันทึกทั้งเพลย์ลิสต์เข้า Library", systemImage: "tray.and.arrow.down.fill")
+                        Label("บันทึกเข้าคลังเพลง", systemImage: "tray.and.arrow.down.fill")
                     }
                 } else {
                     Button {
-                        player.playVideo(video, openPlayer: false)
+                        player.playVideo(video, openPlayer: true)
                     } label: {
-                        Label("เล่นทันที (Audio/Video)", systemImage: "play.fill")
+                        Label("เล่นทันที", systemImage: "play.fill")
                     }
 
                     Button {
                         player.enqueueNext(video)
                     } label: {
-                        Label("เล่นเป็นเพลงถัดไป (Up Next)", systemImage: "text.insert")
+                        Label("เล่นเป็นเพลงถัดไป", systemImage: "text.insert")
                     }
 
                     Button {
@@ -508,7 +515,7 @@ struct HomeFeedView: View {
                     Button {
                         player.downloadVideoAudio(video)
                     } label: {
-                        Label("ดาวน์โหลดเสียง (M4A)", systemImage: "arrow.down.circle")
+                        Label("ดาวน์โหลดเฉพาะเสียง (M4A)", systemImage: "arrow.down.circle")
                     }
 
                     Button {

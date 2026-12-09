@@ -82,10 +82,10 @@ struct NowPlayingSheetView: View {
         .preferredColorScheme(.dark)
     }
 
-    // MARK: - Top Bar
+    // MARK: - Top Bar (Clean & Friendly)
 
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 10) {
             Button { dismiss() } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 16, weight: .bold))
@@ -94,45 +94,36 @@ struct NowPlayingSheetView: View {
                     .foregroundColor(.white)
                     .clipShape(Circle())
             }
+            .accessibilityLabel("ย่อหน้าเล่นเพลง")
 
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(player.engineBadgeText)
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
                     .foregroundColor(player.activeEngine == .nativeAVPlayer ? emeraldFg : crimson)
-                Text("Ad-Free • Background Ready")
-                    .font(.system(size: 10))
+                Text("ไร้โฆษณา • ปิดจอฟังต่อได้")
+                    .font(.system(size: 10.5))
                     .foregroundColor(textMuted)
             }
 
             Spacer()
 
-            Button {
-                player.toggleAudioOnly()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: settings.audioOnlyEco ? "headphones" : "play.tv.fill")
-                        .font(.system(size: 11, weight: .bold))
-                    Text(settings.audioOnlyEco ? "Audio" : "Video HD")
-                        .font(.system(size: 12, weight: .bold))
+            if player.sourceKind == .youtube {
+                Button {
+                    player.toggleAudioOnly()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: settings.audioOnlyEco ? "headphones" : "play.tv.fill")
+                            .font(.system(size: 11.5, weight: .bold))
+                        Text(settings.audioOnlyEco ? "ฟังเสียง" : "ดูวิดีโอ")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(settings.audioOnlyEco ? emeraldBg : crimson)
+                    .foregroundColor(settings.audioOnlyEco ? emeraldFg : .white)
+                    .clipShape(Capsule())
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 7)
-                .background(settings.audioOnlyEco ? emeraldBg : crimson)
-                .foregroundColor(settings.audioOnlyEco ? emeraldFg : .white)
-                .clipShape(Capsule())
             }
-
-            Button {
-                onStartBlackout()
-            } label: {
-                Image(systemName: "moon.fill")
-                    .font(.system(size: 14))
-                    .frame(width: 36, height: 36)
-                    .background(bgChip)
-                    .foregroundColor(emeraldFg)
-                    .clipShape(Circle())
-            }
-            .accessibilityLabel("เปิดโหมด OLED Blackout")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -194,8 +185,8 @@ struct NowPlayingSheetView: View {
                     }
                     .overlay(alignment: .bottomLeading) {
                         Label(
-                            player.sourceKind == .radio ? "Radio 24 ชม." :
-                                (player.sourceKind == .localFile ? "Local Audio" : "Audio-Only Eco • 128k AAC"),
+                            player.sourceKind == .radio ? "วิทยุออนไลน์ 24 ชม." :
+                                (player.sourceKind == .localFile ? "ไฟล์เพลงออฟไลน์" : "โหมดฟังเฉพาะเสียง • ประหยัดแบต"),
                             systemImage: player.sourceKind == .radio ? "dot.radiowaves.left.and.right" : "headphones"
                         )
                         .font(.system(size: 11, weight: .bold))
@@ -390,13 +381,87 @@ struct NowPlayingSheetView: View {
         .padding(.vertical, 4)
     }
 
-    // MARK: - Quick Actions
+    // MARK: - Clean 4-Action Bar (Download / Sleep Timer / Speed / More)
 
     private var quickActionsStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                if (player.sourceKind == .youtube && player.activeEngine == .nativeAVPlayer) || player.isPlayingOfflineVideo {
-                    quickChip(title: "เต็มจอ HD", icon: "arrow.up.left.and.arrow.down.right", active: false) {
+        HStack(spacing: 8) {
+            // 1. Download Menu (or Offline Files shortcut)
+            if player.sourceKind == .youtube {
+                Menu {
+                    Button {
+                        player.downloadCurrentAudio()
+                    } label: {
+                        Label("ดาวน์โหลดเฉพาะเสียง (M4A)", systemImage: "music.note")
+                    }
+                    Button {
+                        player.downloadCurrentVideo()
+                    } label: {
+                        Label("ดาวน์โหลดวิดีโอ (MP4)", systemImage: "film")
+                    }
+                    Divider()
+                    Button {
+                        onOpenDownloads?()
+                    } label: {
+                        Label("ดูไฟล์ที่ดาวน์โหลดไว้", systemImage: "folder.fill")
+                    }
+                } label: {
+                    actionPillLabel(title: "ดาวน์โหลด", icon: "arrow.down.circle.fill", active: false)
+                }
+            } else {
+                Button {
+                    onOpenDownloads?()
+                } label: {
+                    actionPillLabel(title: "ไฟล์โหลด", icon: "folder.fill", active: false)
+                }
+            }
+
+            // 2. Sleep Timer Menu
+            Menu {
+                Button { player.cancelSleepTimer() } label: {
+                    Label("ปิดตัวตั้งเวลา", systemImage: player.sleepTimerBadge == nil ? "checkmark" : "timer")
+                }
+                Button { player.setSleepAtEndOfTrack() } label: {
+                    Label("หยุดเมื่อจบเพลงนี้", systemImage: player.sleepAtEndOfTrack ? "checkmark" : "stop.circle")
+                }
+                Divider()
+                ForEach([15, 30, 45, 60], id: \.self) { mins in
+                    Button { player.setSleepTimer(minutes: mins) } label: {
+                        Label("\(mins) นาที", systemImage: player.sleepSelectedMinutes == mins ? "checkmark" : "clock")
+                    }
+                }
+            } label: {
+                actionPillLabel(
+                    title: player.sleepTimerBadge ?? "ตั้งเวลาปิด",
+                    icon: "timer",
+                    active: player.sleepTimerBadge != nil
+                )
+            }
+
+            // 3. Speed Menu (non-radio)
+            if player.sourceKind != .radio {
+                Menu {
+                    ForEach([0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { rate in
+                        Button {
+                            player.setPlaybackSpeed(rate)
+                        } label: {
+                            let label = String(format: "%.2fx", rate)
+                            let isCur = abs(settings.playbackSpeed - rate) < 0.03
+                            Label(rate == 1.0 ? "ปกติ (1.0x)" : label, systemImage: isCur ? "checkmark" : "speedometer")
+                        }
+                    }
+                } label: {
+                    actionPillLabel(
+                        title: abs(settings.playbackSpeed - 1.0) < 0.01 ? "ความเร็ว" : String(format: "%.2fx", settings.playbackSpeed),
+                        icon: "speedometer",
+                        active: abs(settings.playbackSpeed - 1.0) > 0.01
+                    )
+                }
+            }
+
+            // 4. More Menu (OLED Blackout, Fullscreen HD, Play with Games, AdBlock)
+            Menu {
+                if player.canUseVideoPresentation {
+                    Button {
                         if settings.audioOnlyEco && player.sourceKind == .youtube {
                             player.toggleAudioOnly()
                         }
@@ -405,68 +470,55 @@ struct NowPlayingSheetView: View {
                         } else {
                             player.browser.enterFullscreenVideo()
                         }
+                    } label: {
+                        Label("ดูวิดีโอเต็มจอ HD", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
                 }
 
-                if player.sourceKind == .youtube {
-                    quickChip(title: "โหลดเสียง", icon: "arrow.down.circle", active: false) {
-                        player.downloadCurrentAudio()
-                    }
-
-                    quickChip(title: "โหลด MP4", icon: "film", active: false) {
-                        player.downloadCurrentVideo()
-                    }
+                Button {
+                    onStartBlackout()
+                } label: {
+                    Label("โหมดพักจอดำ (ประหยัดแบต)", systemImage: "moon.fill")
                 }
 
-                quickChip(title: "ไฟล์โหลด", icon: "folder.fill", active: false) {
-                    onOpenDownloads?()
-                }
-
-                quickChip(
-                    title: settings.mixWithGames ? "GameMix" : "LockCtrl",
-                    icon: settings.mixWithGames ? "gamecontroller.fill" : "lock.fill",
-                    active: settings.mixWithGames
-                ) {
+                Button {
                     player.toggleMixWithGames()
+                } label: {
+                    Label(
+                        settings.mixWithGames ? "ปิดโหมดเล่นเพลงคลอเกม" : "เปิดเพลงคลอขณะเล่นเกม",
+                        systemImage: settings.mixWithGames ? "lock.fill" : "gamecontroller.fill"
+                    )
                 }
 
-                if player.sourceKind != .radio {
-                    quickChip(
-                        title: String(format: "%.2fx", settings.playbackSpeed),
-                        icon: "speedometer",
-                        active: abs(settings.playbackSpeed - 1.0) > 0.01
-                    ) {
-                        let steps: [Double] = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
-                        if let idx = steps.firstIndex(where: { abs($0 - settings.playbackSpeed) < 0.05 }) {
-                            player.setPlaybackSpeed(steps[(idx + 1) % steps.count])
-                        } else {
-                            player.setPlaybackSpeed(1.0)
-                        }
-                    }
-                }
+                Divider()
 
-                quickChip(title: "Shield", icon: "shield.lefthalf.filled", active: settings.adBlockEnabled) {
+                Button {
                     onOpenShield()
+                } label: {
+                    Label("ตั้งค่าตัวบล็อกโฆษณา", systemImage: "shield.lefthalf.filled")
                 }
+            } label: {
+                actionPillLabel(title: "เพิ่มเติม", icon: "ellipsis.circle.fill", active: false)
             }
         }
     }
 
-    private func quickChip(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(active ? crimsonBg : bgCard)
-            .foregroundColor(active ? crimson : .white)
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(active ? crimson.opacity(0.6) : border, lineWidth: 1))
+    private func actionPillLabel(title: String, icon: String, active: Bool) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 4)
+        .background(active ? crimsonBg : bgCard)
+        .foregroundColor(active ? crimson : .white)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(active ? crimson.opacity(0.6) : border, lineWidth: 1))
     }
 
     // MARK: - Up Next Queue

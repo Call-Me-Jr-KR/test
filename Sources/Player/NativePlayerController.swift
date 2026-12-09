@@ -124,13 +124,13 @@ final class NativePlayerController: ObservableObject {
     var engineBadgeText: String {
         switch activeEngine {
         case .nativeAVPlayer:
-            if sourceKind == .radio { return "Radio Native" }
+            if sourceKind == .radio { return "วิทยุ 24 ชม." }
             if sourceKind == .localFile {
-                return currentDownloadedItemId != nil ? "Offline File" : "Local Audio"
+                return currentDownloadedItemId != nil ? "ไฟล์ออฟไลน์" : "ไฟล์ในเครื่อง"
             }
-            return settings.audioOnlyEco ? "AVPlayer • Audio" : "AVPlayer • HD"
+            return settings.audioOnlyEco ? "โหมดเสียง" : "วิดีโอ HD"
         case .webFallback:
-            return "Web Fallback • Shield"
+            return "โหมดวิดีโอสำรอง"
         }
     }
 

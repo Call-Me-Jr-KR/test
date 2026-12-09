@@ -192,24 +192,37 @@ struct WebBrowserTabView: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(border, lineWidth: 1))
 
-            Button {
-                onOpenShield()
-            } label: {
-                Image(systemName: settings.adBlockEnabled ? "shield.lefthalf.filled" : "shield.slash.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .frame(width: 30, height: 32)
-                    .background(settings.adBlockEnabled ? emeraldBg : bgChip)
-                    .foregroundColor(settings.adBlockEnabled ? emeraldFg : textMuted)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
+            Menu {
+                Button {
+                    onOpenDownloads()
+                } label: {
+                    Label("ไฟล์ที่ดาวน์โหลดจากเว็บ", systemImage: "arrow.down.to.line")
+                }
 
-            Button {
-                onOpenDownloads()
+                Button {
+                    onOpenShield()
+                } label: {
+                    Label(settings.adBlockEnabled ? "ตัวบล็อกโฆษณา (เปิดอยู่)" : "ตัวบล็อกโฆษณา (ปิดอยู่)", systemImage: "shield.lefthalf.filled")
+                }
+
+                Divider()
+
+                Menu("รูปแบบการแสดงหน้าเว็บ") {
+                    Button { player.setUserAgentMode("auto") } label: {
+                        Label("อัตโนมัติ (แนะนำ)", systemImage: settings.userAgentMode == "auto" ? "checkmark" : "sparkles")
+                    }
+                    Button { player.setUserAgentMode("mobile") } label: {
+                        Label("แบบมือถือ", systemImage: settings.userAgentMode == "mobile" ? "checkmark" : "iphone")
+                    }
+                    Button { player.setUserAgentMode("desktop") } label: {
+                        Label("แบบคอมพิวเตอร์", systemImage: settings.userAgentMode == "desktop" ? "checkmark" : "desktopcomputer")
+                    }
+                }
             } label: {
                 ZStack(alignment: .topTrailing) {
-                    Image(systemName: "arrow.down.to.line")
-                        .font(.system(size: 13, weight: .bold))
-                        .frame(width: 30, height: 32)
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(width: 32, height: 32)
                         .background(bgChip)
                         .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -225,6 +238,7 @@ struct WebBrowserTabView: View {
                     }
                 }
             }
+            .accessibilityLabel("เมนูเบราว์เซอร์")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -246,33 +260,13 @@ struct WebBrowserTabView: View {
                         browser.navigateWebBrowser(bm.url)
                     } label: {
                         Text(bm.title)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
                             .background(bgChip)
                             .foregroundColor(.white)
                             .clipShape(Capsule())
                     }
-                }
-
-                Button {
-                    let next: String
-                    switch settings.userAgentMode {
-                    case "auto": next = "desktop"
-                    case "desktop": next = "mobile"
-                    default: next = "auto"
-                    }
-                    player.setUserAgentMode(next)
-                } label: {
-                    let label = settings.userAgentMode == "desktop" ? "Desktop" : (settings.userAgentMode == "mobile" ? "Mobile" : "Auto")
-                    let icon = settings.userAgentMode == "desktop" ? "desktopcomputer" : (settings.userAgentMode == "mobile" ? "iphone" : "sparkles")
-                    Label(label, systemImage: icon)
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(blueBg)
-                        .foregroundColor(blueFg)
-                        .clipShape(Capsule())
                 }
             }
             .padding(.horizontal, 10)

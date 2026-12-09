@@ -125,9 +125,7 @@ final class PlaylistStore: ObservableObject {
 
     private func seedDefaults(shouldSave: Bool) {
         playlists = [
-            MusicPlaylist(name: "Gaming Hype"),
-            MusicPlaylist(name: "Chill / Farm"),
-            MusicPlaylist(name: "Favorites")
+            MusicPlaylist(name: "เพลงโปรด")
         ]
         if shouldSave {
             save()
