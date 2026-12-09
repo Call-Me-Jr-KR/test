@@ -29,6 +29,15 @@
       "osName": "Android",
       "osVersion": "12L",
       "androidSdkVersion": 32
+    },
+    {
+      "clientName": "ANDROID",
+      "clientId": "3",
+      "clientVersion": "20.10.38",
+      "userAgent": "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+      "osName": "Android",
+      "osVersion": "14",
+      "androidSdkVersion": 34
     }
   ]
 }

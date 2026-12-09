@@ -108,6 +108,14 @@ final class DownloadManager: NSObject, ObservableObject {
     private let browserDir: URL
     private let indexFileURL: URL
     private let ioQueue = DispatchQueue(label: "com.litetune.downloads.io", qos: .utility)
+    private let cleanSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 300
+        return URLSession(configuration: cfg)
+    }()
 
     private var activeSwiftTasks: [UUID: Task<Void, Never>] = [:]
     private var activeURLTasks: [UUID: URLSessionDownloadTask] = [:]
@@ -614,7 +622,7 @@ final class DownloadManager: NSObject, ObservableObject {
             let destURL = self.directory(for: .browser).appendingPathComponent(finalName)
 
             do {
-                let size = try await self.downloadFile(
+                let size = try await self.downloadFileWith403Retry(
                     id: dlId,
                     url: url,
                     destURL: destURL,
@@ -651,7 +659,54 @@ final class DownloadManager: NSObject, ObservableObject {
         activeSwiftTasks[dlId] = job
     }
 
-    // MARK: - Core Synchronous-Move URLSession Downloader
+    // MARK: - Core Synchronous-Move URLSession Downloader (with Clean Session & Web 403 Header Fallback)
+
+    private func downloadFileWith403Retry(
+        id: UUID,
+        url: URL,
+        destURL: URL,
+        userAgent: String?,
+        referer: String?,
+        cookieHeader: String?,
+        progressStart: Double,
+        progressEnd: Double,
+        label: String
+    ) async throws -> Int64 {
+        let attempts: [(ref: String?, cookie: String?)] = [
+            (referer, cookieHeader),
+            (referer, nil),
+            (nil, nil)
+        ]
+        var lastErr: Error = DownloadEngineError.httpStatus(403)
+        for (idx, attempt) in attempts.enumerated() {
+            // Skip duplicate header combinations
+            if idx > 0 {
+                let prev = attempts[idx - 1]
+                if prev.ref == attempt.ref && prev.cookie == attempt.cookie { continue }
+            }
+            do {
+                return try await downloadFile(
+                    id: id,
+                    url: url,
+                    destURL: destURL,
+                    userAgent: userAgent,
+                    referer: attempt.ref,
+                    cookieHeader: attempt.cookie,
+                    progressStart: progressStart,
+                    progressEnd: progressEnd,
+                    label: label
+                )
+            } catch let err as DownloadEngineError {
+                lastErr = err
+                if case .httpStatus(403) = err {
+                    try? FileManager.default.removeItem(at: destURL)
+                    continue
+                }
+                throw err
+            }
+        }
+        throw lastErr
+    }
 
     private func downloadFile(
         id: UUID,
@@ -666,14 +721,13 @@ final class DownloadManager: NSObject, ObservableObject {
     ) async throws -> Int64 {
         var req = URLRequest(url: url)
         req.timeoutInterval = 180
+        req.setValue("*/*", forHTTPHeaderField: "Accept")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let ua = userAgent, !ua.isEmpty {
             req.setValue(ua, forHTTPHeaderField: "User-Agent")
         }
         if let ref = referer, !ref.isEmpty {
             req.setValue(ref, forHTTPHeaderField: "Referer")
-            if let refUrl = URL(string: ref), let scheme = refUrl.scheme, let host = refUrl.host {
-                req.setValue("\(scheme)://\(host)", forHTTPHeaderField: "Origin")
-            }
         }
         if let cookie = cookieHeader, !cookie.isEmpty {
             req.setValue(cookie, forHTTPHeaderField: "Cookie")
@@ -692,7 +746,7 @@ final class DownloadManager: NSObject, ObservableObject {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                let task = URLSession.shared.downloadTask(with: req) { tempURL, response, error in
+                let task = self.cleanSession.downloadTask(with: req) { tempURL, response, error in
                     // CRITICAL: Move tempURL SYNCHRONOUSLY inside this completion handler BEFORE returning,
                     // because iOS deletes tempURL immediately when this closure returns!
                     let moveResult: Result<Int64, Error>

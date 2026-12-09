@@ -55,6 +55,17 @@ enum YouTubeNativeService {
                 "osVersion": "12L",
                 "androidSdkVersion": 32
             ]
+        ),
+        InnertubeClientSpec(
+            name: "ANDROID",
+            clientId: "3",
+            version: "20.10.38",
+            userAgent: "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+            extraClientFields: [
+                "osName": "Android",
+                "osVersion": "14",
+                "androidSdkVersion": 34
+            ]
         )
     ]
 
@@ -383,9 +394,13 @@ enum YouTubeNativeService {
         let specs = buildDeduplicatedSpecs(otaClients: otaClients, preferAndroidVR: true)
 
         var unverifiedFallback: ExtractedStream? = nil
+        var bestHlsFallback: (url: URL, stream: ExtractedStream)? = nil
         for spec in specs {
             guard let extracted = await requestPlayerStream(videoId: videoId, spec: spec) else { continue }
             if unverifiedFallback == nil { unverifiedFallback = extracted }
+            if bestHlsFallback == nil, let hls = extracted.hlsUrl {
+                bestHlsFallback = (hls, extracted)
+            }
 
             if wantVideo {
                 var validMux: URL? = nil
@@ -415,7 +430,7 @@ enum YouTubeNativeService {
                         channel: extracted.channel,
                         durationSeconds: extracted.durationSeconds,
                         isLive: extracted.isLive,
-                        hlsUrl: validHls ?? extracted.hlsUrl,
+                        hlsUrl: validHls ?? extracted.hlsUrl ?? bestHlsFallback?.url,
                         audioUrl: validAdaptA ?? extracted.audioUrl,
                         muxedVideoUrl: validMux,
                         adaptiveVideoUrl: validAdaptV,
@@ -442,7 +457,7 @@ enum YouTubeNativeService {
                         channel: extracted.channel,
                         durationSeconds: extracted.durationSeconds,
                         isLive: extracted.isLive,
-                        hlsUrl: validHls,
+                        hlsUrl: validHls ?? bestHlsFallback?.url,
                         audioUrl: validAudio,
                         muxedVideoUrl: nil,
                         adaptiveVideoUrl: nil,
@@ -452,28 +467,37 @@ enum YouTubeNativeService {
                 }
             }
         }
+        // If all direct M4A/MP4 URLs returned 403, prefer an HLS stream (if any client returned one)
+        if let hlsPick = bestHlsFallback {
+            return ExtractedStream(
+                videoId: hlsPick.stream.videoId,
+                title: hlsPick.stream.title,
+                channel: hlsPick.stream.channel,
+                durationSeconds: hlsPick.stream.durationSeconds,
+                isLive: hlsPick.stream.isLive,
+                hlsUrl: hlsPick.url,
+                audioUrl: nil,
+                muxedVideoUrl: nil,
+                adaptiveVideoUrl: nil,
+                userAgent: hlsPick.stream.userAgent,
+                sourceClient: hlsPick.stream.sourceClient
+            )
+        }
         return unverifiedFallback
     }
 
+    /// Probes a full-file plain GET via URLSession.bytes (reads response headers ONLY, zero body RAM!)
+    /// so YouTube IOS URLs that allow bytes=0-1023 but 403 full downloads are accurately rejected.
     private static func isDownloadableURL(_ url: URL, userAgent: String) async -> Bool {
-        var req = URLRequest(url: url)
-        req.httpMethod = "HEAD"
-        req.timeoutInterval = 6
-        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        if let (_, resp) = try? await URLSession.shared.data(for: req),
-           let http = resp as? HTTPURLResponse,
-           (200...299).contains(http.statusCode) {
-            return true
-        }
-        // Use URLSession.bytes so we only read response headers and never buffer a full file into RAM
         var getReq = URLRequest(url: url)
         getReq.httpMethod = "GET"
-        getReq.timeoutInterval = 6
+        getReq.timeoutInterval = 7
         getReq.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        getReq.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        getReq.setValue("*/*", forHTTPHeaderField: "Accept")
+        getReq.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let (_, resp) = try? await URLSession.shared.bytes(for: getReq),
            let http = resp as? HTTPURLResponse {
-            return http.statusCode == 200 || http.statusCode == 206
+            return (200...299).contains(http.statusCode)
         }
         return false
     }
