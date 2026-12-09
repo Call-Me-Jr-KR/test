@@ -31,10 +31,14 @@ jobs:
             -miphoneos-version-min=16.0 \
             -dynamiclib \
             -fobjc-arc \
+            -fmodules \
             -O2 \
             -Wall -Wextra \
             -install_name "@rpath/KongMusicPlus.dylib" \
             -framework Foundation \
+            -framework CoreFoundation \
+            -framework CoreGraphics \
+            -framework QuartzCore \
             -framework UIKit \
             -framework MediaPlayer \
             -o KongMusicPlus.dylib \

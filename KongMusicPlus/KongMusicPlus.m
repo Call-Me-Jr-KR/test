@@ -10,11 +10,15 @@
 //
 
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <dlfcn.h>
+#import <math.h>
 
 static NSString *const kKongDefaultsAppliedKey = @"KongMusic_DefaultsApplied_v1";
 static NSString *const kKongSBEnabledKey       = @"KongMusic_SBEnabled";
