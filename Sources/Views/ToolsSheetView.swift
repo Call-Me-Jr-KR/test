@@ -9,13 +9,19 @@ struct ToolsSheetView: View {
     @ObservedObject var updater: AppUpdater
     let onStartBlackout: () -> Void
     var onOpenShield: (() -> Void)? = nil
+    var onOpenYouTubeLogin: (() -> Void)? = nil
 
     @State private var showSpeedControls = false
     @State private var showAdvancedSection = false
+    @State private var hasSignedInWebSession = false
     @State private var copiedSource = false
     @State private var copyResetTask: Task<Void, Never>? = nil
 
-    private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
+    private var bgDark: Color {
+        settings.oledPureBlackEnabled
+            ? Color.black
+            : Color(red: 15/255, green: 15/255, blue: 15/255)
+    }
     private let bgCard = Color(red: 24/255, green: 24/255, blue: 26/255)
     private let bgBtn = Color(red: 39/255, green: 39/255, blue: 42/255)
     private let border = Color(red: 46/255, green: 46/255, blue: 50/255)
@@ -145,9 +151,33 @@ struct ToolsSheetView: View {
                                     }
                                 }
                             }
+
+                            Toggle(isOn: Binding(
+                                get: { settings.varispeedPitchEnabled },
+                                set: { newVal in
+                                    if newVal != settings.varispeedPitchEnabled {
+                                        player.toggleVarispeedPitch()
+                                    }
+                                }
+                            )) {
+                                Text("โหมดเสียงเปลี่ยนตามสปีด (Slowed / Nightcore)")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(.white.opacity(0.9))
+                            }
+                            .tint(crimson)
                         }
                     }
                     .padding(12)
+
+                    dividerLine
+
+                    settingsToggleRow(
+                        icon: "clock.arrow.circlepath",
+                        iconColor: blueFg,
+                        title: "จำตำแหน่งที่ฟังค้างไว้",
+                        subtitle: "เล่นต่อจากเวลาเดิมอัตโนมัติสำหรับคลิป/พอดแคสต์ยาว 5 นาทีขึ้นไป",
+                        isOn: $settings.rememberPlaybackPosition
+                    )
 
                     dividerLine
 
@@ -251,8 +281,8 @@ struct ToolsSheetView: View {
                     .padding(12)
                 }
 
-                // MARK: 3. Ad Blocker (Simple Switch + Advanced Link)
-                settingsGroup(title: "บล็อกโฆษณา (KONG SHIELD)") {
+                // MARK: 3. Ad Blocker & SponsorBlock (Simple Switches + Advanced Link)
+                settingsGroup(title: "บล็อกโฆษณา & ข้ามช่วงนอกเรื่อง") {
                     settingsToggleRow(
                         icon: settings.adBlockEnabled ? "shield.lefthalf.filled" : "shield.slash.fill",
                         iconColor: settings.adBlockEnabled ? emeraldFg : textMuted,
@@ -266,6 +296,37 @@ struct ToolsSheetView: View {
                                 }
                             }
                         )
+                    )
+
+                    dividerLine
+
+                    settingsToggleRow(
+                        icon: "forward.frame.fill",
+                        iconColor: settings.sponsorBlockEnabled ? amberFg : textMuted,
+                        title: "ข้ามช่วงสปอนเซอร์ในคลิป (SponsorBlock)",
+                        subtitle: "ข้ามช่วงขายของ ช่วงพูดคั่น และสปอนเซอร์อัตโนมัติ",
+                        isOn: $settings.sponsorBlockEnabled
+                    )
+
+                    if settings.sponsorBlockEnabled {
+                        dividerLine
+                        settingsToggleRow(
+                            icon: "music.note.tv",
+                            iconColor: amberFg,
+                            title: "ข้ามช่วงพูดนอกเรื่อง / อินโทรใน MV",
+                            subtitle: "กระโดดเข้าเพลงทันทีเมื่อ MV มีฉากพูดยาวๆ",
+                            isOn: $settings.sponsorSkipNonMusic
+                        )
+                    }
+
+                    dividerLine
+
+                    settingsToggleRow(
+                        icon: "hand.thumbsdown.fill",
+                        iconColor: blueFg,
+                        title: "แสดงยอดถูกใจ / ไม่ถูกใจ (RYD)",
+                        subtitle: "แสดงสถิติถูกใจ-ไม่ถูกใจของชุมชนในหน้าเล่นเพลง",
+                        isOn: $settings.returnDislikeEnabled
                     )
 
                     dividerLine
@@ -318,6 +379,82 @@ struct ToolsSheetView: View {
                     }
 
                     if showAdvancedSection {
+                        dividerLine
+
+                        // WebView YouTube Session for 403 Bypass
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                iconBadge("person.crop.circle.badge.checkmark", color: hasSignedInWebSession ? emeraldFg : blueFg)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text("ใช้บัญชี YouTube จากแท็บเว็บ")
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                            .foregroundColor(.white)
+                                        Text(hasSignedInWebSession ? "ล็อกอินแล้ว" : "ยังไม่ล็อกอิน")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(hasSignedInWebSession ? emeraldBg : bgBtn)
+                                            .foregroundColor(hasSignedInWebSession ? emeraldFg : textMuted)
+                                            .clipShape(Capsule())
+                                    }
+                                    Text("ช่วยข้าม Error 403 เมื่อดาวน์โหลดเพลงลิขสิทธิ์")
+                                        .font(.system(size: 11))
+                                        .foregroundColor(textMuted)
+                                }
+                                Spacer(minLength: 6)
+                                Toggle("", isOn: $settings.useWebSessionForYouTube)
+                                    .labelsHidden()
+                                    .tint(crimson)
+                            }
+
+                            if let onLogin = onOpenYouTubeLogin {
+                                Button {
+                                    onLogin()
+                                } label: {
+                                    Label(
+                                        hasSignedInWebSession ? "เปิดแท็บ YouTube (จัดการบัญชี)" : "เปิด YouTube ในแท็บเว็บเพื่อล็อกอิน",
+                                        systemImage: "safari.fill"
+                                    )
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(blueBg)
+                                    .foregroundColor(blueFg)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                        }
+                        .padding(12)
+
+                        dividerLine
+
+                        // OLED Pure Black Theme
+                        settingsToggleRow(
+                            icon: "circle.lefthalf.filled",
+                            iconColor: .white,
+                            title: "ธีมดำสนิท (OLED Pure Black)",
+                            subtitle: "เปลี่ยนพื้นหลังเป็นสีดำล้วน ประหยัดแบตจอ OLED",
+                            isOn: $settings.oledPureBlackEnabled
+                        )
+
+                        dividerLine
+
+                        // Prevent Screen Auto-Lock
+                        settingsToggleRow(
+                            icon: "sun.max.fill",
+                            iconColor: amberFg,
+                            title: "ไม่ให้หน้าจอดับขณะเปิดแอป",
+                            subtitle: "เหมาะสำหรับเปิดดูเนื้อเพลงหรือตั้งจอบนรถ",
+                            isOn: Binding(
+                                get: { settings.preventScreenSleep },
+                                set: { newVal in
+                                    settings.preventScreenSleep = newVal
+                                    player.applyScreenSleepSetting()
+                                }
+                            )
+                        )
+
                         dividerLine
 
                         // Hide Shorts toggle
@@ -519,6 +656,11 @@ struct ToolsSheetView: View {
             .padding(.bottom, 16)
         }
         .background(bgDark)
+        .onAppear {
+            Task {
+                hasSignedInWebSession = await YouTubeNativeService.hasSignedInWebYouTubeSession()
+            }
+        }
     }
 
     // MARK: - Reusable Clean Settings Components

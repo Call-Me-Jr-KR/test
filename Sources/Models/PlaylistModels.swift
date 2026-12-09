@@ -372,8 +372,14 @@ final class AppSettings: ObservableObject {
     @Published var repeatPlaylist: Bool {
         didSet { UserDefaults.standard.set(repeatPlaylist, forKey: "lt_repeat") }
     }
+    @Published var repeatOneEnabled: Bool {
+        didSet { UserDefaults.standard.set(repeatOneEnabled, forKey: "lt_repeatOne") }
+    }
     @Published var playbackSpeed: Double {
         didSet { UserDefaults.standard.set(playbackSpeed, forKey: "lt_playbackSpeed") }
+    }
+    @Published var varispeedPitchEnabled: Bool {
+        didSet { UserDefaults.standard.set(varispeedPitchEnabled, forKey: "lt_varispeedPitch") }
     }
     /// "auto" (Desktop for YT Music, Mobile for others), "desktop", or "mobile"
     @Published var userAgentMode: String {
@@ -412,6 +418,27 @@ final class AppSettings: ObservableObject {
     @Published var leakDetectorEnabled: Bool {
         didSet { UserDefaults.standard.set(leakDetectorEnabled, forKey: "lt_leakDetector") }
     }
+    @Published var sponsorBlockEnabled: Bool {
+        didSet { UserDefaults.standard.set(sponsorBlockEnabled, forKey: "lt_sponsorBlock") }
+    }
+    @Published var sponsorSkipNonMusic: Bool {
+        didSet { UserDefaults.standard.set(sponsorSkipNonMusic, forKey: "lt_sbNonMusic") }
+    }
+    @Published var useWebSessionForYouTube: Bool {
+        didSet { UserDefaults.standard.set(useWebSessionForYouTube, forKey: "lt_useWebSessionYT") }
+    }
+    @Published var returnDislikeEnabled: Bool {
+        didSet { UserDefaults.standard.set(returnDislikeEnabled, forKey: "lt_returnDislike") }
+    }
+    @Published var oledPureBlackEnabled: Bool {
+        didSet { UserDefaults.standard.set(oledPureBlackEnabled, forKey: "lt_oledBlack") }
+    }
+    @Published var preventScreenSleep: Bool {
+        didSet { UserDefaults.standard.set(preventScreenSleep, forKey: "lt_preventSleep") }
+    }
+    @Published var rememberPlaybackPosition: Bool {
+        didSet { UserDefaults.standard.set(rememberPlaybackPosition, forKey: "lt_rememberPos") }
+    }
     @Published var lifetimeBlockedCount: Int {
         didSet { scheduleFlushLifetimeBlocked() }
     }
@@ -438,8 +465,10 @@ final class AppSettings: ObservableObject {
         self.musicVolume = max(0, min(100, rawVol))
         self.shuffleEnabled = d.object(forKey: "lt_shuffle") as? Bool ?? false
         self.repeatPlaylist = d.object(forKey: "lt_repeat") as? Bool ?? true
+        self.repeatOneEnabled = d.object(forKey: "lt_repeatOne") as? Bool ?? false
         let savedSpeed = d.double(forKey: "lt_playbackSpeed")
         self.playbackSpeed = (savedSpeed >= 0.5 && savedSpeed <= 2.0) ? savedSpeed : 1.0
+        self.varispeedPitchEnabled = d.object(forKey: "lt_varispeedPitch") as? Bool ?? false
         self.userAgentMode = d.string(forKey: "lt_uaMode") ?? "auto"
         let savedUrl = d.string(forKey: "lt_lastUrl") ?? "https://music.youtube.com"
         self.lastUrl = (savedUrl == "about:blank" || savedUrl.isEmpty) ? "https://music.youtube.com" : savedUrl
@@ -464,6 +493,13 @@ final class AppSettings: ObservableObject {
             d.set(safeSelectors, forKey: "lt_customSelectors")
         }
         self.leakDetectorEnabled = d.object(forKey: "lt_leakDetector") as? Bool ?? true
+        self.sponsorBlockEnabled = d.object(forKey: "lt_sponsorBlock") as? Bool ?? true
+        self.sponsorSkipNonMusic = d.object(forKey: "lt_sbNonMusic") as? Bool ?? true
+        self.useWebSessionForYouTube = d.object(forKey: "lt_useWebSessionYT") as? Bool ?? true
+        self.returnDislikeEnabled = d.object(forKey: "lt_returnDislike") as? Bool ?? true
+        self.oledPureBlackEnabled = d.object(forKey: "lt_oledBlack") as? Bool ?? false
+        self.preventScreenSleep = d.object(forKey: "lt_preventSleep") as? Bool ?? false
+        self.rememberPlaybackPosition = d.object(forKey: "lt_rememberPos") as? Bool ?? true
         self.lifetimeBlockedCount = d.integer(forKey: "lt_lifetimeBlocked")
     }
 

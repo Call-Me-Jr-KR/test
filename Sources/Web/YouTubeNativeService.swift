@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import WebKit
 
 enum YouTubeNativeError: LocalizedError {
     case networkFailed
@@ -365,13 +367,14 @@ enum YouTubeNativeService {
         otaClients: [OTAInnertubeClient]? = nil,
         preferAndroidVR: Bool = false,
         requireVideo: Bool = false,
-        excludingClients: Set<String> = []
+        excludingClients: Set<String> = [],
+        webAuthHeaders: [String: String]? = nil
     ) async -> ExtractedStream? {
         let specs = buildDeduplicatedSpecs(otaClients: otaClients, preferAndroidVR: preferAndroidVR)
             .filter { !excludingClients.contains($0.name) }
         var firstAudioOnlyMatch: ExtractedStream? = nil
         for spec in specs {
-            if let extracted = await requestPlayerStream(videoId: videoId, spec: spec) {
+            if let extracted = await requestPlayerStream(videoId: videoId, spec: spec, authHeaders: webAuthHeaders) {
                 if !requireVideo || extracted.preferredUrl(audioOnly: false) != nil {
                     return extracted
                 }
@@ -383,87 +386,135 @@ enum YouTubeNativeService {
         return firstAudioOnlyMatch
     }
 
-    /// Tries Innertube clients (OTA first, preferring ANDROID_VR for direct 200 OK downloads),
+    /// Reads active YouTube cookies from the built-in WKWebView session (if the user opted in & signed in
+    /// inside the Browser tab) and generates YouTube's standard `SAPISIDHASH` authorization header to
+    /// unlock restricted/403 tracks without requiring external login screens.
+    @MainActor
+    static func fetchWebViewYouTubeAuthHeaders() async -> [String: String]? {
+        let cookies: [HTTPCookie] = await withCheckedContinuation { cont in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { list in
+                cont.resume(returning: list)
+            }
+        }
+        let now = Date()
+        let ytCookies = cookies.filter { c in
+            if let exp = c.expiresDate, exp < now { return false }
+            let dom = c.domain.lowercased()
+            return dom == "youtube.com" || dom.hasSuffix(".youtube.com")
+        }
+        guard !ytCookies.isEmpty else { return nil }
+        guard let sapisid = ytCookies.first(where: { $0.name == "SAPISID" || $0.name == "__Secure-3PAPISID" })?.value,
+              !sapisid.isEmpty,
+              let cookieHeader = HTTPCookie.requestHeaderFields(with: ytCookies)["Cookie"],
+              !cookieHeader.isEmpty else {
+            return nil
+        }
+
+        let origin = "https://www.youtube.com"
+        let ts = Int(Date().timeIntervalSince1970)
+        let payload = "\(ts) \(sapisid) \(origin)"
+        let digest = Insecure.SHA1.hash(data: Data(payload.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+
+        return [
+            "Cookie": cookieHeader,
+            "Origin": origin,
+            "Referer": "\(origin)/",
+            "Authorization": "SAPISIDHASH \(ts)_\(hex)"
+        ]
+    }
+
+    @MainActor
+    static func hasSignedInWebYouTubeSession() async -> Bool {
+        await fetchWebViewYouTubeAuthHeaders() != nil
+    }
+
+    /// Tries Innertube clients (OTA first, preferring ANDROID_VR/ANDROID for direct 200 OK downloads),
     /// probes URLs using streaming headers (`URLSession.bytes`) without buffering bodies into RAM,
-    /// and strips any dead/403 URLs from the returned `ExtractedStream`.
+    /// and optionally retries with the user's built-in Browser YouTube session if direct clients hit HTTP 403.
     static func extractVerifiedDownloadStream(
         videoId: String,
         wantVideo: Bool,
-        otaClients: [OTAInnertubeClient]? = nil
+        otaClients: [OTAInnertubeClient]? = nil,
+        webAuthHeaders: [String: String]? = nil
     ) async -> ExtractedStream? {
         let specs = buildDeduplicatedSpecs(otaClients: otaClients, preferAndroidVR: true)
 
         var unverifiedFallback: ExtractedStream? = nil
         var bestHlsFallback: (url: URL, stream: ExtractedStream)? = nil
-        for spec in specs {
-            guard let extracted = await requestPlayerStream(videoId: videoId, spec: spec) else { continue }
-            if unverifiedFallback == nil { unverifiedFallback = extracted }
-            if bestHlsFallback == nil, let hls = extracted.hlsUrl {
-                bestHlsFallback = (hls, extracted)
-            }
+        let authAttempts: [[String: String]?] = (webAuthHeaders != nil) ? [nil, webAuthHeaders] : [nil]
 
-            if wantVideo {
-                var validMux: URL? = nil
-                if let mux = extracted.muxedVideoUrl,
-                   await isDownloadableURL(mux, userAgent: extracted.userAgent) {
-                    validMux = mux
-                }
-                var validAdaptV: URL? = nil
-                var validAdaptA: URL? = nil
-                if validMux == nil, let vUrl = extracted.adaptiveVideoUrl, let aUrl = extracted.audioUrl,
-                   await isDownloadableURL(vUrl, userAgent: extracted.userAgent),
-                   await isDownloadableURL(aUrl, userAgent: extracted.userAgent) {
-                    validAdaptV = vUrl
-                    validAdaptA = aUrl
-                }
-                var validHls: URL? = nil
-                if validMux == nil && validAdaptV == nil,
-                   let hls = extracted.hlsUrl,
-                   await isDownloadableURL(hls, userAgent: extracted.userAgent) {
-                    validHls = hls
+        for auth in authAttempts {
+            for spec in specs {
+                guard let extracted = await requestPlayerStream(videoId: videoId, spec: spec, authHeaders: auth) else { continue }
+                if unverifiedFallback == nil { unverifiedFallback = extracted }
+                if bestHlsFallback == nil, let hls = extracted.hlsUrl {
+                    bestHlsFallback = (hls, extracted)
                 }
 
-                if validMux != nil || (validAdaptV != nil && validAdaptA != nil) || validHls != nil {
-                    return ExtractedStream(
-                        videoId: extracted.videoId,
-                        title: extracted.title,
-                        channel: extracted.channel,
-                        durationSeconds: extracted.durationSeconds,
-                        isLive: extracted.isLive,
-                        hlsUrl: validHls ?? extracted.hlsUrl ?? bestHlsFallback?.url,
-                        audioUrl: validAdaptA ?? extracted.audioUrl,
-                        muxedVideoUrl: validMux,
-                        adaptiveVideoUrl: validAdaptV,
-                        userAgent: extracted.userAgent,
-                        sourceClient: extracted.sourceClient
-                    )
-                }
-            } else {
-                var validAudio: URL? = nil
-                if let aUrl = extracted.audioUrl,
-                   await isDownloadableURL(aUrl, userAgent: extracted.userAgent) {
-                    validAudio = aUrl
-                }
-                var validHls: URL? = nil
-                if validAudio == nil,
-                   let hls = extracted.hlsUrl,
-                   await isDownloadableURL(hls, userAgent: extracted.userAgent) {
-                    validHls = hls
-                }
-                if validAudio != nil || validHls != nil {
-                    return ExtractedStream(
-                        videoId: extracted.videoId,
-                        title: extracted.title,
-                        channel: extracted.channel,
-                        durationSeconds: extracted.durationSeconds,
-                        isLive: extracted.isLive,
-                        hlsUrl: validHls ?? bestHlsFallback?.url,
-                        audioUrl: validAudio,
-                        muxedVideoUrl: nil,
-                        adaptiveVideoUrl: nil,
-                        userAgent: extracted.userAgent,
-                        sourceClient: extracted.sourceClient
-                    )
+                if wantVideo {
+                    var validMux: URL? = nil
+                    if let mux = extracted.muxedVideoUrl,
+                       await isDownloadableURL(mux, userAgent: extracted.userAgent) {
+                        validMux = mux
+                    }
+                    var validAdaptV: URL? = nil
+                    var validAdaptA: URL? = nil
+                    if validMux == nil, let vUrl = extracted.adaptiveVideoUrl, let aUrl = extracted.audioUrl,
+                       await isDownloadableURL(vUrl, userAgent: extracted.userAgent),
+                       await isDownloadableURL(aUrl, userAgent: extracted.userAgent) {
+                        validAdaptV = vUrl
+                        validAdaptA = aUrl
+                    }
+                    var validHls: URL? = nil
+                    if validMux == nil && validAdaptV == nil,
+                       let hls = extracted.hlsUrl,
+                       await isDownloadableURL(hls, userAgent: extracted.userAgent) {
+                        validHls = hls
+                    }
+
+                    if validMux != nil || (validAdaptV != nil && validAdaptA != nil) || validHls != nil {
+                        return ExtractedStream(
+                            videoId: extracted.videoId,
+                            title: extracted.title,
+                            channel: extracted.channel,
+                            durationSeconds: extracted.durationSeconds,
+                            isLive: extracted.isLive,
+                            hlsUrl: validHls ?? extracted.hlsUrl ?? bestHlsFallback?.url,
+                            audioUrl: validAdaptA ?? extracted.audioUrl,
+                            muxedVideoUrl: validMux,
+                            adaptiveVideoUrl: validAdaptV,
+                            userAgent: extracted.userAgent,
+                            sourceClient: extracted.sourceClient
+                        )
+                    }
+                } else {
+                    var validAudio: URL? = nil
+                    if let aUrl = extracted.audioUrl,
+                       await isDownloadableURL(aUrl, userAgent: extracted.userAgent) {
+                        validAudio = aUrl
+                    }
+                    var validHls: URL? = nil
+                    if validAudio == nil,
+                       let hls = extracted.hlsUrl,
+                       await isDownloadableURL(hls, userAgent: extracted.userAgent) {
+                        validHls = hls
+                    }
+                    if validAudio != nil || validHls != nil {
+                        return ExtractedStream(
+                            videoId: extracted.videoId,
+                            title: extracted.title,
+                            channel: extracted.channel,
+                            durationSeconds: extracted.durationSeconds,
+                            isLive: extracted.isLive,
+                            hlsUrl: validHls ?? bestHlsFallback?.url,
+                            audioUrl: validAudio,
+                            muxedVideoUrl: nil,
+                            adaptiveVideoUrl: nil,
+                            userAgent: extracted.userAgent,
+                            sourceClient: extracted.sourceClient
+                        )
+                    }
                 }
             }
         }
@@ -502,7 +553,11 @@ enum YouTubeNativeService {
         return false
     }
 
-    private static func requestPlayerStream(videoId: String, spec: InnertubeClientSpec) async -> ExtractedStream? {
+    private static func requestPlayerStream(
+        videoId: String,
+        spec: InnertubeClientSpec,
+        authHeaders: [String: String]? = nil
+    ) async -> ExtractedStream? {
         var clientDict: [String: Any] = [
             "clientName": spec.name,
             "clientVersion": spec.version,
@@ -520,14 +575,21 @@ enum YouTubeNativeService {
             "racyCheckOk": true
         ]
 
+        var headers: [String: String] = [
+            "X-YouTube-Client-Name": spec.clientId,
+            "X-YouTube-Client-Version": spec.version
+        ]
+        if let authHeaders {
+            for (k, v) in authHeaders {
+                headers[k] = v
+            }
+        }
+
         guard let root = try? await postInnertube(
             url: playerURL,
             body: body,
             userAgent: spec.userAgent,
-            extraHeaders: [
-                "X-YouTube-Client-Name": spec.clientId,
-                "X-YouTube-Client-Version": spec.version
-            ]
+            extraHeaders: headers
         ) as? [String: Any],
               let playability = root["playabilityStatus"] as? [String: Any],
               (playability["status"] as? String) == "OK",

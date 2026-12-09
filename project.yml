@@ -42,6 +42,7 @@ targets:
         UILaunchScreen: {}
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
+        NSPhotoLibraryAddUsageDescription: "KONG_TUBE ต้องการสิทธิ์บันทึกรูปภาพเพื่อเซฟภาพปกเพลงลงในอัลบั้มรูปของคุณ"
         LSApplicationQueriesSchemes:
           - sidestore
           - altstore

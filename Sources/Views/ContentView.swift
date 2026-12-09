@@ -38,8 +38,12 @@ struct ContentView: View {
     @State private var pendingSheet: ActiveSheet? = nil
     @State private var pendingBlackout = false
 
-    // YouTube Pure Dark + Gorilla Crimson Palette
-    private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
+    // YouTube Pure Dark + Gorilla Crimson Palette (respects OLED Pure Black mode)
+    private var bgDark: Color {
+        settings.oledPureBlackEnabled
+            ? Color.black
+            : Color(red: 15/255, green: 15/255, blue: 15/255)
+    }
     private let bgMini = Color(red: 30/255, green: 30/255, blue: 34/255)
     private let bgChip = Color(red: 39/255, green: 39/255, blue: 42/255)
     private let bgIcon = Color(red: 28/255, green: 28/255, blue: 30/255)
@@ -120,7 +124,12 @@ struct ContentView: View {
                         downloadManager: downloadManager,
                         updater: updater,
                         onStartBlackout: { showBlackout = true },
-                        onOpenShield: { presentSheet(.shield) }
+                        onOpenShield: { presentSheet(.shield) },
+                        onOpenYouTubeLogin: {
+                            browserTabVisited = true
+                            activeTab = .browser
+                            player.browser.navigateWebBrowser("https://m.youtube.com")
+                        }
                     )
                     .opacity(activeTab == .menu ? 1 : 0)
                     .allowsHitTesting(activeTab == .menu)
@@ -331,7 +340,13 @@ struct ContentView: View {
                 } label: {
                     HStack(spacing: 9) {
                         ZStack {
-                            if let thumb = player.nowPlayingThumbnailUrl, let url = URL(string: thumb) {
+                            if let localArt = player.currentArtworkImage {
+                                Image(uiImage: localArt)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 40, height: 36)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                            } else if let thumb = player.nowPlayingThumbnailUrl, let url = URL(string: thumb) {
                                 AsyncImage(url: url) { phase in
                                     switch phase {
                                     case .success(let img):

@@ -47,7 +47,11 @@ struct PlaylistSheetView: View {
     @State private var inputTrackTitle = ""
     @State private var inputYTPlaylistUrl = ""
 
-    private let bgDark = Color(red: 15/255, green: 15/255, blue: 15/255)
+    private var bgDark: Color {
+        settings.oledPureBlackEnabled
+            ? Color.black
+            : Color(red: 15/255, green: 15/255, blue: 15/255)
+    }
     private let bgCard = Color(red: 24/255, green: 24/255, blue: 26/255)
     private let bgChip = Color(red: 39/255, green: 39/255, blue: 42/255)
     private let border = Color(red: 46/255, green: 46/255, blue: 50/255)
@@ -255,6 +259,15 @@ struct PlaylistSheetView: View {
 
     private var playlistOverflowMenu: some View {
         Menu {
+            if !playlistStore.activePlaylist.tracks.isEmpty {
+                Button {
+                    player.downloadActivePlaylistAudio()
+                } label: {
+                    Label("ดาวน์โหลดทั้งเพลย์ลิสต์ (M4A พร้อมปก)", systemImage: "arrow.down.circle.fill")
+                }
+                Divider()
+            }
+
             Button {
                 inputName = playlistStore.activePlaylist.name
                 showRenameAlert = true

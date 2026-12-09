@@ -78,6 +78,17 @@ final class NativePlayerController: ObservableObject {
     @Published var showFullPlayer: Bool = false
     @Published var requestNativeFullscreen: Bool = false
 
+    // SponsorBlock, Lyrics, RYD Stats, A-B Loop & Artwork
+    @Published var sponsorSegments: [SponsorSegment] = []
+    @Published var lastSkippedSegment: SponsorSegment? = nil
+    @Published var currentLyrics: FetchedLyrics? = nil
+    @Published var isLoadingLyrics: Bool = false
+    @Published var lyricsErrorMessage: String? = nil
+    @Published var currentVoteStats: VideoVoteStats? = nil
+    @Published var loopPointA: Double? = nil
+    @Published var loopPointB: Double? = nil
+    @Published var currentArtworkImage: UIImage? = nil
+
     // Stream cache, AVQueuePlayer gapless pre-queue & internal observers
     private var preloadedStream: ExtractedStream? = nil
     private var preloadingVideoId: String? = nil
@@ -88,12 +99,18 @@ final class NativePlayerController: ObservableObject {
     private var queuedNextPlaylistIndex: Int? = nil
     private var loadTask: Task<Void, Never>? = nil
     private var artworkTask: Task<Void, Never>? = nil
+    private var sponsorTask: Task<Void, Never>? = nil
+    private var sponsorUndoHideTask: Task<Void, Never>? = nil
+    private var voteStatsTask: Task<Void, Never>? = nil
+    private var lyricsTask: Task<Void, Never>? = nil
+    private var skippedSegmentIds: Set<String> = []
+    private var lastSavedPosAt: Date = .distantPast
+    private var photoSaver: PhotoSaveHelper? = nil
     private var toastTask: Task<Void, Never>? = nil
     private var stopKeepAliveAfterPlayTask: Task<Void, Never>? = nil
     private var nativePlayWatchdogTask: Task<Void, Never>? = nil
     private var bgResumeCheckTask: Task<Void, Never>? = nil
     private var webEndWatchdogTask: Task<Void, Never>? = nil
-    private var currentArtworkImage: UIImage? = nil
     private var timeObserverToken: Any? = nil
     private var itemStatusObservation: NSKeyValueObservation? = nil
     private var currentItemObservation: NSKeyValueObservation? = nil
@@ -193,6 +210,7 @@ final class NativePlayerController: ObservableObject {
         browser.onToast = { [weak self] msg in
             self?.showToast(msg)
         }
+        applyScreenSleepSetting()
     }
 
     // MARK: - Setup Observers & Callbacks
@@ -453,6 +471,8 @@ final class NativePlayerController: ObservableObject {
                 self.isInTrackTransition = false
                 self.streamStatusDetail = ""
                 self.endTrackTransitionKeepAlive()
+                self.checkABLoopAndPosition(at: safeElapsed, duration: safeDur)
+                self.checkAndSkipSponsorSegment(at: safeElapsed)
                 if safeProgress >= 0.45 {
                     self.preloadNextTrackIfNeeded()
                 }
@@ -516,6 +536,10 @@ final class NativePlayerController: ObservableObject {
                 let sec = CMTimeGetSeconds(time)
                 guard sec.isFinite && sec >= 0 else { return }
                 self.currentTime = sec
+                if self.isPlaying && !self.userExplicitlyPaused {
+                    self.checkABLoopAndPosition(at: sec, duration: self.duration)
+                    self.checkAndSkipSponsorSegment(at: sec)
+                }
 
                 if let item = self.avPlayer.currentItem {
                     let itemDur = CMTimeGetSeconds(item.duration)
@@ -726,6 +750,7 @@ final class NativePlayerController: ObservableObject {
         hasHandledTrackEndForUrl = ""
         userExplicitlyPaused = false
         lastUserPauseAt = .distantPast
+        resetSponsorAndLyricsState()
         currentDownloadedItemId = nil
         currentLocalIndex = -1
         isPlayingOfflineVideo = false
@@ -750,6 +775,7 @@ final class NativePlayerController: ObservableObject {
             historyStore.record(video)
         }
         loadArtworkImage(from: video.thumbnailUrl)
+        fetchVideoExtrasIfNeeded(for: video.id)
         beginTrackTransitionKeepAlive()
         publishNowPlaying(enforceRemoteButtons: true)
 
@@ -798,7 +824,13 @@ final class NativePlayerController: ObservableObject {
 
             if let stream = extracted, let targetUrl = stream.preferredUrl(audioOnly: wantAudioOnly) {
                 self.triedClientsForCurrentVideo.insert(stream.sourceClient)
-                self.startNativeStream(stream: stream, url: targetUrl, seekTo: 0, autoPlay: true)
+                let savedResume = self.savedPositionIfEligible(videoId: video.id, duration: stream.durationSeconds, isLive: stream.isLive)
+                if savedResume > 10 {
+                    let m = Int(savedResume) / 60
+                    let s = Int(savedResume) % 60
+                    self.showToast(String(format: "เล่นต่อจากที่ค้างไว้ (%d:%02d)", m, s))
+                }
+                self.startNativeStream(stream: stream, url: targetUrl, seekTo: savedResume, autoPlay: true)
             } else if isBg || UIApplication.shared.applicationState == .background {
                 // Never fall back to a frozen background WKWebView while locked — try next track in queue!
                 self.handleUnplayableInBackground(videoId: video.id, reason: "ดึงสตรีมไม่ได้ในแบ็กกราวด์")
@@ -809,17 +841,21 @@ final class NativePlayerController: ObservableObject {
     }
 
     private func replaceQueueWithSingleItem(_ item: AVPlayerItem?) {
-        let existing = avPlayer.items()
-        if existing.count > 1 {
-            for idx in 1..<existing.count {
-                avPlayer.remove(existing[idx])
-            }
-        }
+        // CRITICAL: AVQueuePlayer requires removeAllItems() + insert(_:after: nil) instead of
+        // AVPlayer.replaceCurrentItem(with:), which silently fails on an empty AVQueuePlayer!
+        avPlayer.pause()
+        avPlayer.removeAllItems()
         queuedNextItem = nil
         queuedNextVideo = nil
         queuedNextStream = nil
         queuedNextPlaylistIndex = nil
-        avPlayer.replaceCurrentItem(with: item)
+        if let item {
+            if avPlayer.canInsert(item, after: nil) {
+                avPlayer.insert(item, after: nil)
+            } else {
+                avPlayer.replaceCurrentItem(with: item)
+            }
+        }
     }
 
     private func clearQueuedNextItems() {
@@ -875,6 +911,7 @@ final class NativePlayerController: ObservableObject {
         let asset = AVURLAsset(url: url, options: [AVURLAssetHTTPUserAgentKey: stream.userAgent])
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 20
+        item.audioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
 
         observePlayerItemStatus(item, videoForFallback: currentVideo)
 
@@ -911,7 +948,7 @@ final class NativePlayerController: ObservableObject {
         publishNowPlaying(enforceRemoteButtons: true)
 
         // Immediately pre-queue the next track into AVQueuePlayer so Lock Screen Next & Auto-Next are 0ms gapless!
-        if !sleepAtEndOfTrack {
+        if !sleepAtEndOfTrack && !settings.repeatOneEnabled {
             preloadNextTrackIfNeeded(forceAudioOnly: inBg)
         }
 
@@ -921,7 +958,7 @@ final class NativePlayerController: ObservableObject {
         if autoPlay, let video = currentVideo {
             let expectedVideoId = video.id
             nativePlayWatchdogTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                try? await Task.sleep(nanoseconds: 4_500_000_000)
                 guard let self, !Task.isCancelled,
                       self.activeEngine == .nativeAVPlayer,
                       self.currentVideo?.id == expectedVideoId,
@@ -938,17 +975,22 @@ final class NativePlayerController: ObservableObject {
         let isBg = isAppInBackground || (UIApplication.shared.applicationState == .background)
         let wantAudioOnly = settings.audioOnlyEco || isBg
         let excluded = triedClientsForCurrentVideo
+        let useWebSession = settings.useWebSessionForYouTube
 
         streamStatusDetail = "กำลังลองเซิร์ฟเวอร์สำรอง..."
         loadTask?.cancel()
         loadTask = Task { [weak self] in
             guard let self else { return }
+            let webAuth: [String: String]? = useWebSession
+                ? await YouTubeNativeService.fetchWebViewYouTubeAuthHeaders()
+                : nil
             if let alt = await YouTubeNativeService.extractStream(
                 videoId: videoId,
                 otaClients: otaClients,
                 preferAndroidVR: !excluded.contains("ANDROID_VR"),
                 requireVideo: !wantAudioOnly,
-                excludingClients: excluded
+                excludingClients: excluded,
+                webAuthHeaders: webAuth
             ),
                !Task.isCancelled,
                self.currentVideo?.id == videoId,
@@ -1235,6 +1277,7 @@ final class NativePlayerController: ObservableObject {
         sourceKind = .webUrl
         userExplicitlyPaused = false
         lastUserPauseAt = .distantPast
+        resetSponsorAndLyricsState()
         currentDownloadedItemId = nil
         currentLocalIndex = -1
         isPlayingOfflineVideo = false
@@ -1283,6 +1326,7 @@ final class NativePlayerController: ObservableObject {
         sourceKind = .radio
         userExplicitlyPaused = false
         lastUserPauseAt = .distantPast
+        resetSponsorAndLyricsState()
         currentDownloadedItemId = nil
         currentLocalIndex = -1
         isPlayingOfflineVideo = false
@@ -1387,6 +1431,7 @@ final class NativePlayerController: ObservableObject {
         playlistPlaybackActive = false
         userExplicitlyPaused = false
         lastUserPauseAt = .distantPast
+        resetSponsorAndLyricsState()
         currentDownloadedItemId = nil
         activeEngine = .nativeAVPlayer
         sourceKind = .localFile
@@ -1405,7 +1450,10 @@ final class NativePlayerController: ObservableObject {
         playbackProgress = 0
         lastPublishedDuration = 0
 
+        loadEmbeddedOrRemoteArtwork(fileURL: track.fileURL, remoteUrlString: nil)
+
         let item = AVPlayerItem(url: track.fileURL)
+        item.audioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
         observePlayerItemStatus(item, videoForFallback: nil)
 
         beginTrackTransitionKeepAlive()
@@ -1436,6 +1484,7 @@ final class NativePlayerController: ObservableObject {
         playlistPlaybackActive = false
         userExplicitlyPaused = false
         lastUserPauseAt = .distantPast
+        resetSponsorAndLyricsState()
         currentDownloadedItemId = item.id
         currentLocalIndex = -1
         activeEngine = .nativeAVPlayer
@@ -1446,7 +1495,11 @@ final class NativePlayerController: ObservableObject {
         currentRadioStation = nil
         currentTrackUrl = url.absoluteString
         nowPlayingTitle = item.title
-        nowPlayingSubtitle = "ไฟล์ออฟไลน์ (\(item.format) • \(item.formattedSize))"
+        if let artist = item.artist, !artist.isEmpty {
+            nowPlayingSubtitle = "\(artist) • \(item.format) • \(item.formattedSize)"
+        } else {
+            nowPlayingSubtitle = "ไฟล์ออฟไลน์ (\(item.format) • \(item.formattedSize))"
+        }
         nowPlayingThumbnailUrl = item.thumbnailUrl
         currentArtworkImage = nil
         currentTime = 0
@@ -1454,11 +1507,10 @@ final class NativePlayerController: ObservableObject {
         playbackProgress = 0
         lastPublishedDuration = 0
 
-        if let thumb = item.thumbnailUrl, !thumb.isEmpty {
-            loadArtworkImage(from: thumb)
-        }
+        loadEmbeddedOrRemoteArtwork(fileURL: url, remoteUrlString: item.thumbnailUrl)
 
         let avItem = AVPlayerItem(url: url)
+        avItem.audioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
         observePlayerItemStatus(avItem, videoForFallback: nil)
 
         beginTrackTransitionKeepAlive()
@@ -1488,12 +1540,20 @@ final class NativePlayerController: ObservableObject {
     }
 
     func downloadVideoAudio(_ video: YouTubeVideoItem) {
-        downloadManager.downloadYouTubeAudio(video: video, otaClients: otaManager.loadConfig()?.innertubeClients)
+        downloadManager.downloadYouTubeAudio(
+            video: video,
+            otaClients: otaManager.loadConfig()?.innertubeClients,
+            useWebSession: settings.useWebSessionForYouTube
+        )
         showToast("เริ่มดาวน์โหลดเสียง (M4A): \(video.title.prefix(24))")
     }
 
     func downloadVideoMP4(_ video: YouTubeVideoItem) {
-        downloadManager.downloadYouTubeVideo(video: video, otaClients: otaManager.loadConfig()?.innertubeClients)
+        downloadManager.downloadYouTubeVideo(
+            video: video,
+            otaClients: otaManager.loadConfig()?.innertubeClients,
+            useWebSession: settings.useWebSessionForYouTube
+        )
         showToast("เริ่มดาวน์โหลดวิดีโอ (MP4): \(video.title.prefix(24))")
     }
 
@@ -1548,6 +1608,10 @@ final class NativePlayerController: ObservableObject {
             browser.sendMediaCommand("play")
             isPlaying = true
         } else {
+            if avPlayer.currentItem == nil {
+                retryCurrentPlayback()
+                return
+            }
             AudioSessionManager.shared.ensureSessionActive()
             let rate: Float = (sourceKind == .radio) ? 1.0 : Float(settings.playbackSpeed)
             avPlayer.playImmediately(atRate: rate)
@@ -1617,9 +1681,31 @@ final class NativePlayerController: ObservableObject {
         if !urlKey.isEmpty && hasHandledTrackEndForUrl == urlKey {
             return
         }
+        if let vid = currentVideo?.id {
+            clearSavedPosition(videoId: vid)
+        }
         hasHandledTrackEndForUrl = urlKey
         if sleepAtEndOfTrack {
             triggerSleepStop()
+            return
+        }
+        // Repeat-One mode: seamlessly restart the current track!
+        if settings.repeatOneEnabled && sourceKind != .radio {
+            hasHandledTrackEndForUrl = ""
+            if activeEngine == .webFallback {
+                browser.seekTo(seconds: 0)
+                browser.sendMediaCommand("play")
+            } else {
+                let cm = CMTime(seconds: 0, preferredTimescale: 600)
+                avPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, !self.userExplicitlyPaused else { return }
+                        let rate = Float(self.settings.playbackSpeed)
+                        self.avPlayer.playImmediately(atRate: rate)
+                        self.publishNowPlaying(enforceRemoteButtons: true)
+                    }
+                }
+            }
             return
         }
         beginTrackTransitionKeepAlive()
@@ -1849,6 +1935,7 @@ final class NativePlayerController: ObservableObject {
         lastUserPauseAt = .distantPast
         consecutiveBackgroundSkipCount = 0
         lastPublishedDuration = 0
+        resetSponsorAndLyricsState()
         currentVideo = nextVideo
         currentStream = nextStream
         currentTrackUrl = nextVideo.watchUrl
@@ -1866,6 +1953,7 @@ final class NativePlayerController: ObservableObject {
         historyStore.record(nextVideo)
         historyStore.updateMetadata(videoId: nextStream.videoId, title: nextStream.title, channel: nextStream.channel)
         loadArtworkImage(from: nextVideo.thumbnailUrl)
+        fetchVideoExtrasIfNeeded(for: nextVideo.id)
         observePlayerItemStatus(nextItem, videoForFallback: nextVideo)
 
         let inBg = isAppInBackground || UIApplication.shared.applicationState != .active
@@ -1913,6 +2001,7 @@ final class NativePlayerController: ObservableObject {
         guard activeEngine == .nativeAVPlayer,
               sourceKind == .youtube,
               !sleepAtEndOfTrack,
+              !settings.repeatOneEnabled,
               !settings.shuffleEnabled,
               let currentItem = avPlayer.currentItem,
               let targetUrl = stream.preferredUrl(audioOnly: wantAudioOnly) else { return }
@@ -1927,6 +2016,7 @@ final class NativePlayerController: ObservableObject {
         let asset = AVURLAsset(url: targetUrl, options: [AVURLAssetHTTPUserAgentKey: stream.userAgent])
         let nextItem = AVPlayerItem(asset: asset)
         nextItem.preferredForwardBufferDuration = 20
+        nextItem.audioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
 
         let items = avPlayer.items()
         if items.count > 1 {
@@ -1944,7 +2034,7 @@ final class NativePlayerController: ObservableObject {
     }
 
     private func preloadNextTrackIfNeeded(forceAudioOnly: Bool = false) {
-        guard !sleepAtEndOfTrack else { return }
+        guard !sleepAtEndOfTrack && !settings.repeatOneEnabled else { return }
         var nextVideo: YouTubeVideoItem? = nil
         var nextPlaylistIdx: Int? = nil
 
@@ -2367,9 +2457,355 @@ final class NativePlayerController: ObservableObject {
         }
     }
 
+    /// Reads embedded cover artwork directly from a local/downloaded `.m4a`/`.mp4` (100% offline),
+    /// falling back to a remote thumbnail URL when available.
+    private func loadEmbeddedOrRemoteArtwork(fileURL: URL, remoteUrlString: String?) {
+        artworkTask?.cancel()
+        currentArtworkImage = nil
+        artworkTask = Task { [weak self] in
+            if let embedded = await DownloadManager.extractEmbeddedArtwork(from: fileURL) {
+                await MainActor.run {
+                    guard let self, !Task.isCancelled else { return }
+                    self.currentArtworkImage = embedded
+                    self.publishNowPlaying()
+                }
+                return
+            }
+            if let remote = remoteUrlString, !remote.isEmpty {
+                await MainActor.run {
+                    guard let self, !Task.isCancelled else { return }
+                    self.loadArtworkImage(from: remote)
+                }
+            }
+        }
+    }
+
+    // MARK: - SponsorBlock, Return YouTube Dislike, Lyrics, A-B Loop, Repeat-1, Pitch & Cover Art
+
+    private func resetSponsorAndLyricsState() {
+        sponsorTask?.cancel()
+        sponsorUndoHideTask?.cancel()
+        voteStatsTask?.cancel()
+        lyricsTask?.cancel()
+        sponsorSegments = []
+        skippedSegmentIds = []
+        lastSkippedSegment = nil
+        currentVoteStats = nil
+        currentLyrics = nil
+        isLoadingLyrics = false
+        lyricsErrorMessage = nil
+        loopPointA = nil
+        loopPointB = nil
+    }
+
+    private func fetchVideoExtrasIfNeeded(for videoId: String) {
+        sponsorTask?.cancel()
+        voteStatsTask?.cancel()
+
+        if settings.sponsorBlockEnabled {
+            let includeNonMusic = settings.sponsorSkipNonMusic
+            sponsorTask = Task { [weak self] in
+                let segments = await SponsorBlockService.fetchSegments(
+                    videoId: videoId,
+                    includeNonMusic: includeNonMusic
+                )
+                await MainActor.run {
+                    guard let self, !Task.isCancelled, self.currentVideo?.id == videoId else { return }
+                    self.sponsorSegments = segments
+                }
+            }
+        }
+
+        if settings.returnDislikeEnabled {
+            voteStatsTask = Task { [weak self] in
+                let stats = await VideoStatsService.fetchVotes(videoId: videoId)
+                await MainActor.run {
+                    guard let self, !Task.isCancelled, self.currentVideo?.id == videoId else { return }
+                    self.currentVoteStats = stats
+                }
+            }
+        }
+    }
+
+    private func checkAndSkipSponsorSegment(at sec: Double) {
+        guard settings.sponsorBlockEnabled,
+              sourceKind == .youtube,
+              !sponsorSegments.isEmpty else { return }
+        guard let seg = sponsorSegments.first(where: {
+            !skippedSegmentIds.contains($0.id) && sec >= $0.startTime && sec < ($0.endTime - 0.5)
+        }) else { return }
+
+        skippedSegmentIds.insert(seg.id)
+        lastSkippedSegment = seg
+        let target = (duration > 0) ? min(duration - 0.2, seg.endTime) : seg.endTime
+        seek(to: max(0, target))
+        showToast("ข้าม\(seg.thaiCategoryLabel)แล้ว")
+
+        sponsorUndoHideTask?.cancel()
+        sponsorUndoHideTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            if self.lastSkippedSegment?.id == seg.id {
+                self.lastSkippedSegment = nil
+            }
+        }
+    }
+
+    func undoLastSponsorSkip() {
+        guard let seg = lastSkippedSegment else { return }
+        sponsorUndoHideTask?.cancel()
+        skippedSegmentIds.insert(seg.id)
+        lastSkippedSegment = nil
+        seek(to: seg.startTime)
+        showToast("ย้อนกลับไปดู\(seg.thaiCategoryLabel)")
+    }
+
+    func loadLyricsForCurrentTrack(force: Bool = false) {
+        guard sourceKind != .none, sourceKind != .radio else {
+            lyricsErrorMessage = "วิทยุสดไม่รองรับเนื้อเพลง"
+            return
+        }
+        if !force && (currentLyrics != nil || isLoadingLyrics) {
+            return
+        }
+        lyricsTask?.cancel()
+        let targetUrl = currentTrackUrl
+        let rawTitle = nowPlayingTitle
+        let rawArtist = currentStream?.channel ?? currentVideo?.channel ?? ""
+        let targetDur = duration
+
+        isLoadingLyrics = true
+        lyricsErrorMessage = nil
+        if force {
+            currentLyrics = nil
+        }
+
+        lyricsTask = Task { [weak self] in
+            let fetched = await LyricsService.fetchLyrics(
+                title: rawTitle,
+                artist: rawArtist,
+                durationSeconds: targetDur
+            )
+            await MainActor.run {
+                guard let self, !Task.isCancelled, self.currentTrackUrl == targetUrl else { return }
+                self.isLoadingLyrics = false
+                if let fetched {
+                    self.currentLyrics = fetched
+                    self.lyricsErrorMessage = nil
+                } else {
+                    self.currentLyrics = nil
+                    self.lyricsErrorMessage = "ไม่พบเนื้อเพลงสำหรับเพลงนี้"
+                }
+            }
+        }
+    }
+
+    func saveCurrentCoverToPhotos() {
+        if let img = currentArtworkImage {
+            persistImageToPhotos(img)
+            return
+        }
+        guard let thumb = nowPlayingThumbnailUrl, let url = URL(string: thumb) else {
+            showToast("เพลงนี้ไม่มีภาพปกให้บันทึก")
+            return
+        }
+        showToast("กำลังโหลดภาพปกความละเอียดสูง...")
+        Task { [weak self] in
+            let loaded: UIImage? = await Task.detached(priority: .userInitiated) {
+                guard let (data, resp) = try? await URLSession.shared.data(from: url),
+                      let http = resp as? HTTPURLResponse,
+                      (200...299).contains(http.statusCode) else { return nil }
+                return UIImage(data: data)
+            }.value
+            await MainActor.run {
+                guard let self else { return }
+                if let img = loaded {
+                    self.currentArtworkImage = img
+                    self.persistImageToPhotos(img)
+                } else {
+                    self.showToast("ดาวน์โหลดภาพปกไม่สำเร็จ")
+                }
+            }
+        }
+    }
+
+    private func persistImageToPhotos(_ image: UIImage) {
+        let helper = PhotoSaveHelper { [weak self] error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.photoSaver = nil
+                if error == nil {
+                    self.showToast("บันทึกภาพปกเข้าอัลบั้มรูปแล้ว!")
+                } else {
+                    self.showToast("บันทึกไม่ได้ กรุณาอนุญาตสิทธิ์อัลบั้มรูปในตั้งค่า iPhone")
+                }
+            }
+        }
+        self.photoSaver = helper
+        UIImageWriteToSavedPhotosAlbum(
+            image,
+            helper,
+            #selector(PhotoSaveHelper.saveCompleted(_:didFinishSavingWithError:contextInfo:)),
+            nil
+        )
+    }
+
+    // MARK: - 3-State Repeat (Off -> All -> Repeat 1), A-B Loop, Pitch & Position Memory
+
+    func cycleRepeatMode() {
+        if !settings.repeatPlaylist && !settings.repeatOneEnabled {
+            settings.repeatPlaylist = true
+            settings.repeatOneEnabled = false
+            showToast("เล่นซ้ำทั้งลิสต์ (Repeat All)")
+        } else if settings.repeatPlaylist && !settings.repeatOneEnabled {
+            settings.repeatPlaylist = true
+            settings.repeatOneEnabled = true
+            clearQueuedNextItems()
+            showToast("เล่นซ้ำเพลงนี้เพลงเดียว (Repeat 1)")
+        } else {
+            settings.repeatPlaylist = false
+            settings.repeatOneEnabled = false
+            showToast("ปิดการเล่นซ้ำ")
+        }
+        publishNowPlaying()
+    }
+
+    func toggleVarispeedPitch() {
+        settings.varispeedPitchEnabled.toggle()
+        let algo: AVAudioTimePitchAlgorithm = settings.varispeedPitchEnabled ? .varispeed : .spectral
+        avPlayer.currentItem?.audioTimePitchAlgorithm = algo
+        queuedNextItem?.audioTimePitchAlgorithm = algo
+        showToast(settings.varispeedPitchEnabled
+            ? "โหมดเสียงเปลี่ยนตามสปีด (Slowed / Nightcore)"
+            : "โหมดเสียงคมชัดปกติ (คงคีย์เดิม)")
+    }
+
+    func setLoopPointA() {
+        guard duration > 2 else { return }
+        loopPointA = currentTime
+        if let b = loopPointB, b <= currentTime + 1.0 {
+            loopPointB = nil
+        }
+        showToast("ตั้งจุดเริ่มวน A (\(Self.mmss(currentTime)))")
+    }
+
+    func setLoopPointB() {
+        guard duration > 2 else { return }
+        let start = loopPointA ?? 0
+        guard currentTime > start + 1.0 else {
+            showToast("จุด B ต้องอยู่หลังจุด A อย่างน้อย 1 วินาที")
+            return
+        }
+        if loopPointA == nil { loopPointA = 0 }
+        loopPointB = currentTime
+        showToast("วนซ้ำท่อน \(Self.mmss(start)) ↔ \(Self.mmss(currentTime))")
+    }
+
+    func clearABLoop() {
+        loopPointA = nil
+        loopPointB = nil
+        showToast("ปิดการวนซ้ำ A-B แล้ว")
+    }
+
+    func applyScreenSleepSetting() {
+        UIApplication.shared.isIdleTimerDisabled = settings.preventScreenSleep
+    }
+
+    func downloadActivePlaylistAudio() {
+        let tracks = playlistStore.activePlaylist.tracks
+        let videos: [YouTubeVideoItem] = tracks.compactMap { t in
+            guard let vid = YouTubeNativeService.extractVideoId(from: t.url) else { return nil }
+            return YouTubeVideoItem(id: vid, title: t.title, channel: playlistStore.activePlaylist.name)
+        }
+        guard !videos.isEmpty else {
+            showToast("ไม่พบเพลง YouTube ในเพลย์ลิสต์นี้")
+            return
+        }
+        let batch = Array(videos.prefix(25))
+        let ota = otaManager.loadConfig()?.innertubeClients
+        let useWeb = settings.useWebSessionForYouTube
+        for v in batch {
+            downloadManager.downloadYouTubeAudio(video: v, otaClients: ota, useWebSession: useWeb)
+        }
+        showToast("เริ่มดาวน์โหลด \(batch.count) เพลง (M4A พร้อมปก)")
+    }
+
+    func downloadActiveYouTubePlaylistAudio() {
+        let source = activeYouTubePlaylistTracks.isEmpty ? upNextQueue : activeYouTubePlaylistTracks
+        let batch = Array(source.prefix(25))
+        guard !batch.isEmpty else {
+            showToast("ไม่มีรายการเพลงให้ดาวน์โหลด")
+            return
+        }
+        let ota = otaManager.loadConfig()?.innertubeClients
+        let useWeb = settings.useWebSessionForYouTube
+        for v in batch {
+            downloadManager.downloadYouTubeAudio(video: v, otaClients: ota, useWebSession: useWeb)
+        }
+        showToast("เริ่มดาวน์โหลด \(batch.count) เพลง (M4A พร้อมปก)")
+    }
+
+    private func checkABLoopAndPosition(at sec: Double, duration dur: Double) {
+        if let a = loopPointA, let b = loopPointB, b > a + 1.0, sec >= b {
+            seek(to: a)
+            return
+        }
+        guard settings.rememberPlaybackPosition,
+              sourceKind == .youtube,
+              let vid = currentVideo?.id,
+              dur >= 300,
+              Date().timeIntervalSince(lastSavedPosAt) >= 5.0 else { return }
+        lastSavedPosAt = Date()
+        if sec >= 15 && sec < (dur - 20) {
+            savePosition(videoId: vid, seconds: sec)
+        } else if sec >= (dur - 20) {
+            clearSavedPosition(videoId: vid)
+        }
+    }
+
+    private func savedPositionIfEligible(videoId: String, duration dur: Double, isLive: Bool) -> Double {
+        guard settings.rememberPlaybackPosition, !isLive, dur >= 300 else { return 0 }
+        let dict = (UserDefaults.standard.dictionary(forKey: "lt_savedPositions") as? [String: Double]) ?? [:]
+        guard let pos = dict[videoId], pos >= 15, pos < (dur - 20) else { return 0 }
+        return pos
+    }
+
+    private func savePosition(videoId: String, seconds: Double) {
+        var dict = (UserDefaults.standard.dictionary(forKey: "lt_savedPositions") as? [String: Double]) ?? [:]
+        dict[videoId] = seconds
+        if dict.count > 60 {
+            let trimmed = Array(dict.keys.prefix(dict.count - 50))
+            for k in trimmed { dict.removeValue(forKey: k) }
+        }
+        UserDefaults.standard.set(dict, forKey: "lt_savedPositions")
+    }
+
+    private func clearSavedPosition(videoId: String) {
+        guard var dict = UserDefaults.standard.dictionary(forKey: "lt_savedPositions") as? [String: Double],
+              dict.removeValue(forKey: videoId) != nil else { return }
+        UserDefaults.standard.set(dict, forKey: "lt_savedPositions")
+    }
+
+    private static func mmss(_ sec: Double) -> String {
+        let total = max(0, Int(sec))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
     /// Expose read-only background state for NativeVideoPlayerView
     var shouldDetachVideoLayerForBackground: Bool {
         isAppInBackground && !isPiPActive
+    }
+}
+
+private final class PhotoSaveHelper: NSObject {
+    private let completion: (Error?) -> Void
+
+    init(completion: @escaping (Error?) -> Void) {
+        self.completion = completion
+    }
+
+    @objc func saveCompleted(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer?) {
+        completion(error)
     }
 }
 

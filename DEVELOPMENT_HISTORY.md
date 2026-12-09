@@ -94,8 +94,11 @@ E:\git\test\
     │   ├── NativePlayerController.swift     # ศูนย์กลางควบคุมการเล่น (AVPlayer + Web Fallback + Queue + Sleep Timer)
     │   └── DownloadManager.swift            # ดาวน์โหลด YouTube (M4A/MP4 + AVMutableComposition mux) & Browser Media
     ├── Web/
-    │   ├── YouTubeNativeService.swift       # Innertube API (/search, /next, /player), Multi-client extractor & probing
+    │   ├── YouTubeNativeService.swift       # Innertube API (/search, /next, /player), WebView SAPISIDHASH Auth & Probing
     │   ├── YouTubePlaylistImporter.swift    # ดึงรายการเพลงจากลิงก์ YouTube Playlist (UTF-8 byte scanner)
+    │   ├── SponsorBlockService.swift        # ข้ามช่วงสปอนเซอร์ / ช่วงพูดนอกเรื่องใน MV (sponsor.ajay.app)
+    │   ├── LyricsService.swift              # ดึงเนื้อเพลงซิงก์เวลา LRC และ Plain Text (lrclib.net)
+    │   ├── VideoStatsService.swift          # Return YouTube Dislike API (ยอดถูกใจ / ไม่ถูกใจ)
     │   ├── WebBrowserStore.swift            # เจ้าของ WKWebView, Navigation/Script Delegates, WebViewHostContainer
     │   ├── EcoUserScripts.swift             # JS ที่ฉีดเข้า WKWebView (Ad Pruner, Auto-Skip, MediaSession, Sniffer)
     │   ├── ContentBlockerRules.swift        # สร้าง JSON กฎ WebKit Content Blocker + เกราะกันบล็อกโดเมนหลัก

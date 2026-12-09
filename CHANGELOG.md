@@ -1,5 +1,27 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v2.5.0 (2026-12-10) — Ultimate Edition + Critical `AVQueuePlayer` Playback Fix
+- **แก้บั๊กวิกฤต "กดเล่นเพลงไม่ได้" ใน v1.0.24 (`NativePlayerController.swift`)**:
+  - เปลี่ยน `replaceQueueWithSingleItem(_:)` จาก `avPlayer.replaceCurrentItem(with:)` (ซึ่งไม่รองรับบน `AVQueuePlayer` ที่ว่างอยู่ ทำให้ `currentItem` เป็น `nil` และเล่นไม่ได้) ไปใช้ `avPlayer.removeAllItems()` + `avPlayer.insert(item, after: nil)` ตามมาตรฐาน Apple `AVQueuePlayer` พร้อมระบบกู้ playback อัตโนมัติใน `play()` และลด Watchdog fallback เหลือ 4.5 วินาที
+- **SponsorBlock API + แถบสีบอกช่วงบน Seek Bar + ปุ่มย้อนดู (`SponsorBlockService.swift`, `NativePlayerController.swift`, `NowPlayingSheetView.swift`)**:
+  - ข้ามช่วงสปอนเซอร์ (`sponsor`), ช่วงพูดนอกเรื่องใน MV (`music_offtopic`), อินโทร (`intro`), ท้ายคลิป (`outro`) และโปรโมท (`selfpromo`) อัตโนมัติ พร้อมแถบสีบน Seek Bar, Toast + ปุ่ม **"ย้อนดู"** 12 วินาที และสวิตช์ตั้งค่าในหน้าตั้งค่า
+- **เนื้อเพลงซิงก์เวลาอัตโนมัติ (Synced Lyrics / Karaoke) + แถบปรับเสียงละเอียดในหน้าเล่นเพลง (`LyricsService.swift`, `NowPlayingSheetView.swift`)**:
+  - ดึงเนื้อเพลงจาก `LRCLIB API` พร้อมระบบล้างชื่อคลิป MV อัตโนมัติ, ไฮไลต์บรรทัดปัจจุบัน + เลื่อนตามอัตโนมัติ (`ScrollViewReader`), แตะบรรทัดเพื่อกระโดดไปยังท่อนนั้น, ปุ่มคัดลอกเนื้อเพลง และแถบปรับเสียงละเอียด 1% ใต้ปุ่มควบคุมในหน้าเล่นเพลง
+- **Return YouTube Dislike (`VideoStatsService.swift`)**:
+  - แสดงสถิติยอดถูกใจ/ไม่ถูกใจของชุมชน (`👍 / 👎`) จาก `returnyoutubedislikeapi.com` ในหน้าเล่นเพลงและหน้าข้อมูลสตรีม
+- **ฝังรูปปก + ชื่อศิลปินเข้าไฟล์ `.m4a`/`.mp4` แบบ Lossless + อ่านปกออฟไลน์ + บันทึกภาพปกเข้าอัลบั้มรูป (`DownloadManager.swift`, `NativePlayerController.swift`, `Resources/Info.plist`, `project.yml`)**:
+  - ใช้ `AVAssetExportPresetPassthrough` ฝัง Title, Artist และภาพปก JPEG ลงในไฟล์ที่ดาวน์โหลดทุกไฟล์, อ่านภาพปกจากไฟล์โดยตรง 100% ออฟไลน์สำหรับหน้าเล่นเพลง/Mini Player/Lock Screen/CarPlay และเพิ่มปุ่ม **"บันทึกภาพปกเข้าอัลบั้มรูป"** (`NSPhotoLibraryAddUsageDescription`)
+- **Pure-Swift HLS Segment Downloader + WebView YouTube Session 403 Bypass + ดาวน์โหลดทั้งเพลย์ลิสต์ (`DownloadManager.swift`, `YouTubeNativeService.swift`, `PlaylistSheetView.swift`)**:
+  - เพิ่มตัวโหลด HLS `.m3u8` แบบ Pure Swift เป็นระบบสำรองเมื่อ `AVAssetExportSession` ไม่ผ่าน, รองรับการใช้คุกกี้ YouTube (`SAPISIDHASH`) จากแท็บเว็บ (เลือกเปิด/ปิดได้ + ปุ่มลัดไปหน้าล็อกอิน YouTube ในตั้งค่าขั้นสูง) เพื่อช่วยข้าม Error 403 และเพิ่มปุ่ม **"ดาวน์โหลดทั้งเพลย์ลิสต์ (M4A พร้อมปก)"**
+- **ชุดความสามารถระดับ Ultimate อื่นๆ (`NativePlayerController.swift`, `NowPlayingSheetView.swift`, `ToolsSheetView.swift`, `PlaylistModels.swift`)**:
+  - **Repeat 3 สถานะ**: ปิด → วนทั้งลิสต์ (`Repeat All`) → **วนเพลงเดียว (`Repeat 1`)**
+  - **วนซ้ำท่อนที่ชอบ (A-B Loop)**: ตั้งจุด A / จุด B เพื่อวนฟังเฉพาะท่อนฮุคหรือฝึกแกะเพลง พร้อมแถบสีฟ้าบน Seek Bar
+  - **โหมดเสียงเปลี่ยนตามสปีด (Slowed / Nightcore)**: สลับ `AVAudioTimePitchAlgorithm` ระหว่าง `.spectral` (คงคีย์) และ `.varispeed` (เปลี่ยนคีย์ตามสปีด)
+  - **จำตำแหน่งที่ฟังค้างไว้**: บันทึกและเล่นต่ออัตโนมัติสำหรับคลิป/พอดแคสต์ยาว 5 นาทีขึ้นไป
+  - **Dynamic Blurred Artwork Glow** + **ธีมดำสนิท (OLED Pure Black)** + **ไม่ให้หน้าจอดับขณะเปิดแอป** + **หน้าต่างดูข้อมูลสตรีม/ไฟล์**
+
+---
+
 ## v2.3.1 (2026-12-10) — True Gapless Lock-Screen Auto-Next & Skip (`AVQueuePlayer`)
 - **แก้ต้นตอที่แท้จริงของอาการล็อกหน้าจอแล้วเพลงต่อไปไม่เล่น / กดข้ามแล้วขึ้น "ไม่มีการเล่น" (`NativePlayerController.swift`, `WebBrowserStore.swift`, `AudioSessionManager.swift`)**:
   - **อัปเกรดจาก `AVPlayer` เป็น `AVQueuePlayer` + Pre-Queue เพลงถัดไปลงคิว CoreAudio ล่วงหน้า**: แทรก `AVPlayerItem` ของเพลงถัดไป (M4A) เข้าคิว `AVQueuePlayer` ล่วงหน้าทันที เพื่อให้ iOS เล่นต่อเพลงถัดไปแบบ 0ms ไร้รอยต่อแม้ล็อกหน้าจอ และกดข้ามเพลง (`⏭`) จากหน้าจอล็อกได้ทันทีด้วย `advanceToNextItem()`

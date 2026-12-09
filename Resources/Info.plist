@@ -32,6 +32,8 @@
         <key>NSAllowsArbitraryLoads</key>
         <true/>
     </dict>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>KONG_TUBE ต้องการสิทธิ์บันทึกรูปภาพเพื่อเซฟภาพปกเพลงลงในอัลบั้มรูปของคุณ</string>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
