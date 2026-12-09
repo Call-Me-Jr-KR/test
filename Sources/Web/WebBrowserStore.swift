@@ -176,15 +176,21 @@ final class WebBrowserStore: NSObject, ObservableObject {
     }
 
     func stopAndIdle() {
+        let wasActive = isWebFallbackActive || isPlaying
         isWebFallbackActive = false
         cleanPlayerMode = false
         userRequestedPause = true
         playKickstartTask?.cancel()
         bgResumeTask?.cancel()
-        // Pause DOM media directly WITHOUT stopping AudioSessionManager's background keep-alive
-        // (NativePlayerController calls stopAndIdle() right before starting the next AVPlayer track!).
+
+        // CRITICAL: Never touch WKWebView or call webView.load("about:blank") if WebFallback wasn't active,
+        // OR while the app is in the background — loading about:blank wakes WebKit's media session
+        // and wipes iOS Lock Screen MPNowPlayingInfoCenter to "Not Playing"!
+        guard wasActive else { return }
         webView.evaluateJavaScript("window.__ltMedia && window.__ltMedia('pause');", completionHandler: nil)
-        if let blank = URL(string: "about:blank") {
+        if UIApplication.shared.applicationState == .active,
+           webView.url?.absoluteString != "about:blank",
+           let blank = URL(string: "about:blank") {
             webView.load(URLRequest(url: blank))
         }
     }

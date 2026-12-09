@@ -29,6 +29,7 @@ final class AudioSessionManager {
     private(set) var isCarPlayAudioConnected: Bool = false
     private let hiddenVolumeView: MPVolumeView
     private var silentPlayer: AVAudioPlayer?
+    private var remoteCmdBgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var cachedArtworkSource: UIImage? = nil
     private var cachedMPArtwork: MPMediaItemArtwork? = nil
 
@@ -182,9 +183,34 @@ final class AudioSessionManager {
         let wav = makeSilentWavData()
         guard let player = try? AVAudioPlayer(data: wav) else { return nil }
         player.numberOfLoops = -1
-        player.volume = 0.005
+        player.volume = 0.01
         player.prepareToPlay()
         return player
+    }
+
+    /// Synchronously claims a UIBackgroundTask + keeps audio session hot the instant a Lock Screen /
+    /// CarPlay remote command arrives, so iOS cannot re-suspend the process before async Swift tasks run.
+    func beginRemoteCommandKeepAlive() {
+        startBackgroundKeepAlive()
+        endRemoteCommandBgTask()
+        remoteCmdBgTaskId = UIApplication.shared.beginBackgroundTask(withName: "KONG_TUBE_REMOTE_CMD") { [weak self] in
+            Task { @MainActor in
+                self?.endRemoteCommandBgTask()
+            }
+        }
+        let captured = remoteCmdBgTaskId
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard let self, self.remoteCmdBgTaskId == captured else { return }
+            self.endRemoteCommandBgTask()
+        }
+    }
+
+    private func endRemoteCommandBgTask() {
+        if remoteCmdBgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(remoteCmdBgTaskId)
+            remoteCmdBgTaskId = .invalid
+        }
     }
 
     func stopBackgroundKeepAlive() {
@@ -334,9 +360,20 @@ final class AudioSessionManager {
         center.seekForwardCommand.isEnabled = false
         center.seekBackwardCommand.isEnabled = false
 
+        let runSyncOnMain: (@MainActor () -> Void) -> Void = { block in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { block() }
+            } else {
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated { block() }
+                }
+            }
+        }
+
         center.playCommand.isEnabled = true
         center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in
+            runSyncOnMain {
+                self?.beginRemoteCommandKeepAlive()
                 if let play = self?.onPlay {
                     play()
                 } else {
@@ -348,7 +385,7 @@ final class AudioSessionManager {
 
         center.pauseCommand.isEnabled = true
         center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in
+            runSyncOnMain {
                 if let pause = self?.onPause {
                     pause()
                 } else {
@@ -360,19 +397,28 @@ final class AudioSessionManager {
 
         center.togglePlayPauseCommand.isEnabled = true
         center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.onPlayPause?() }
+            runSyncOnMain {
+                self?.beginRemoteCommandKeepAlive()
+                self?.onPlayPause?()
+            }
             return .success
         }
 
         center.nextTrackCommand.isEnabled = true
         center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.onNext?() }
+            runSyncOnMain {
+                self?.beginRemoteCommandKeepAlive()
+                self?.onNext?()
+            }
             return .success
         }
 
         center.previousTrackCommand.isEnabled = true
         center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.onPrevious?() }
+            runSyncOnMain {
+                self?.beginRemoteCommandKeepAlive()
+                self?.onPrevious?()
+            }
             return .success
         }
 
@@ -448,7 +494,16 @@ final class AudioSessionManager {
         appendLE(bitsPerSample)
         data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
         appendLE(dataSize)
-        data.append(Data(count: Int(dataSize)))
+        // Use ultra-quiet 1-LSB (-90.3 dB) inaudible dither instead of all-zero bytes so iOS mediaserverd
+        // never optimizes away the keep-alive audio stream as idle silence during locked-screen transitions.
+        var pcm = Data(count: Int(dataSize))
+        pcm.withUnsafeMutableBytes { rawBuf in
+            let samples = rawBuf.bindMemory(to: Int16.self)
+            for i in 0..<samples.count {
+                samples[i] = (i % 2 == 0) ? 1 : -1
+            }
+        }
+        data.append(pcm)
         return data
     }
 }

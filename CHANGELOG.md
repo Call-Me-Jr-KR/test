@@ -1,5 +1,14 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v2.3.1 (2026-12-10) — True Gapless Lock-Screen Auto-Next & Skip (`AVQueuePlayer`)
+- **แก้ต้นตอที่แท้จริงของอาการล็อกหน้าจอแล้วเพลงต่อไปไม่เล่น / กดข้ามแล้วขึ้น "ไม่มีการเล่น" (`NativePlayerController.swift`, `WebBrowserStore.swift`, `AudioSessionManager.swift`)**:
+  - **อัปเกรดจาก `AVPlayer` เป็น `AVQueuePlayer` + Pre-Queue เพลงถัดไปลงคิว CoreAudio ล่วงหน้า**: แทรก `AVPlayerItem` ของเพลงถัดไป (M4A) เข้าคิว `AVQueuePlayer` ล่วงหน้าทันที เพื่อให้ iOS เล่นต่อเพลงถัดไปแบบ 0ms ไร้รอยต่อแม้ล็อกหน้าจอ และกดข้ามเพลง (`⏭`) จากหน้าจอล็อกได้ทันทีด้วย `advanceToNextItem()`
+  - **แก้ `WebBrowserStore.stopAndIdle()` โหลด `about:blank` ล้างหน้าจอล็อกทุกครั้งที่เปลี่ยนเพลง**: ห้ามเรียก `webView.load("about:blank")` เมื่อไม่ได้อยู่ในโหมด Web Fallback หรือเมื่อแอปอยู่แบ็กกราวด์ (ต้นเหตุที่ WebKit ล้าง `MPNowPlayingInfoCenter` จนขึ้น *"ไม่มีการเล่น"*)
+  - **สั่ง `avPlayer.play()` ชัดเจนเมื่อ `AVPlayerItem.status == .readyToPlay` + คง `isPlaying = true` ช่วงรอยต่อเปลี่ยนเพลง**: กัน `AVPlayer` ค้าง `.paused` หลังเปลี่ยนเพลงตอนล็อกจอ และไม่เขียน `playbackRate = 0` ระหว่างโหลดเพลงถัดไป
+  - **จอง `UIBackgroundTask` แบบ Synchronous ทันทีใน `MPRemoteCommandCenter` + ใส่ -90dB Dither ใน Silent Keep-Alive + ห้ามตกไป WebView ขณะล็อกจอ**: ป้องกัน iOS ระงับโปรเซสตอนกดข้ามเพลงจากหน้าจอล็อก/CarPlay
+
+---
+
 ## v2.3.0 (2026-12-10) — Clean UI Revamp (หน้าตาสะอาด แยกหมวดชัด ใช้งานง่าย)
 - **ปรับแถบหัวแอป, Mini Player และแถบเมนูล่าง 5 หมวดภาษาไทย (`ContentView.swift`, `NativePlayerController.swift`)**:
   - ลดปุ่มบนแถบหัวแอปเหลือเฉพาะ **`ฟังเสียง / ดูวิดีโอ`** และ **`ระดับเสียง`** (เอาปุ่มจอดำ OLED ออกเพื่อกันกดพลาด)

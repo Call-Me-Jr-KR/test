@@ -30,7 +30,7 @@ final class NativePlayerController: ObservableObject {
     let historyStore: HistoryStore
     let browser: WebBrowserStore
     let downloadManager: DownloadManager
-    let avPlayer: AVPlayer
+    let avPlayer: AVQueuePlayer
 
     @Published var activeEngine: PlaybackEngine = .nativeAVPlayer
     @Published var sourceKind: PlaybackSourceKind = .none
@@ -78,10 +78,14 @@ final class NativePlayerController: ObservableObject {
     @Published var showFullPlayer: Bool = false
     @Published var requestNativeFullscreen: Bool = false
 
-    // Stream cache & internal observers
+    // Stream cache, AVQueuePlayer gapless pre-queue & internal observers
     private var preloadedStream: ExtractedStream? = nil
     private var preloadingVideoId: String? = nil
     private var failedPreloadVideoIds: Set<String> = []
+    private var queuedNextItem: AVPlayerItem? = nil
+    private var queuedNextVideo: YouTubeVideoItem? = nil
+    private var queuedNextStream: ExtractedStream? = nil
+    private var queuedNextPlaylistIndex: Int? = nil
     private var loadTask: Task<Void, Never>? = nil
     private var artworkTask: Task<Void, Never>? = nil
     private var toastTask: Task<Void, Never>? = nil
@@ -92,12 +96,14 @@ final class NativePlayerController: ObservableObject {
     private var currentArtworkImage: UIImage? = nil
     private var timeObserverToken: Any? = nil
     private var itemStatusObservation: NSKeyValueObservation? = nil
+    private var currentItemObservation: NSKeyValueObservation? = nil
     private var playerControlObservation: NSKeyValueObservation? = nil
     private var itemEndedObserver: NSObjectProtocol? = nil
     private var itemFailedObserver: NSObjectProtocol? = nil
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var fallbackAttemptedForVideoId: String? = nil
     private var triedClientsForCurrentVideo: Set<String> = []
+    private var consecutiveBackgroundSkipCount: Int = 0
     private var userExplicitlyPaused: Bool = false
     private var lastUserPauseAt: Date = .distantPast
     private var transitionBgTaskId: UIBackgroundTaskIdentifier = .invalid
@@ -167,7 +173,8 @@ final class NativePlayerController: ObservableObject {
         self.browser = browser
         self.downloadManager = downloadManager
 
-        let player = AVPlayer()
+        let player = AVQueuePlayer()
+        player.actionAtItemEnd = .advance
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         player.allowsExternalPlayback = true
         player.automaticallyWaitsToMinimizeStalling = true
@@ -234,6 +241,11 @@ final class NativePlayerController: ObservableObject {
         // the app mid-track or in the brief gap between tracks.
         AudioSessionManager.shared.startBackgroundKeepAlive()
         beginTrackTransitionKeepAlive()
+
+        // Ensure the next track is pre-queued into AVQueuePlayer as pure M4A audio BEFORE current track ends!
+        if activeEngine == .nativeAVPlayer && sourceKind == .youtube && !sleepAtEndOfTrack {
+            preloadNextTrackIfNeeded(forceAudioOnly: true)
+        }
 
         // Apple QA1668: When an AVPlayer with video is attached to AVPlayerViewController,
         // iOS automatically pauses playback on lock screen / swipe-home unless PiP is active
@@ -538,6 +550,16 @@ final class NativePlayerController: ObservableObject {
             }
         }
 
+        // Detect gapless native AVQueuePlayer advance to pre-queued next track (0ms transition on Lock Screen!)
+        currentItemObservation = avPlayer.observe(\.currentItem, options: [.new]) { [weak self] player, _ in
+            Task { @MainActor in
+                guard let self, self.activeEngine == .nativeAVPlayer else { return }
+                if let current = player.currentItem, let queued = self.queuedNextItem, current === queued {
+                    self.promoteQueuedNextTrack()
+                }
+            }
+        }
+
         playerControlObservation = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             Task { @MainActor in
                 guard let self, self.activeEngine == .nativeAVPlayer else { return }
@@ -549,13 +571,15 @@ final class NativePlayerController: ObservableObject {
                     self.streamStatusDetail = ""
                     self.userExplicitlyPaused = false
                     self.isInTrackTransition = false
+                    self.consecutiveBackgroundSkipCount = 0
                     self.nativePlayWatchdogTask?.cancel()
                     self.endTrackTransitionKeepAlive()
                     AudioSessionManager.shared.ensureSessionActive()
                     self.publishNowPlaying(enforceRemoteButtons: true)
                     // Keep silent audio alive while backgrounded so iOS NEVER suspends between tracks;
                     // in foreground, stop silent keep-alive once AVPlayer is steadily playing to save battery.
-                    if self.isAppInBackground {
+                    let inBg = self.isAppInBackground || UIApplication.shared.applicationState != .active
+                    if inBg {
                         self.stopKeepAliveAfterPlayTask?.cancel()
                         AudioSessionManager.shared.startBackgroundKeepAlive()
                     } else {
@@ -565,9 +589,10 @@ final class NativePlayerController: ObservableObject {
                     self.isBuffering = true
                 case .paused:
                     let recentlyBackgrounded = Date().timeIntervalSince(self.backgroundTransitionAt) < 2.5
+                    let inBg = self.isAppInBackground || UIApplication.shared.applicationState != .active
                     // If iOS auto-paused AVPlayer during lock-screen / swipe-home transition while user did NOT pause,
                     // keep audio session alive and immediately resume instead of letting playback die!
-                    if !self.userExplicitlyPaused && (self.isAppInBackground || recentlyBackgrounded) &&
+                    if !self.userExplicitlyPaused && (inBg || recentlyBackgrounded) &&
                         !self.isInTrackTransition && self.avPlayer.currentItem != nil {
                         if !self.isPiPActive {
                             self.activeVideoPlayerVC?.player = nil
@@ -575,13 +600,21 @@ final class NativePlayerController: ObservableObject {
                         }
                         AudioSessionManager.shared.startBackgroundKeepAlive()
                         let rate: Float = (self.sourceKind == .radio) ? 1.0 : Float(self.settings.playbackSpeed)
-                        self.avPlayer.playImmediately(atRate: rate)
+                        self.avPlayer.play()
+                        if self.avPlayer.currentItem?.status == .readyToPlay {
+                            self.avPlayer.playImmediately(atRate: rate)
+                        }
+                        return
+                    }
+                    // CRITICAL: Do NOT write isPlaying=false to Lock Screen during an active track transition!
+                    // Doing so causes iOS Lock Screen to flip to "Not Playing / ไม่มีการเล่น".
+                    if self.isInTrackTransition && !self.userExplicitlyPaused {
                         return
                     }
                     self.isPlaying = false
                     self.isBuffering = false
                     self.stopKeepAliveAfterPlayTask?.cancel()
-                    if !self.isInTrackTransition && (!self.isAppInBackground || self.userExplicitlyPaused) {
+                    if !inBg || self.userExplicitlyPaused {
                         self.endTrackTransitionKeepAlive()
                         AudioSessionManager.shared.stopBackgroundKeepAlive()
                     }
@@ -599,9 +632,23 @@ final class NativePlayerController: ObservableObject {
         ) { [weak self] notification in
             Task { @MainActor in
                 guard let self, self.activeEngine == .nativeAVPlayer else { return }
-                guard let endedItem = notification.object as? AVPlayerItem,
-                      endedItem === self.avPlayer.currentItem else { return }
-                self.handleTrackEnded()
+                guard let endedItem = notification.object as? AVPlayerItem else { return }
+                // If AVQueuePlayer already gaplessly advanced to our pre-queued next item, just promote metadata!
+                if let queued = self.queuedNextItem, self.avPlayer.currentItem === queued {
+                    self.promoteQueuedNextTrack()
+                    return
+                }
+                // If AVQueuePlayer(.advance) still has queuedNextItem right behind endedItem,
+                // let AVQueuePlayer advance natively and promote via currentItemObservation (prevents double-skip!)
+                if let queued = self.queuedNextItem,
+                   self.avPlayer.items().count > 1,
+                   self.avPlayer.items()[1] === queued {
+                    return
+                }
+                // Otherwise handle normal end when no next item was pre-queued in AVQueuePlayer
+                if endedItem === self.avPlayer.currentItem || self.avPlayer.currentItem == nil {
+                    self.handleTrackEnded()
+                }
             }
         }
 
@@ -752,17 +799,67 @@ final class NativePlayerController: ObservableObject {
             if let stream = extracted, let targetUrl = stream.preferredUrl(audioOnly: wantAudioOnly) {
                 self.triedClientsForCurrentVideo.insert(stream.sourceClient)
                 self.startNativeStream(stream: stream, url: targetUrl, seekTo: 0, autoPlay: true)
+            } else if isBg || UIApplication.shared.applicationState == .background {
+                // Never fall back to a frozen background WKWebView while locked — try next track in queue!
+                self.handleUnplayableInBackground(videoId: video.id, reason: "ดึงสตรีมไม่ได้ในแบ็กกราวด์")
             } else {
                 self.fallbackToWebView(for: video)
             }
         }
     }
 
+    private func replaceQueueWithSingleItem(_ item: AVPlayerItem?) {
+        let existing = avPlayer.items()
+        if existing.count > 1 {
+            for idx in 1..<existing.count {
+                avPlayer.remove(existing[idx])
+            }
+        }
+        queuedNextItem = nil
+        queuedNextVideo = nil
+        queuedNextStream = nil
+        queuedNextPlaylistIndex = nil
+        avPlayer.replaceCurrentItem(with: item)
+    }
+
+    private func clearQueuedNextItems() {
+        let existing = avPlayer.items()
+        if existing.count > 1 {
+            for idx in 1..<existing.count {
+                avPlayer.remove(existing[idx])
+            }
+        }
+        queuedNextItem = nil
+        queuedNextVideo = nil
+        queuedNextStream = nil
+        queuedNextPlaylistIndex = nil
+    }
+
+    private func handleUnplayableInBackground(videoId: String, reason: String) {
+        guard currentVideo?.id == videoId else { return }
+        if consecutiveBackgroundSkipCount < 3 {
+            consecutiveBackgroundSkipCount += 1
+            playNext()
+        } else {
+            consecutiveBackgroundSkipCount = 0
+            isLoadingTrack = false
+            isBuffering = false
+            isPlaying = false
+            isInTrackTransition = false
+            streamStatusDetail = "เล่นสตรีมไม่สำเร็จ (\(reason))"
+            endTrackTransitionKeepAlive()
+            AudioSessionManager.shared.stopBackgroundKeepAlive()
+            publishNowPlaying()
+        }
+    }
+
     private func startNativeStream(stream: ExtractedStream, url: URL, seekTo seconds: Double, autoPlay: Bool = true) {
-        browser.stopAndIdle()
+        if activeEngine == .webFallback || browser.isWebFallbackActive {
+            browser.stopAndIdle()
+        }
         activeEngine = .nativeAVPlayer
         currentStream = stream
-        streamStatusDetail = "AVPlayer (\(stream.sourceClient)) • กำลังบัฟเฟอร์..."
+        streamStatusDetail = "กำลังโหลดเสียง..."
 
         if !stream.title.isEmpty {
             nowPlayingTitle = stream.title
@@ -782,10 +879,12 @@ final class NativePlayerController: ObservableObject {
         observePlayerItemStatus(item, videoForFallback: currentVideo)
 
         AudioSessionManager.shared.startBackgroundKeepAlive()
-        if isAppInBackground && !isPiPActive {
+        let inBg = isAppInBackground || UIApplication.shared.applicationState != .active
+        if inBg && !isPiPActive {
             activeVideoPlayerVC?.player = nil
         }
-        avPlayer.replaceCurrentItem(with: item)
+        replaceQueueWithSingleItem(item)
+        avPlayer.actionAtItemEnd = .advance
         avPlayer.defaultRate = Float(settings.playbackSpeed)
         applyEffectiveAVPlayerVolume()
         avPlayer.isMuted = settings.isMuted
@@ -800,18 +899,24 @@ final class NativePlayerController: ObservableObject {
                           self.avPlayer.currentItem === item,
                           autoPlay,
                           !self.userExplicitlyPaused else { return }
-                    self.avPlayer.playImmediately(atRate: Float(self.settings.playbackSpeed))
+                    self.avPlayer.play()
+                    self.avPlayer.rate = Float(self.settings.playbackSpeed)
                 }
             }
         } else if autoPlay {
-            avPlayer.playImmediately(atRate: Float(settings.playbackSpeed))
+            avPlayer.play()
         } else {
             avPlayer.pause()
         }
         publishNowPlaying(enforceRemoteButtons: true)
 
+        // Immediately pre-queue the next track into AVQueuePlayer so Lock Screen Next & Auto-Next are 0ms gapless!
+        if !sleepAtEndOfTrack {
+            preloadNextTrackIfNeeded(forceAudioOnly: inBg)
+        }
+
         // Watchdog: if AVPlayer stalls on YouTube HLS/M4A segments (e.g. 403 PO-token on iPhone IP)
-        // without reporting .failed, try alternate Innertube client first, then Clean WebView Player!
+        // without reporting .failed, try alternate Innertube client first, then Clean WebView Player (foreground only)!
         nativePlayWatchdogTask?.cancel()
         if autoPlay, let video = currentVideo {
             let expectedVideoId = video.id
@@ -834,7 +939,7 @@ final class NativePlayerController: ObservableObject {
         let wantAudioOnly = settings.audioOnlyEco || isBg
         let excluded = triedClientsForCurrentVideo
 
-        streamStatusDetail = "AVPlayer ขัดข้อง (\(reason)) • ลองเซิร์ฟเวอร์สำรอง..."
+        streamStatusDetail = "กำลังลองเซิร์ฟเวอร์สำรอง..."
         loadTask?.cancel()
         loadTask = Task { [weak self] in
             guard let self else { return }
@@ -854,7 +959,10 @@ final class NativePlayerController: ObservableObject {
             }
 
             guard !Task.isCancelled, self.currentVideo?.id == videoId else { return }
-            if self.fallbackAttemptedForVideoId != videoId {
+            let stillBg = self.isAppInBackground || (UIApplication.shared.applicationState == .background)
+            if stillBg {
+                self.handleUnplayableInBackground(videoId: videoId, reason: reason)
+            } else if self.fallbackAttemptedForVideoId != videoId {
                 self.fallbackAttemptedForVideoId = videoId
                 self.fallbackToWebView(for: video)
             } else {
@@ -862,7 +970,7 @@ final class NativePlayerController: ObservableObject {
                 self.isBuffering = false
                 self.isPlaying = false
                 self.isInTrackTransition = false
-                self.streamStatusDetail = "AVPlayer Error: \(reason)"
+                self.streamStatusDetail = "เล่นสตรีมนี้ไม่สำเร็จ: \(reason)"
                 self.endTrackTransitionKeepAlive()
                 AudioSessionManager.shared.stopBackgroundKeepAlive()
                 self.showToast("เล่นสตรีมนี้ไม่สำเร็จ")
@@ -884,16 +992,29 @@ final class NativePlayerController: ObservableObject {
                         self.isBuffering = false
                         self.isPlaying = false
                         self.isInTrackTransition = false
-                        self.streamStatusDetail = "AVPlayer Error: \(errDesc)"
+                        self.streamStatusDetail = "เล่นสตรีมไม่สำเร็จ: \(errDesc)"
                         self.endTrackTransitionKeepAlive()
                         AudioSessionManager.shared.stopBackgroundKeepAlive()
                         self.showToast("เล่นสตรีมนี้ไม่สำเร็จ")
                     }
                 } else if observed.status == .readyToPlay {
                     self.isLoadingTrack = false
-                    if self.isAppInBackground && !self.isPiPActive {
+                    let inBg = self.isAppInBackground || UIApplication.shared.applicationState != .active
+                    if inBg && !self.isPiPActive {
                         self.activeVideoPlayerVC?.player = nil
                         self.setCurrentItemVideoTracksEnabled(false)
+                    }
+                    // CRITICAL: Explicitly start playback once item reaches .readyToPlay so AVPlayer
+                    // NEVER remains stalled/paused on a locked screen after replaceCurrentItem!
+                    if !self.userExplicitlyPaused {
+                        AudioSessionManager.shared.ensureSessionActive()
+                        let targetRate: Float = (self.sourceKind == .radio) ? 1.0 : Float(self.settings.playbackSpeed)
+                        self.avPlayer.play()
+                        if self.avPlayer.timeControlStatus != .playing {
+                            self.avPlayer.playImmediately(atRate: targetRate)
+                        } else if abs(self.avPlayer.rate - targetRate) > 0.01 {
+                            self.avPlayer.rate = targetRate
+                        }
                     }
                 }
             }
@@ -904,19 +1025,19 @@ final class NativePlayerController: ObservableObject {
         nativePlayWatchdogTask?.cancel()
         stopKeepAliveAfterPlayTask?.cancel()
         avPlayer.pause()
-        avPlayer.replaceCurrentItem(with: nil)
+        replaceQueueWithSingleItem(nil)
         activeEngine = .webFallback
         sourceKind = .youtube
         isLoadingTrack = false
         isBuffering = false
-        streamStatusDetail = "Web Fallback • กำลังโหลดหน้าวิดีโอ..."
+        streamStatusDetail = "กำลังโหลดโหมดวิดีโอสำรอง..."
         beginTrackTransitionKeepAlive()
         browser.prepareForWebFallback(cleanPlayer: true)
         let watchUrl = (settings.userAgentMode == "desktop")
             ? "https://www.youtube.com/watch?v=\(video.id)"
             : "https://m.youtube.com/watch?v=\(video.id)"
         browser.navigateSmart(watchUrl, resetPlaylist: !playlistPlaybackActive)
-        showToast("สลับไปโหมดวิดีโอสำรอง (Clean Player + Shield)")
+        showToast("สลับไปโหมดวิดีโอสำรอง")
     }
 
     func retryCurrentPlayback() {
@@ -1109,7 +1230,7 @@ final class NativePlayerController: ObservableObject {
             playlistPlaybackActive = false
         }
         avPlayer.pause()
-        avPlayer.replaceCurrentItem(with: nil)
+        replaceQueueWithSingleItem(nil)
         activeEngine = .webFallback
         sourceKind = .webUrl
         userExplicitlyPaused = false
@@ -1183,7 +1304,7 @@ final class NativePlayerController: ObservableObject {
         observePlayerItemStatus(item, videoForFallback: nil)
 
         beginTrackTransitionKeepAlive()
-        avPlayer.replaceCurrentItem(with: item)
+        replaceQueueWithSingleItem(item)
         avPlayer.defaultRate = 1.0
         applyEffectiveAVPlayerVolume()
         avPlayer.isMuted = settings.isMuted
@@ -1288,12 +1409,12 @@ final class NativePlayerController: ObservableObject {
         observePlayerItemStatus(item, videoForFallback: nil)
 
         beginTrackTransitionKeepAlive()
-        avPlayer.replaceCurrentItem(with: item)
+        replaceQueueWithSingleItem(item)
         avPlayer.defaultRate = Float(settings.playbackSpeed)
         applyEffectiveAVPlayerVolume()
         avPlayer.isMuted = settings.isMuted
         avPlayer.preventsDisplaySleepDuringVideoPlayback = false
-        avPlayer.playImmediately(atRate: Float(settings.playbackSpeed))
+        avPlayer.play()
         publishNowPlaying(enforceRemoteButtons: true)
     }
 
@@ -1341,12 +1462,12 @@ final class NativePlayerController: ObservableObject {
         observePlayerItemStatus(avItem, videoForFallback: nil)
 
         beginTrackTransitionKeepAlive()
-        avPlayer.replaceCurrentItem(with: avItem)
+        replaceQueueWithSingleItem(avItem)
         avPlayer.defaultRate = Float(settings.playbackSpeed)
         applyEffectiveAVPlayerVolume()
         avPlayer.isMuted = settings.isMuted
         avPlayer.preventsDisplaySleepDuringVideoPlayback = item.isVideo
-        avPlayer.playImmediately(atRate: Float(settings.playbackSpeed))
+        avPlayer.play()
         publishNowPlaying(enforceRemoteButtons: true)
 
         if openPlayer && item.isVideo {
@@ -1357,7 +1478,7 @@ final class NativePlayerController: ObservableObject {
     func stopIfPlayingDownloadedItem(_ id: UUID) {
         guard currentDownloadedItemId == id else { return }
         pause()
-        avPlayer.replaceCurrentItem(with: nil)
+        replaceQueueWithSingleItem(nil)
         currentDownloadedItemId = nil
         isPlayingOfflineVideo = false
         sourceKind = .none
@@ -1483,10 +1604,12 @@ final class NativePlayerController: ObservableObject {
     func enqueueNext(_ video: YouTubeVideoItem) {
         upNextQueue.removeAll { $0.id == video.id }
         upNextQueue.insert(video, at: 0)
+        clearQueuedNextItems()
+        preloadNextTrackIfNeeded()
         showToast("เพิ่ม \"\(video.title.prefix(26))\" เป็นเพลงถัดไปแล้ว")
     }
 
-    // MARK: - Next / Previous / Auto-Advance (Zero-Spin Preload)
+    // MARK: - Next / Previous / Auto-Advance (AVQueuePlayer Gapless Preload)
 
     private func handleTrackEnded() {
         webEndWatchdogTask?.cancel()
@@ -1505,6 +1628,21 @@ final class NativePlayerController: ObservableObject {
 
     func playNext() {
         guard sourceKind != .none else { return }
+
+        // FAST PATH (0ms Gapless on Lock Screen & CarPlay):
+        // If the next YouTube track is ALREADY pre-inserted into AVQueuePlayer, advance natively with zero gap!
+        if activeEngine == .nativeAVPlayer,
+           sourceKind == .youtube,
+           !settings.shuffleEnabled,
+           let queuedItem = queuedNextItem,
+           avPlayer.items().count > 1,
+           avPlayer.items()[1] === queuedItem {
+            userExplicitlyPaused = false
+            beginTrackTransitionKeepAlive()
+            avPlayer.advanceToNextItem()
+            promoteQueuedNextTrack()
+            return
+        }
 
         if sourceKind == .radio {
             let list = RadioStation.presets
@@ -1680,33 +1818,171 @@ final class NativePlayerController: ObservableObject {
         }
     }
 
-    private func preloadNextTrackIfNeeded() {
-        var nextVideoId: String? = nil
+    /// Promotes the already-playing pre-queued AVQueuePlayer item into full controller state
+    /// without interrupting native CoreAudio playback (0ms gapless transition on Lock Screen!).
+    private func promoteQueuedNextTrack() {
+        guard let nextItem = queuedNextItem,
+              let nextVideo = queuedNextVideo,
+              let nextStream = queuedNextStream else { return }
+
+        let nextPlIdx = queuedNextPlaylistIndex
+        queuedNextItem = nil
+        queuedNextVideo = nil
+        queuedNextStream = nil
+        queuedNextPlaylistIndex = nil
+
+        if let prev = currentVideo, prev.id != nextVideo.id {
+            playHistoryStack.append(prev)
+            if playHistoryStack.count > 30 { playHistoryStack.removeFirst() }
+        }
+
+        if let idx = nextPlIdx, playlistPlaybackActive {
+            currentTrackIndex = idx
+        } else if let qIdx = upNextQueue.firstIndex(where: { $0.id == nextVideo.id }) {
+            upNextQueue.remove(at: qIdx)
+        }
+
+        fallbackAttemptedForVideoId = nil
+        triedClientsForCurrentVideo = [nextStream.sourceClient]
+        hasHandledTrackEndForUrl = ""
+        userExplicitlyPaused = false
+        lastUserPauseAt = .distantPast
+        consecutiveBackgroundSkipCount = 0
+        lastPublishedDuration = 0
+        currentVideo = nextVideo
+        currentStream = nextStream
+        currentTrackUrl = nextVideo.watchUrl
+        nowPlayingTitle = nextStream.title.isEmpty ? nextVideo.title : nextStream.title
+        nowPlayingSubtitle = nextStream.channel.isEmpty ? (nextVideo.channel.isEmpty ? "YouTube" : nextVideo.channel) : nextStream.channel
+        nowPlayingThumbnailUrl = nextVideo.thumbnailUrl
+        currentTime = 0
+        duration = nextStream.durationSeconds
+        playbackProgress = 0
+        isLoadingTrack = false
+        isBuffering = (avPlayer.timeControlStatus != .playing)
+        isPlaying = true
+        isInTrackTransition = false
+
+        historyStore.record(nextVideo)
+        historyStore.updateMetadata(videoId: nextStream.videoId, title: nextStream.title, channel: nextStream.channel)
+        loadArtworkImage(from: nextVideo.thumbnailUrl)
+        observePlayerItemStatus(nextItem, videoForFallback: nextVideo)
+
+        let inBg = isAppInBackground || UIApplication.shared.applicationState != .active
+        if inBg && !isPiPActive {
+            activeVideoPlayerVC?.player = nil
+            setCurrentItemVideoTracksEnabled(false)
+        }
+        AudioSessionManager.shared.ensureSessionActive()
+        avPlayer.defaultRate = Float(settings.playbackSpeed)
+        applyEffectiveAVPlayerVolume()
+        avPlayer.isMuted = settings.isMuted
+        avPlayer.play()
+        if nextItem.status == .readyToPlay {
+            avPlayer.playImmediately(atRate: Float(settings.playbackSpeed))
+        }
+        publishNowPlaying(enforceRemoteButtons: true)
+
+        // Refresh Up-Next queue if running low, and immediately pre-queue the NEXT track into AVQueuePlayer!
+        if !playlistPlaybackActive && activeYouTubePlaylistTitle == nil && upNextQueue.count < 3 {
+            let hideShorts = settings.hideYouTubeShorts
+            let targetId = nextVideo.id
+            Task { [weak self] in
+                let related = await YouTubeNativeService.fetchRelated(videoId: targetId, hideShorts: hideShorts)
+                await MainActor.run {
+                    guard let self, self.currentVideo?.id == targetId else { return }
+                    let existingIds = Set(self.upNextQueue.map { $0.id } + [targetId])
+                    let fresh = related.filter { !existingIds.contains($0.id) }
+                    if !fresh.isEmpty {
+                        self.upNextQueue.append(contentsOf: fresh)
+                        self.preloadNextTrackIfNeeded(forceAudioOnly: self.isAppInBackground)
+                    }
+                }
+            }
+        } else if !sleepAtEndOfTrack {
+            preloadNextTrackIfNeeded(forceAudioOnly: inBg)
+        }
+    }
+
+    private func enqueueIntoAVQueuePlayerIfReady(
+        video: YouTubeVideoItem,
+        stream: ExtractedStream,
+        playlistIndex: Int?,
+        wantAudioOnly: Bool
+    ) {
+        guard activeEngine == .nativeAVPlayer,
+              sourceKind == .youtube,
+              !sleepAtEndOfTrack,
+              !settings.shuffleEnabled,
+              let currentItem = avPlayer.currentItem,
+              let targetUrl = stream.preferredUrl(audioOnly: wantAudioOnly) else { return }
+
+        // Already queued this exact video
+        if queuedNextVideo?.id == video.id,
+           let existingQueued = queuedNextItem,
+           avPlayer.items().contains(where: { $0 === existingQueued }) {
+            return
+        }
+
+        let asset = AVURLAsset(url: targetUrl, options: [AVURLAssetHTTPUserAgentKey: stream.userAgent])
+        let nextItem = AVPlayerItem(asset: asset)
+        nextItem.preferredForwardBufferDuration = 20
+
+        let items = avPlayer.items()
+        if items.count > 1 {
+            for idx in 1..<items.count {
+                avPlayer.remove(items[idx])
+            }
+        }
+        if avPlayer.canInsert(nextItem, after: currentItem) {
+            avPlayer.insert(nextItem, after: currentItem)
+            queuedNextItem = nextItem
+            queuedNextVideo = video
+            queuedNextStream = stream
+            queuedNextPlaylistIndex = playlistIndex
+        }
+    }
+
+    private func preloadNextTrackIfNeeded(forceAudioOnly: Bool = false) {
+        guard !sleepAtEndOfTrack else { return }
+        var nextVideo: YouTubeVideoItem? = nil
+        var nextPlaylistIdx: Int? = nil
 
         if playlistPlaybackActive {
             let tracks = playlistStore.activePlaylist.tracks
             if !tracks.isEmpty && !settings.shuffleEnabled {
                 let candidate = currentTrackIndex + 1
                 let idx = candidate < tracks.count ? candidate : (settings.repeatPlaylist ? 0 : -1)
-                if idx >= 0 {
-                    nextVideoId = YouTubeNativeService.extractVideoId(from: tracks[idx].url)
+                if idx >= 0, let vid = YouTubeNativeService.extractVideoId(from: tracks[idx].url) {
+                    nextVideo = YouTubeVideoItem(id: vid, title: tracks[idx].title, channel: playlistStore.activePlaylist.name)
+                    nextPlaylistIdx = idx
                 }
             }
         } else if !settings.shuffleEnabled, let firstUpNext = upNextQueue.first {
-            nextVideoId = firstUpNext.id
+            nextVideo = firstUpNext
         }
 
-        guard let targetId = nextVideoId,
-              !failedPreloadVideoIds.contains(targetId),
-              preloadingVideoId != targetId else { return }
+        guard let targetVideo = nextVideo,
+              !failedPreloadVideoIds.contains(targetVideo.id) else { return }
 
-        if let cached = preloadedStream, cached.videoId == targetId, !cached.isExpired {
+        let wantAudioOnly = settings.audioOnlyEco || forceAudioOnly || isAppInBackground || (UIApplication.shared.applicationState != .active)
+
+        if let cached = preloadedStream, cached.videoId == targetVideo.id, !cached.isExpired,
+           cached.preferredUrl(audioOnly: wantAudioOnly) != nil {
+            enqueueIntoAVQueuePlayerIfReady(
+                video: targetVideo,
+                stream: cached,
+                playlistIndex: nextPlaylistIdx,
+                wantAudioOnly: wantAudioOnly
+            )
             return
         }
 
+        guard preloadingVideoId != targetVideo.id else { return }
+
+        let targetId = targetVideo.id
         preloadingVideoId = targetId
         let otaClients = otaManager.loadConfig()?.innertubeClients
-        let wantAudioOnly = settings.audioOnlyEco
         Task { [weak self] in
             let extracted = await YouTubeNativeService.extractStream(
                 videoId: targetId,
@@ -1719,6 +1995,12 @@ final class NativePlayerController: ObservableObject {
                 if self.preloadingVideoId == targetId {
                     if let extracted {
                         self.preloadedStream = extracted
+                        self.enqueueIntoAVQueuePlayerIfReady(
+                            video: targetVideo,
+                            stream: extracted,
+                            playlistIndex: nextPlaylistIdx,
+                            wantAudioOnly: wantAudioOnly
+                        )
                     } else {
                         self.failedPreloadVideoIds.insert(targetId)
                         if self.failedPreloadVideoIds.count > 40 {
@@ -1947,6 +2229,7 @@ final class NativePlayerController: ObservableObject {
     func setSleepAtEndOfTrack() {
         cancelSleepTimer()
         sleepAtEndOfTrack = true
+        clearQueuedNextItems()
         showToast("จะหยุดเมื่อจบเพลงนี้")
     }
 
@@ -2042,11 +2325,13 @@ final class NativePlayerController: ObservableObject {
             }
         }
 
+        let effectiveIsPlaying = isPlaying || (isInTrackTransition && !userExplicitlyPaused)
+
         AudioSessionManager.shared.updateNowPlaying(
             title: nowPlayingTitle,
             artist: nowPlayingSubtitle,
             albumTitle: albumTitle,
-            isPlaying: isPlaying,
+            isPlaying: effectiveIsPlaying,
             duration: duration,
             elapsed: currentTime,
             playbackRate: rate,
