@@ -208,7 +208,18 @@ def patch_branding(app_dir: str, app_name: str, bundle_id: str, icon_src: str) -
     print(f"      Updated Info.plist + {updated_lproj} localized InfoPlist.strings -> {app_name}")
 
 
-def strip_old_signatures(app_dir: str) -> None:
+def strip_old_signatures_and_extensions(app_dir: str) -> None:
+    # Remove App Extensions (PlugIns / Watch / Extensions) so Sideloadly free Apple ID
+    # never hits IXErrorDomain bundle-ID prefix mismatches and doesn't waste the 3-App-ID limit!
+    removed_ext = []
+    for folder in ("PlugIns", "Watch", "Extensions"):
+        p = os.path.join(app_dir, folder)
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+            removed_ext.append(folder)
+    if removed_ext:
+        print(f"      Removed App Extensions ({', '.join(removed_ext)}) for clean Sideloadly install.")
+
     removed = 0
     for root, dirs, _ in os.walk(app_dir):
         if "_CodeSignature" in dirs:
@@ -262,16 +273,16 @@ def build_ipa(base_ipa: str, out_ipa: str, dylib_src: str, dylib_url: str, app_n
         print(f"[4/6] Applying branding ({app_name} + Gorilla icon)...")
         patch_branding(app_dir, app_name=app_name, bundle_id=bundle_id, icon_src=icon_src)
 
-        # 5. Strip stale code signatures for Sideloadly
+        # 5. Strip App Extensions & stale code signatures for Sideloadly
         print("[5/6] Preparing clean bundle for Sideloadly...")
-        strip_old_signatures(app_dir)
+        strip_old_signatures_and_extensions(app_dir)
 
         # 6. Repackage into KONG_MUSIC.ipa (preserving iOS POSIX executable permissions!)
         print(f"[6/6] Packaging {out_ipa}...")
         os.makedirs(os.path.dirname(os.path.abspath(out_ipa)), exist_ok=True)
         if os.path.exists(out_ipa):
             os.remove(out_ipa)
-        with zipfile.ZipFile(out_ipa, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zout:
+        with zipfile.ZipFile(out_ipa, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
             for root, dirs, files in os.walk(extract_dir):
                 for fn in files:
                     full = os.path.join(root, fn)
