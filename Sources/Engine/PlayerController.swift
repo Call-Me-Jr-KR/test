@@ -87,8 +87,16 @@ final class PlayerController: ObservableObject {
             self.progress = safeDur > 0 ? max(0, min(1, safeCur / safeDur)) : 0
 
             if playing {
+                let justStarted = self.isLoading || self.isInTrackTransition
                 self.isLoading = false
                 self.isInTrackTransition = false
+                if justStarted {
+                    self.engine.updateMediaMetadata(
+                        title: active.title,
+                        artist: active.channel.isEmpty ? "YouTube" : active.channel,
+                        artworkUrl: active.thumbnailUrl
+                    )
+                }
                 // Always stop silent keep-alive as soon as WKWebView audio is actively playing
                 // so main-process AVAudioPlayer NEVER fights WebContent's audio session!
                 AudioSessionManager.shared.stopKeepAlive()
@@ -255,6 +263,11 @@ final class PlayerController: ObservableObject {
 
         // Load in persistent WebView (SPA in-place when already on YouTube!)
         engine.loadVideo(videoId: track.id, speed: settings.playbackSpeed)
+        engine.updateMediaMetadata(
+            title: track.title,
+            artist: track.channel.isEmpty ? "YouTube" : track.channel,
+            artworkUrl: track.thumbnailUrl
+        )
 
         // Fetch SponsorBlock segments in background
         if settings.sponsorBlockEnabled {

@@ -109,6 +109,21 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         webView.evaluateJavaScript("window.__kongSetSpeed && window.__kongSetSpeed(\(speed));", completionHandler: nil)
     }
 
+    func updateMediaMetadata(title: String, artist: String, artworkUrl: String) {
+        let safeTitle = Self.jsEscape(title)
+        let safeArtist = Self.jsEscape(artist)
+        let safeArt = Self.jsEscape(artworkUrl)
+        let js = "window.__kongSetMetadata && window.__kongSetMetadata('\(safeTitle)', '\(safeArtist)', '\(safeArt)');"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    private static func jsEscape(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+    }
+
     func notifyAppBackground(_ isBackground: Bool) {
         webView.evaluateJavaScript("window.__kongSetBackground && window.__kongSetBackground(\(isBackground ? "true" : "false"));", completionHandler: nil)
     }
@@ -403,6 +418,11 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     v.setAttribute('playsinline', '');
     v.setAttribute('webkit-playsinline', '');
 
+    v.addEventListener('playing', function() {
+      wireMediaSession();
+      applyKongMediaHandlers();
+    });
+
     v.addEventListener('pause', function() {
       // If iOS WebKit synthetically paused <video> during lock screen while user did NOT pause, resume immediately!
       if (!userPaused && !v.ended && !isAdPlaying()) {
@@ -550,20 +570,66 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
   };
 
-  // 5. MediaSession Action Handlers -> Forward Lock Screen Buttons to Swift (wire once)
+  // 5. Lock navigator.mediaSession so Lock Screen & Control Center ALWAYS show Prev/Next Track (NEVER -10s/+10s!)
+  var origSetActionHandler = null;
+  function applyKongMediaHandlers() {
+    if (!origSetActionHandler) return;
+    try {
+      origSetActionHandler('play', function() { post({ type: 'remote', cmd: 'play' }); });
+      origSetActionHandler('pause', function() { post({ type: 'remote', cmd: 'pause' }); });
+      origSetActionHandler('nexttrack', function() { post({ type: 'remote', cmd: 'next' }); });
+      origSetActionHandler('previoustrack', function() { post({ type: 'remote', cmd: 'prev' }); });
+      origSetActionHandler('seekto', function(details) {
+        if (details && isFinite(details.seekTime)) {
+          window.__kongSeek(details.seekTime);
+        }
+      });
+      // Explicitly disable -10s / +10s skip buttons so iOS displays Previous / Next Track!
+      origSetActionHandler('seekforward', null);
+      origSetActionHandler('seekbackward', null);
+    } catch (e) {}
+  }
+
   function wireMediaSession() {
     if (mediaSessionWired) return;
     try {
-      if (!('mediaSession' in navigator)) return;
+      if (!('mediaSession' in navigator) || !navigator.mediaSession) return;
       mediaSessionWired = true;
-      navigator.mediaSession.setActionHandler('play', function() { post({ type: 'remote', cmd: 'play' }); });
-      navigator.mediaSession.setActionHandler('pause', function() { post({ type: 'remote', cmd: 'pause' }); });
-      navigator.mediaSession.setActionHandler('nexttrack', function() { post({ type: 'remote', cmd: 'next' }); });
-      navigator.mediaSession.setActionHandler('previoustrack', function() { post({ type: 'remote', cmd: 'prev' }); });
-      navigator.mediaSession.setActionHandler('seekforward', null);
-      navigator.mediaSession.setActionHandler('seekbackward', null);
+      origSetActionHandler = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
+      applyKongMediaHandlers();
+
+      // Intercept YouTube base.js so it can NEVER overwrite nexttrack/previoustrack or re-enable +/-10s!
+      navigator.mediaSession.setActionHandler = function(action, handler) {
+        if (action === 'seekforward' || action === 'seekbackward') {
+          try { origSetActionHandler(action, null); } catch (e) {}
+          return;
+        }
+        if (action === 'nexttrack' || action === 'previoustrack' || action === 'play' || action === 'pause') {
+          return;
+        }
+        try { origSetActionHandler(action, handler); } catch (e) {}
+      };
     } catch (e) {}
   }
+
+  window.__kongSetMetadata = function(title, artist, artUrl) {
+    try {
+      wireMediaSession();
+      applyKongMediaHandlers();
+      if ('mediaSession' in navigator && typeof MediaMetadata !== 'undefined') {
+        var arts = artUrl ? [{ src: artUrl, sizes: '480x360', type: 'image/jpeg' }] : [];
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: title || 'KONG_TUBE',
+          artist: artist || 'YouTube',
+          album: 'KONG_TUBE',
+          artwork: arts
+        });
+      }
+    } catch (e) {}
+  };
+
+  // Wire immediately at document start BEFORE YouTube base.js loads!
+  wireMediaSession();
 
   // 6. Main 400ms Telemetry & Ad-Killer Loop
   setInterval(function() {

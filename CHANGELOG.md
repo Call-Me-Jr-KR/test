@@ -1,5 +1,12 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.0.3 (2026-12-10) — Lock Screen Previous / Next Track Buttons (Replace -10s / +10s)
+- **เปลี่ยนปุ่มหน้าจอล็อกและ Control Center จาก `-10 วิ` / `+10 วิ` เป็นปุ่ม `เพลงก่อนหน้า (⏮)` / `เพลงถัดไป (⏭)` (`YouTubeWebEngine.swift`, `PlayerController.swift`)**:
+  - ดักล็อก `navigator.mediaSession.setActionHandler` ตั้งแต่ก่อนโหลด `base.js` ของ YouTube เพื่อป้องกัน YouTube เขียนทับเปิด `seekforward`/`seekbackward` (-10s/+10s) กลับขึ้นมาใหม่ และบังคับใช้ `previoustrack` / `nexttrack` ส่งตรงเข้าคิวเพลงของ `PlayerController`
+  - ซิงก์ `MediaMetadata` (ชื่อเพลง, ศิลปิน, ภาพปก) เข้า `navigator.mediaSession` ทุกครั้งที่เริ่มเพลงใหม่
+
+---
+
 ## v3.0.2 (2026-12-10) — Fix Multi-Process `AVAudioSession` vs `WKWebView` Self-Interruption Loop
 - **แก้ต้นตอที่แท้จริงของอาการเพลงเล่นได้ 1–2 วินาทีแล้วหยุดทุกครั้ง (`AudioSessionManager.swift`, `PlayerController.swift`, `YouTubeWebEngine.swift`, `MainTabView.swift`)**:
   - **ต้นตอ:** `WKWebView` เล่นเสียงจากโปรเซสแยก (`WebContent`) เมื่อ `playTrack()` เปิด `silentPlayer` (`AVAudioPlayer`) ในโปรเซสหลักพร้อมกัน ทันทีที่ `WKWebView` เริ่มมีเสียงในวินาทีที่ 1–2 iOS CoreAudio จะยิง `AVAudioSession.interruptionNotification (.began)` มายังโปรเซสหลัก แล้วโค้ด `onInterruptionBegan` ของเราดันไปเรียก `engine.pause()` สั่งหยุดเพลงตัวเอง!
