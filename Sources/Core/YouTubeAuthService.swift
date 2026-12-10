@@ -13,8 +13,9 @@ final class YouTubeAuthService: ObservableObject {
     @Published var accountAvatarUrl: String = ""
     @Published var showLoginSheet: Bool = false
 
-    private static let webUA =
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+    private static let desktopSafariUA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
+    private static let clientVersion = "2.20260101.00.00"
     private static let accountMenuURL =
         URL(string: "https://www.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false")!
 
@@ -29,54 +30,68 @@ final class YouTubeAuthService: ObservableObject {
     func getYouTubeCookies() async -> [HTTPCookie] {
         await withCheckedContinuation { continuation in
             WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                // Strictly collect real .youtube.com session cookies (exclude accounts.youtube.com / google.com)
                 let yt = cookies.filter { c in
                     let dom = c.domain.lowercased()
-                    return dom.contains("youtube.com") || dom.contains("google.com")
+                    return (dom == ".youtube.com" || dom == "youtube.com" || dom.hasSuffix(".youtube.com")) &&
+                        !dom.hasPrefix("accounts.")
                 }
                 continuation.resume(returning: yt)
             }
         }
     }
 
+    private static func sha1Hex(_ input: String) -> String {
+        let digest = Insecure.SHA1.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func buildCookieHeader() async -> String? {
+        let cookies = await getYouTubeCookies()
+        var ytMap: [String: String] = [:]
+        for c in cookies where !c.value.isEmpty {
+            ytMap[c.name] = c.value
+        }
+        let hasSapisid = (ytMap["SAPISID"] != nil) || (ytMap["__Secure-3PAPISID"] != nil) || (ytMap["__Secure-1PAPISID"] != nil)
+        let hasSession = (ytMap["SID"] != nil) || (ytMap["__Secure-3PSID"] != nil) || (ytMap["__Secure-1PSID"] != nil) || (ytMap["LOGIN_INFO"] != nil)
+        guard hasSapisid && hasSession else { return nil }
+        return ytMap.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+    }
+
     func buildAuthHeaders(origin: String = "https://www.youtube.com") async -> [String: String]? {
         let cookies = await getYouTubeCookies()
-        // Deduplicate by cookie name, preferring youtube.com cookies
-        var map: [String: String] = [:]
-        for c in cookies where c.domain.lowercased().contains("google.com") {
-            map[c.name] = c.value
-        }
-        for c in cookies where c.domain.lowercased().contains("youtube.com") {
-            map[c.name] = c.value
+        var ytMap: [String: String] = [:]
+        for c in cookies where !c.value.isEmpty {
+            ytMap[c.name] = c.value
         }
 
-        guard let sapisid = map["SAPISID"] ?? map["__Secure-3PAPISID"], !sapisid.isEmpty else {
-            return nil
-        }
-        let hasSession = (map["SID"] != nil) || (map["__Secure-3PSID"] != nil) || (map["LOGIN_INFO"] != nil)
+        let hasSession = (ytMap["SID"] != nil) || (ytMap["__Secure-3PSID"] != nil) || (ytMap["__Secure-1PSID"] != nil) || (ytMap["LOGIN_INFO"] != nil)
         guard hasSession else { return nil }
 
         let ts = Int(Date().timeIntervalSince1970)
-        let hashInput = "\(ts) \(sapisid) \(origin)"
-        let digest = Insecure.SHA1.hash(data: Data(hashInput.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        let authValue = "SAPISIDHASH \(ts)_\(hex)"
-
-        // Send only youtube.com cookies in Cookie header to keep header clean
-        var ytMap: [String: String] = [:]
-        for c in cookies where c.domain.lowercased().contains("youtube.com") {
-            ytMap[c.name] = c.value
+        var authParts: [String] = []
+        if let v = ytMap["SAPISID"], !v.isEmpty {
+            authParts.append("SAPISIDHASH \(ts)_\(Self.sha1Hex("\(ts) \(v) \(origin)"))")
         }
-        if ytMap["SAPISID"] == nil, let v = map["SAPISID"] { ytMap["SAPISID"] = v }
-        if ytMap["__Secure-3PAPISID"] == nil, let v = map["__Secure-3PAPISID"] { ytMap["__Secure-3PAPISID"] = v }
+        if let v = ytMap["__Secure-1PAPISID"], !v.isEmpty {
+            authParts.append("SAPISID1PHASH \(ts)_\(Self.sha1Hex("\(ts) \(v) \(origin)"))")
+        }
+        if let v = ytMap["__Secure-3PAPISID"], !v.isEmpty {
+            authParts.append("SAPISID3PHASH \(ts)_\(Self.sha1Hex("\(ts) \(v) \(origin)"))")
+        }
+        guard !authParts.isEmpty else { return nil }
+
         let cookieHeader = ytMap.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
 
         return [
             "Cookie": cookieHeader,
-            "Authorization": authValue,
+            "Authorization": authParts.joined(separator: " "),
             "Origin": origin,
             "Referer": "\(origin)/",
             "X-Origin": origin,
-            "X-Goog-AuthUser": "0"
+            "X-Goog-AuthUser": "0",
+            "X-YouTube-Client-Name": "1",
+            "X-YouTube-Client-Version": Self.clientVersion
         ]
     }
 
@@ -118,7 +133,7 @@ final class YouTubeAuthService: ObservableObject {
             "context": [
                 "client": [
                     "clientName": "WEB",
-                    "clientVersion": "2.20250101.00.00",
+                    "clientVersion": Self.clientVersion,
                     "hl": "th",
                     "gl": "TH"
                 ]
@@ -127,8 +142,9 @@ final class YouTubeAuthService: ObservableObject {
         var req = URLRequest(url: Self.accountMenuURL)
         req.httpMethod = "POST"
         req.timeoutInterval = 10
+        req.httpShouldHandleCookies = false
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(Self.webUA, forHTTPHeaderField: "User-Agent")
+        req.setValue(Self.desktopSafariUA, forHTTPHeaderField: "User-Agent")
         req.setValue("th-TH,th;q=0.9,en-US;q=0.8", forHTTPHeaderField: "Accept-Language")
         for (k, v) in headers {
             req.setValue(v, forHTTPHeaderField: k)

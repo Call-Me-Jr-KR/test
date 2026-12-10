@@ -1,5 +1,13 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.1.1 (2026-12-10) — Fix Empty YouTube History / Liked / Playlists Feeds After Login
+- **แก้ปัญหาหน้า `ประวัติ YouTube`, `ที่ถูกใจ`, `เพลย์ลิสต์ YouTube` ขึ้น "ยังไม่พบรายการในหมวดนี้" (`GoogleLoginSheet.swift`, `YouTubeAuthService.swift`, `YouTubeSearchService.swift`)**:
+  - แก้ `GoogleLoginSheet` ไม่ให้ปิดหน้าต่างก่อนเวลาขณะ Redirect ผ่าน `accounts.youtube.com/SetSID` (รอจนเข้าหน้าจริง `m.youtube.com`/`www.youtube.com` และ `.youtube.com` ได้รับทั้ง `SAPISID` + `SID`/`LOGIN_INFO` ครบจริง ๆ)
+  - ปิด `req.httpShouldHandleCookies = false` เพื่อไม่ให้ `URLSession` เขียนทับ Cookie ล็อกอินด้วย Guest Cookie และสร้างหัว `Authorization` ครบทั้ง `SAPISIDHASH` + `SAPISID1PHASH` + `SAPISID3PHASH` พร้อม `X-YouTube-Client-Name: 1`
+  - เพิ่มระบบ Fallback แบบอ่าน `ytInitialData` จากหน้าเว็บจริง (`GET /feed/history`, `/playlist?list=LL`, `/feed/playlists`, `/feed/you`) เพื่อรองรับ Brand Account และบัญชีที่มีหลายช่อง พร้อมรองรับ Renderer ปี 2026 (`LOCKUP_CONTENT_TYPE_STATION`, `videoWithContextRenderer`, `compactPlaylistRenderer`)
+
+---
+
 ## v3.1.0 (2026-12-10) — Google / YouTube Account Login & Personalized Home Feed
 - **เพิ่มระบบล็อกอินบัญชี Google / YouTube ในแอป (`YouTubeAuthService.swift`, `GoogleLoginSheet.swift`)**:
   - เปิดหน้าต่างล็อกอิน Google ด้วย Mobile Safari UA แชร์ `WKWebsiteDataStore.default()` ร่วมกับตัวเล่นเพลงอัตโนมัติ (Cookie เก็บในเครื่อง 100%, กดออกจากระบบได้ทุกเมื่อ)

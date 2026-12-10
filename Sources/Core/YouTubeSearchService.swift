@@ -5,7 +5,8 @@ enum YouTubeSearchService {
     private static let nextURL = URL(string: "https://www.youtube.com/youtubei/v1/next?prettyPrint=false")!
     private static let browseURL = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")!
     private static let webUA =
-        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15"
+    private static let clientVersion = "2.20260101.00.00"
 
     // MARK: - URL Parsing
 
@@ -56,7 +57,7 @@ enum YouTubeSearchService {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         let body: [String: Any] = [
-            "context": ["client": ["clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "th", "gl": "TH"]],
+            "context": ["client": ["clientName": "WEB", "clientVersion": clientVersion, "hl": "th", "gl": "TH"]],
             "query": trimmed
         ]
         let root = try await postJSON(url: searchURL, body: body)
@@ -94,7 +95,7 @@ enum YouTubeSearchService {
         guard isValidVideoId(videoId) else { return [] }
         let body: [String: Any] = [
             "videoId": videoId,
-            "context": ["client": ["clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "th", "gl": "TH"]]
+            "context": ["client": ["clientName": "WEB", "clientVersion": clientVersion, "hl": "th", "gl": "TH"]]
         ]
         guard let root = try? await postJSON(url: nextURL, body: body) else { return [] }
         var out: [VideoTrack] = []
@@ -107,7 +108,7 @@ enum YouTubeSearchService {
         let authHeaders = await YouTubeAuthService.shared.buildAuthHeaders()
         var body: [String: Any] = [
             "playlistId": playlistId,
-            "context": ["client": ["clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "th", "gl": "TH"]]
+            "context": ["client": ["clientName": "WEB", "clientVersion": clientVersion, "hl": "th", "gl": "TH"]]
         ]
         if let vid = initialVideoId, isValidVideoId(vid) {
             body["videoId"] = vid
@@ -118,17 +119,24 @@ enum YouTubeSearchService {
         if let root = try? await postJSON(url: nextURL, body: body, extraHeaders: authHeaders) {
             collectPlaylistVideos(from: root, title: &title, tracks: &tracks, seen: &seen)
         }
-        // Fallback to Innertube /browse VL<playlistId> (supports private playlists, Liked Videos "LL", Watch Later "WL")
+        // Fallback 1: Innertube /browse VL<playlistId> (supports private playlists, Liked Videos "LL", Watch Later "WL")
         if tracks.isEmpty {
             let browseId = playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)"
             let bBody: [String: Any] = [
                 "browseId": browseId,
-                "context": ["client": ["clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "th", "gl": "TH"]]
+                "context": ["client": ["clientName": "WEB", "clientVersion": clientVersion, "hl": "th", "gl": "TH"]]
             ]
             if let root = try? await postJSON(url: browseURL, body: bBody, extraHeaders: authHeaders) {
                 collectVideos(from: root, into: &tracks, seen: &seen)
                 tracks = tracks.filter { !$0.isPlaylist }
             }
+        }
+        // Fallback 2: Authenticated HTML GET https://www.youtube.com/playlist?list=<playlistId> -> ytInitialData
+        if tracks.isEmpty, let cookie = await YouTubeAuthService.shared.buildCookieHeader(),
+           let pageURL = URL(string: "https://www.youtube.com/playlist?list=\(playlistId)"),
+           let root = await fetchAuthenticatedPageData(url: pageURL, cookieHeader: cookie) {
+            collectVideos(from: root, into: &tracks, seen: &seen)
+            tracks = tracks.filter { !$0.isPlaylist }
         }
         return (title, tracks)
     }
@@ -141,31 +149,134 @@ enum YouTubeSearchService {
     /// - "VLLL": Liked videos & songs
     /// - "FElibrary": User's YouTube playlists & library
     static func fetchBrowseFeed(browseId: String) async throws -> [VideoTrack] {
-        guard let authHeaders = await YouTubeAuthService.shared.buildAuthHeaders() else {
+        guard let authHeaders = await YouTubeAuthService.shared.buildAuthHeaders(),
+              let cookieHeader = await YouTubeAuthService.shared.buildCookieHeader() else {
             throw URLError(.userAuthenticationRequired)
         }
-        let body: [String: Any] = [
-            "browseId": browseId,
-            "context": [
-                "client": [
-                    "clientName": "WEB",
-                    "clientVersion": "2.20250101.00.00",
-                    "hl": "th",
-                    "gl": "TH"
-                ]
-            ]
-        ]
-        let root = try await postJSON(url: browseURL, body: body, extraHeaders: authHeaders)
+
+        // 1. Try authenticated Innertube /youtubei/v1/browse (with full SAPISID/1P/3P hashes + httpShouldHandleCookies=false)
+        let candidateBrowseIds: [String] = (browseId == "FElibrary")
+            ? ["FEplaylist_aggregation", "FElibrary"]
+            : [browseId]
+
         var out: [VideoTrack] = []
         var seen = Set<String>()
-        collectVideos(from: root, into: &out, seen: &seen)
+
+        for bid in candidateBrowseIds {
+            let body: [String: Any] = [
+                "browseId": bid,
+                "context": [
+                    "client": [
+                        "clientName": "WEB",
+                        "clientVersion": clientVersion,
+                        "hl": "th",
+                        "gl": "TH"
+                    ]
+                ]
+            ]
+            if let root = try? await postJSON(url: browseURL, body: body, extraHeaders: authHeaders) {
+                collectVideos(from: root, into: &out, seen: &seen)
+            }
+            if !out.isEmpty { break }
+        }
+
+        // 2. Bulletproof fallback: Authenticated HTML GET -> parse ytInitialData directly!
+        //    Works even for Brand Accounts / X-Goog-PageId / strict SAPISIDHASH checks because GET uses pure session cookies.
+        if out.isEmpty {
+            let fallbackURLs: [String]
+            switch browseId {
+            case "FEhistory":
+                fallbackURLs = ["https://www.youtube.com/feed/history"]
+            case "VLLL":
+                fallbackURLs = ["https://www.youtube.com/playlist?list=LL"]
+            case "FElibrary":
+                fallbackURLs = ["https://www.youtube.com/feed/playlists", "https://www.youtube.com/feed/you"]
+            default:
+                fallbackURLs = ["https://www.youtube.com/"]
+            }
+            for rawUrl in fallbackURLs {
+                if let url = URL(string: rawUrl),
+                   let root = await fetchAuthenticatedPageData(url: url, cookieHeader: cookieHeader) {
+                    collectVideos(from: root, into: &out, seen: &seen)
+                }
+                if !out.isEmpty { break }
+            }
+        }
+
         if browseId == "FElibrary" {
-            // Put user's playlists first in Library tab
             let playlists = out.filter { $0.isPlaylist }
             let videos = out.filter { !$0.isPlaylist }
             return playlists + videos
         }
         return out
+    }
+
+    private static func fetchAuthenticatedPageData(url: URL, cookieHeader: String) async -> Any? {
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 14
+        req.httpShouldHandleCookies = false
+        req.setValue(webUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("th-TH,th;q=0.9,en-US;q=0.8", forHTTPHeaderField: "Accept-Language")
+        req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+        req.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
+              let jsonStr = extractYtInitialDataJSON(from: html),
+              let jsonData = jsonStr.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: jsonData) else {
+            return nil
+        }
+        return obj
+    }
+
+    private static func extractYtInitialDataJSON(from html: String) -> String? {
+        let markers = ["var ytInitialData = ", "window[\"ytInitialData\"] = ", "ytInitialData = "]
+        var startIdx: String.Index?
+        for marker in markers {
+            if let range = html.range(of: marker) {
+                startIdx = range.upperBound
+                break
+            }
+        }
+        guard var idx = startIdx else { return nil }
+        while idx < html.endIndex && html[idx] != "{" {
+            idx = html.index(after: idx)
+        }
+        guard idx < html.endIndex else { return nil }
+
+        let openStart = idx
+        var depth = 0
+        var inString = false
+        var escaped = false
+
+        while idx < html.endIndex {
+            let ch = html[idx]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+            } else {
+                if ch == "\"" {
+                    inString = true
+                } else if ch == "{" {
+                    depth += 1
+                } else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        let end = html.index(after: idx)
+                        return String(html[openStart..<end])
+                    }
+                }
+            }
+            idx = html.index(after: idx)
+        }
+        return nil
     }
 
     /// Guest fallback "For You" feed built from the user's local listening history
@@ -239,6 +350,10 @@ enum YouTubeSearchService {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 12
+        if extraHeaders?["Cookie"] != nil {
+            // CRITICAL: prevent URLSession.shared from overwriting our manual Cookie header with guest cookies!
+            req.httpShouldHandleCookies = false
+        }
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(webUA, forHTTPHeaderField: "User-Agent")
         req.setValue("th-TH,th;q=0.9,en-US;q=0.8", forHTTPHeaderField: "Accept-Language")
@@ -265,9 +380,10 @@ enum YouTubeSearchService {
             if let vr = (dict["videoRenderer"] as? [String: Any])
                 ?? (dict["compactVideoRenderer"] as? [String: Any])
                 ?? (dict["gridVideoRenderer"] as? [String: Any])
-                ?? (dict["playlistVideoRenderer"] as? [String: Any]),
+                ?? (dict["playlistVideoRenderer"] as? [String: Any])
+                ?? (dict["videoWithContextRenderer"] as? [String: Any]),
                let vid = vr["videoId"] as? String, isValidVideoId(vid), !seen.contains(vid),
-               let title = extractText(vr["title"]), !title.isEmpty {
+               let title = extractText(vr["title"]) ?? extractText(vr["headline"]), !title.isEmpty {
                 let channel = extractText(vr["ownerText"]) ?? extractText(vr["longBylineText"]) ?? extractText(vr["shortBylineText"]) ?? ""
                 let dur = extractText(vr["lengthText"]) ?? ""
                 let views = extractText(vr["shortViewCountText"]) ?? ""
@@ -279,6 +395,7 @@ enum YouTubeSearchService {
             }
             if let pr = (dict["playlistRenderer"] as? [String: Any])
                 ?? (dict["gridPlaylistRenderer"] as? [String: Any])
+                ?? (dict["compactPlaylistRenderer"] as? [String: Any])
                 ?? (dict["radioRenderer"] as? [String: Any]),
                let pid = pr["playlistId"] as? String, !pid.isEmpty, !seen.contains("pl_\(pid)"),
                let title = extractText(pr["title"]), !title.isEmpty {
@@ -316,7 +433,7 @@ enum YouTubeSearchService {
             ch = c
         }
         let thumb = findLockupThumb(lockup["contentImage"])
-        if cType == "LOCKUP_CONTENT_TYPE_PLAYLIST" || cType == "LOCKUP_CONTENT_TYPE_MIX" {
+        if cType == "LOCKUP_CONTENT_TYPE_PLAYLIST" || cType == "LOCKUP_CONTENT_TYPE_MIX" || cType == "LOCKUP_CONTENT_TYPE_STATION" {
             return VideoTrack(id: "pl_\(cid)", title: title, channel: ch.isEmpty ? "YouTube Playlist" : ch, durationText: "Playlist", isLive: false, thumbnailUrl: thumb ?? "", playlistId: cid)
         }
         guard cType == "LOCKUP_CONTENT_TYPE_VIDEO", isValidVideoId(cid) else { return nil }

@@ -164,20 +164,30 @@ private struct GoogleLoginWebView: UIViewRepresentable {
                 self.parent.isLoading = false
                 if !host.isEmpty { self.parent.currentHost = host }
             }
-            // Once Google redirects back to YouTube, check if SAPISID cookie is set -> auto-complete login!
-            if !notified && host.contains("youtube.com") {
-                webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
-                    guard let self, !self.notified else { return }
-                    let hasAuth = cookies.contains { c in
-                        let dom = c.domain.lowercased()
-                        let name = c.name
-                        return (dom.contains("youtube.com") || dom.contains("google.com")) &&
-                            (name == "SAPISID" || name == "__Secure-3PAPISID") && !c.value.isEmpty
-                    }
-                    if hasAuth {
-                        self.notified = true
-                        DispatchQueue.main.async {
-                            self.parent.onLoginDetected()
+            // CRITICAL: Only auto-complete after Google finishes redirecting through
+            // accounts.youtube.com/SetSID and lands on the actual m.youtube.com / www.youtube.com page,
+            // AND .youtube.com itself has received BOTH SAPISID and SID/LOGIN_INFO cookies!
+            let isRealYouTubeHome = (host == "m.youtube.com" || host == "www.youtube.com")
+            if !notified && isRealYouTubeHome {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self, weak webView] in
+                    guard let self, let webView, !self.notified else { return }
+                    webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                        guard let self, !self.notified else { return }
+                        var ytNames = Set<String>()
+                        for c in cookies {
+                            let dom = c.domain.lowercased()
+                            if (dom == ".youtube.com" || dom == "youtube.com" || dom.hasSuffix(".youtube.com")) &&
+                                !dom.hasPrefix("accounts.") && !c.value.isEmpty {
+                                ytNames.insert(c.name)
+                            }
+                        }
+                        let hasSapisid = ytNames.contains("SAPISID") || ytNames.contains("__Secure-3PAPISID") || ytNames.contains("__Secure-1PAPISID")
+                        let hasSession = ytNames.contains("SID") || ytNames.contains("__Secure-3PSID") || ytNames.contains("__Secure-1PSID") || ytNames.contains("LOGIN_INFO")
+                        if hasSapisid && hasSession {
+                            self.notified = true
+                            DispatchQueue.main.async {
+                                self.parent.onLoginDetected()
+                            }
                         }
                     }
                 }
