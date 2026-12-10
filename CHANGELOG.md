@@ -1,5 +1,15 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.2.0 (2026-12-10) — KONG DJ 2-Deck Controller Tab
+- **เพิ่มแท็บเมนูใหม่ด้านล่าง `DJ Mix` — หน้ามิกซ์เพลงสไตล์ DJ Controller เต็มรูปแบบ (`DJMixerController.swift`, `DJMixerView.swift`, `MainTabView.swift`)**:
+  - **2 Deck อิสระ (`DECK A` สีฟ้า Cyan + `DECK B` สีแดง Crimson)** เล่นเพลงจาก YouTube พร้อมกันได้แบบไร้โฆษณา พร้อมจาน Vinyl Jog Wheel หมุนตามเพลง + ปุ่ม Nudge `-2s`/`+2s` + มาตรวัดเสียง VU Meter สด
+  - **Crossfader (A ◄──●──► B)** แบบ Equal-Power Curve + ปุ่มลัด `◀ A ล้วน`, `50/50`, `B ล้วน ▶` และ **`Auto-Mix` (เฟดข้ามอัตโนมัติ 4 วินาที)**
+  - **Real Web Audio 3-Band EQ (`BASS` 200Hz / `MID` 1kHz / `HIGH` 3.8kHz)** ปรับได้ `-18dB` ถึง `+12dB` พร้อมปุ่มกด **KILL** แยกย่านและรีเซ็ต EQ
+  - **Tempo / BPM Control** (`-25%` ถึง `+25%`), ปุ่ม **`TAP BPM`** จับจังหวะ, ปุ่ม **`SYNC`** ซิงค์ BPM ให้ตรงกัน 2 Deck, **`KEY LOCK`** (`preservesPitch`), **Hot Cues (`C1`/`C2`/`C3`)** และ **Auto-Loop (`4s`/`8s`)**
+  - **หน้าเลือกเพลงเข้า Deck A / B** ดึงได้ทั้งจากค้นหา YouTube, เพลงล่าสุด/เพลย์ลิสต์ในเครื่อง และฟีดส่วนตัว YouTube ของคุณ
+
+---
+
 ## v3.1.2 (2026-12-10) — Live Volume Percentage Sync
 - **แก้ตัวเลข % เสียงในหน้าเล่นเพลงให้อัปเดตเรียลไทม์ตามแถบเลื่อน (`PlayerSheetView.swift`)**:
   - ดักจับค่า `.valueChanged` และ KVO จาก `UISlider` ภายใน `MPVolumeView` โดยตรงแบบเรียลไทม์ พร้อม fallback ซิงค์จากปุ่มเพิ่ม/ลดเสียงด้านข้างตัวเครื่อง

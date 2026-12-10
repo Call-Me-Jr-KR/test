@@ -3,6 +3,7 @@ import SwiftUI
 private enum AppTab {
     case home
     case playlists
+    case dj
     case queue
     case settings
 }
@@ -14,6 +15,7 @@ struct MainTabView: View {
     @ObservedObject private var auth = YouTubeAuthService.shared
 
     @State private var activeTab: AppTab = .home
+    @State private var djMixer: DJMixerController? = nil
 
     private let bgDark = Color(red: 14/255, green: 14/255, blue: 16/255)
     private let bgMini = Color(red: 28/255, green: 28/255, blue: 32/255)
@@ -36,6 +38,16 @@ struct MainTabView: View {
                 .frame(width: 320, height: 180)
                 .allowsHitTesting(false)
 
+            // Keep DJ Deck A & B WKWebViews mounted behind bgDark once DJ tab is opened
+            if let mixer = djMixer {
+                DJWebHostView(webView: mixer.deckA.webView)
+                    .frame(width: 240, height: 135)
+                    .allowsHitTesting(false)
+                DJWebHostView(webView: mixer.deckB.webView)
+                    .frame(width: 240, height: 135)
+                    .allowsHitTesting(false)
+            }
+
             bgDark.ignoresSafeArea()
 
             VStack(spacing: 0) {
@@ -50,6 +62,12 @@ struct MainTabView: View {
                         .opacity(activeTab == .playlists ? 1 : 0)
                         .allowsHitTesting(activeTab == .playlists)
 
+                    if let mixer = djMixer {
+                        DJMixerView(mixer: mixer, player: player, library: library, auth: auth)
+                            .opacity(activeTab == .dj ? 1 : 0)
+                            .allowsHitTesting(activeTab == .dj)
+                    }
+
                     QueueView(player: player)
                         .opacity(activeTab == .queue ? 1 : 0)
                         .allowsHitTesting(activeTab == .queue)
@@ -60,7 +78,9 @@ struct MainTabView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                miniPlayerBar
+                if activeTab != .dj {
+                    miniPlayerBar
+                }
                 bottomTabBar
             }
 
@@ -99,6 +119,20 @@ struct MainTabView: View {
         }
         .onAppear {
             Task { await auth.refreshAuthState() }
+        }
+        .onChange(of: activeTab) { tab in
+            if tab == .dj && djMixer == nil {
+                djMixer = DJMixerController(onDeckPlay: {
+                    if player.isPlaying {
+                        player.pause()
+                    }
+                })
+            }
+        }
+        .onChange(of: player.isPlaying) { playing in
+            if playing {
+                djMixer?.pauseBoth()
+            }
         }
     }
 
@@ -303,12 +337,13 @@ struct MainTabView: View {
         return "\(cur.channel.isEmpty ? "YouTube" : cur.channel) • แตะเพื่อขยาย"
     }
 
-    // MARK: - 4-Tab Bottom Bar
+    // MARK: - 5-Tab Bottom Bar
 
     private var bottomTabBar: some View {
         HStack(spacing: 0) {
             tabBtn(.home, title: "หน้าแรก", icon: "house.fill", inactive: "house")
             tabBtn(.playlists, title: "เพลย์ลิสต์", icon: "music.note.list", inactive: "music.note.list")
+            tabBtn(.dj, title: "DJ Mix", icon: "dial.high.fill", inactive: "dial.high")
             tabBtn(.queue, title: "คิวเพลง", icon: "list.bullet.rectangle.portrait.fill", inactive: "list.bullet.rectangle.portrait")
             tabBtn(.settings, title: "ตั้งค่า", icon: "gearshape.fill", inactive: "gearshape")
         }
