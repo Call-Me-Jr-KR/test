@@ -240,6 +240,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
   var userPaused = false;
   var isBackground = false;
+  var bgEnteredAt = 0;
   var desiredSpeed = 1.0;
   var targetVideoId = '';
   var endedSentForId = '';
@@ -421,14 +422,19 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     v.addEventListener('playing', function() {
       wireMediaSession();
       applyKongMediaHandlers();
+      try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
     });
 
     v.addEventListener('pause', function() {
-      // If iOS WebKit synthetically paused <video> during lock screen while user did NOT pause, resume immediately!
-      if (!userPaused && !v.ended && !isAdPlaying()) {
+      // Only auto-resume iOS WebKit's synthetic pause during the brief (~2.2s) lock-screen transition window!
+      // Outside that window, respect Lock Screen / AirPods / CarPlay pauses immediately.
+      var inLockTransition = isBackground && (Date.now() - bgEnteredAt) < 2200;
+      if (!userPaused && inLockTransition && !v.ended && !isAdPlaying()) {
         setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 90);
         setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 300);
         setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 700);
+      } else if (userPaused) {
+        try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; } catch (e) {}
       }
     });
 
@@ -530,10 +536,12 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         try { v.playbackRate = desiredSpeed; } catch (e) {}
         try { v.play(); } catch (e) {}
       }
+      try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
     } else if (cmd === 'pause') {
       userPaused = true;
       if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (e) {} }
       if (v) { try { v.pause(); } catch (e) {} }
+      try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; } catch (e) {}
     }
   };
 
@@ -562,23 +570,53 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
   window.__kongSetBackground = function(bg) {
     isBackground = !!bg;
-    if (isBackground && !userPaused) {
-      var v = getVideo();
-      if (v && v.paused && !v.ended) {
-        try { v.play(); } catch (e) {}
+    if (isBackground) {
+      bgEnteredAt = Date.now();
+      if (!userPaused) {
+        var v = getVideo();
+        if (v && v.paused && !v.ended) {
+          try { v.play(); } catch (e) {}
+        }
       }
     }
   };
 
   // 5. Lock navigator.mediaSession so Lock Screen & Control Center ALWAYS show Prev/Next Track (NEVER -10s/+10s!)
+  //    AND execute play/pause SYNCHRONOUSLY inside WebKit's blessed remote-command handler!
   var origSetActionHandler = null;
   function applyKongMediaHandlers() {
     if (!origSetActionHandler) return;
     try {
-      origSetActionHandler('play', function() { post({ type: 'remote', cmd: 'play' }); });
-      origSetActionHandler('pause', function() { post({ type: 'remote', cmd: 'pause' }); });
-      origSetActionHandler('nexttrack', function() { post({ type: 'remote', cmd: 'next' }); });
-      origSetActionHandler('previoustrack', function() { post({ type: 'remote', cmd: 'prev' }); });
+      origSetActionHandler('play', function() {
+        userPaused = false;
+        dismissConsentAndUnmute();
+        var mp = getPlayer();
+        var v = getVideo();
+        if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (e) {} }
+        if (v) {
+          try { v.playbackRate = desiredSpeed; } catch (e) {}
+          try { v.play(); } catch (e) {}
+        }
+        try { navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
+        post({ type: 'remote', cmd: 'playing_sync' });
+      });
+      origSetActionHandler('pause', function() {
+        userPaused = true;
+        var mp = getPlayer();
+        var v = getVideo();
+        if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (e) {} }
+        if (v) { try { v.pause(); } catch (e) {} }
+        try { navigator.mediaSession.playbackState = 'paused'; } catch (e) {}
+        post({ type: 'remote', cmd: 'paused_sync' });
+      });
+      origSetActionHandler('nexttrack', function() {
+        userPaused = false;
+        post({ type: 'remote', cmd: 'next' });
+      });
+      origSetActionHandler('previoustrack', function() {
+        userPaused = false;
+        post({ type: 'remote', cmd: 'prev' });
+      });
       origSetActionHandler('seekto', function(details) {
         if (details && isFinite(details.seekTime)) {
           window.__kongSeek(details.seekTime);

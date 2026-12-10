@@ -138,6 +138,18 @@ final class PlayerController: ObservableObject {
             switch cmd {
             case "play": self.play()
             case "pause": self.pause()
+            case "playing_sync":
+                self.userExplicitlyPaused = false
+                self.isPlaying = true
+                AudioSessionManager.shared.activateSession()
+                self.publishNowPlaying()
+            case "paused_sync":
+                self.userExplicitlyPaused = true
+                self.isPlaying = false
+                self.endWatchdogTask?.cancel()
+                self.bgResumeTask?.cancel()
+                AudioSessionManager.shared.stopKeepAlive()
+                self.publishNowPlaying()
             case "next": self.playNext()
             case "prev": self.playPrevious()
             default: break
@@ -359,9 +371,11 @@ final class PlayerController: ObservableObject {
             return
         }
         userExplicitlyPaused = false
-        AudioSessionManager.shared.activateSession()
+        AudioSessionManager.shared.stopKeepAlive()
         if isAppInBackground {
-            AudioSessionManager.shared.startKeepAlive()
+            AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: false)
+        } else {
+            AudioSessionManager.shared.activateSession()
         }
         engine.play()
         isPlaying = true

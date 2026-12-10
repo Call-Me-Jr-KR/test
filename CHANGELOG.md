@@ -1,5 +1,13 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.0.4 (2026-12-10) — Fix Lock Screen Play / Pause Responsiveness
+- **แก้ปัญหากดปุ่มเล่น / หยุดเล่นไม่ได้ตอนล็อกหน้าจอ (`YouTubeWebEngine.swift`, `PlayerController.swift`, `AudioSessionManager.swift`)**:
+  - สั่ง `playVideo()/v.play()` และ `pauseVideo()/v.pause()` พร้อมอัปเดต `userPaused` และ `navigator.mediaSession.playbackState` **แบบ Synchronous ทันทีภายใน MediaSession Handler** (ไม่รอ round-trip ผ่าน Swift ซึ่งสูญเสีย remote-command activation token ตอนล็อกหน้าจอ)
+  - จำกัดขอบเขตการกู้ pause อัตโนมัติไว้เฉพาะช่วงรอยต่อล็อกหน้าจอ 2.2 วินาทีแรกเท่านั้น เพื่อไม่ให้ไปขัดขวางการกดหยุดจากหน้าจอล็อก/หูฟัง/CarPlay
+  - ยกเลิกการเปิด `silentPlayer` ใน `play()` / `playCommand` / `togglePlayPauseCommand` เพื่อให้ `WKWebView` ได้รับสิทธิ์เสียงทันทีเมื่อกดเล่นต่อจากหน้าจอล็อกโดยไม่โดนแย่ง Audio Focus
+
+---
+
 ## v3.0.3 (2026-12-10) — Lock Screen Previous / Next Track Buttons (Replace -10s / +10s)
 - **เปลี่ยนปุ่มหน้าจอล็อกและ Control Center จาก `-10 วิ` / `+10 วิ` เป็นปุ่ม `เพลงก่อนหน้า (⏮)` / `เพลงถัดไป (⏭)` (`YouTubeWebEngine.swift`, `PlayerController.swift`)**:
   - ดักล็อก `navigator.mediaSession.setActionHandler` ตั้งแต่ก่อนโหลด `base.js` ของ YouTube เพื่อป้องกัน YouTube เขียนทับเปิด `seekforward`/`seekbackward` (-10s/+10s) กลับขึ้นมาใหม่ และบังคับใช้ `previoustrack` / `nexttrack` ส่งตรงเข้าคิวเพลงของ `PlayerController`

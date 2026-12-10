@@ -182,7 +182,7 @@ final class AudioSessionManager {
 
         c.playCommand.addTarget { [weak self] _ in
             runMain {
-                self?.beginTransitionBackgroundTask(useSilentKeepAlive: UIApplication.shared.applicationState != .active)
+                self?.beginTransitionBackgroundTask(useSilentKeepAlive: false)
                 self?.onPlay?()
             }
             return .success
@@ -193,7 +193,7 @@ final class AudioSessionManager {
         }
         c.togglePlayPauseCommand.addTarget { [weak self] _ in
             runMain {
-                self?.beginTransitionBackgroundTask(useSilentKeepAlive: UIApplication.shared.applicationState != .active)
+                self?.beginTransitionBackgroundTask(useSilentKeepAlive: false)
                 self?.onTogglePlayPause?()
             }
             return .success
