@@ -3,6 +3,7 @@ import Foundation
 enum YouTubeSearchService {
     private static let searchURL = URL(string: "https://www.youtube.com/youtubei/v1/search?prettyPrint=false")!
     private static let nextURL = URL(string: "https://www.youtube.com/youtubei/v1/next?prettyPrint=false")!
+    private static let browseURL = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")!
     private static let webUA =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
 
@@ -103,6 +104,7 @@ enum YouTubeSearchService {
     }
 
     static func fetchPlaylistTracks(playlistId: String, initialVideoId: String? = nil) async -> (title: String, tracks: [VideoTrack]) {
+        let authHeaders = await YouTubeAuthService.shared.buildAuthHeaders()
         var body: [String: Any] = [
             "playlistId": playlistId,
             "context": ["client": ["clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "th", "gl": "TH"]]
@@ -110,14 +112,80 @@ enum YouTubeSearchService {
         if let vid = initialVideoId, isValidVideoId(vid) {
             body["videoId"] = vid
         }
-        guard let root = try? await postJSON(url: nextURL, body: body) else {
-            return ("YouTube Playlist", [])
-        }
         var title = "YouTube Playlist"
         var tracks: [VideoTrack] = []
         var seen = Set<String>()
-        collectPlaylistVideos(from: root, title: &title, tracks: &tracks, seen: &seen)
+        if let root = try? await postJSON(url: nextURL, body: body, extraHeaders: authHeaders) {
+            collectPlaylistVideos(from: root, title: &title, tracks: &tracks, seen: &seen)
+        }
+        // Fallback to Innertube /browse VL<playlistId> (supports private playlists, Liked Videos "LL", Watch Later "WL")
+        if tracks.isEmpty {
+            let browseId = playlistId.hasPrefix("VL") ? playlistId : "VL\(playlistId)"
+            let bBody: [String: Any] = [
+                "browseId": browseId,
+                "context": ["client": ["clientName": "WEB", "clientVersion": "2.20250101.00.00", "hl": "th", "gl": "TH"]]
+            ]
+            if let root = try? await postJSON(url: browseURL, body: bBody, extraHeaders: authHeaders) {
+                collectVideos(from: root, into: &tracks, seen: &seen)
+                tracks = tracks.filter { !$0.isPlaylist }
+            }
+        }
         return (title, tracks)
+    }
+
+    // MARK: - Authenticated Personalized Feeds (Home / History / Liked / Library)
+
+    /// Fetches personalized YouTube feeds using the user's logged-in Google/YouTube session:
+    /// - "FEwhat_to_watch": Personalized Home recommendations
+    /// - "FEhistory": Cross-device YouTube watch/listen history
+    /// - "VLLL": Liked videos & songs
+    /// - "FElibrary": User's YouTube playlists & library
+    static func fetchBrowseFeed(browseId: String) async throws -> [VideoTrack] {
+        guard let authHeaders = await YouTubeAuthService.shared.buildAuthHeaders() else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        let body: [String: Any] = [
+            "browseId": browseId,
+            "context": [
+                "client": [
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250101.00.00",
+                    "hl": "th",
+                    "gl": "TH"
+                ]
+            ]
+        ]
+        let root = try await postJSON(url: browseURL, body: body, extraHeaders: authHeaders)
+        var out: [VideoTrack] = []
+        var seen = Set<String>()
+        collectVideos(from: root, into: &out, seen: &seen)
+        if browseId == "FElibrary" {
+            // Put user's playlists first in Library tab
+            let playlists = out.filter { $0.isPlaylist }
+            let videos = out.filter { !$0.isPlaylist }
+            return playlists + videos
+        }
+        return out
+    }
+
+    /// Guest fallback "For You" feed built from the user's local listening history
+    static func fetchLocalPersonalizedFeed(recentTracks: [VideoTrack]) async -> [VideoTrack] {
+        let seeds = Array(recentTracks.filter { !$0.isPlaylist }.prefix(3))
+        guard !seeds.isEmpty else {
+            let year = Calendar.current.component(.year, from: Date())
+            return (try? await search(query: "เพลงไทย ฮิต ใหม่ล่าสุด \(year)")) ?? []
+        }
+        var out: [VideoTrack] = []
+        var seen = Set(seeds.map(\.id))
+        for seed in seeds {
+            let related = await fetchRelated(videoId: seed.id)
+            for item in related where !seen.contains(item.id) {
+                seen.insert(item.id)
+                out.append(item)
+            }
+            if out.count >= 25 { break }
+        }
+        return out
     }
 
     // MARK: - SponsorBlock Segments
@@ -167,13 +235,18 @@ enum YouTubeSearchService {
 
     // MARK: - HTTP & Recursive JSON Parsing
 
-    private static func postJSON(url: URL, body: [String: Any]) async throws -> Any {
+    private static func postJSON(url: URL, body: [String: Any], extraHeaders: [String: String]? = nil) async throws -> Any {
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 12
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue(webUA, forHTTPHeaderField: "User-Agent")
         req.setValue("th-TH,th;q=0.9,en-US;q=0.8", forHTTPHeaderField: "Accept-Language")
+        if let extraHeaders {
+            for (k, v) in extraHeaders {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+        }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
@@ -185,10 +258,14 @@ enum YouTubeSearchService {
     private static func collectVideos(from node: Any, into out: inout [VideoTrack], seen: inout Set<String>) {
         if let dict = node as? [String: Any] {
             if dict["adSlotRenderer"] != nil || dict["promotedSparklesWebRenderer"] != nil ||
-                dict["promotedVideoRenderer"] != nil || dict["inFeedAdLayoutRenderer"] != nil {
+                dict["promotedVideoRenderer"] != nil || dict["inFeedAdLayoutRenderer"] != nil ||
+                dict["reelItemRenderer"] != nil || dict["shortsLockupViewModel"] != nil {
                 return
             }
-            if let vr = (dict["videoRenderer"] as? [String: Any]) ?? (dict["compactVideoRenderer"] as? [String: Any]),
+            if let vr = (dict["videoRenderer"] as? [String: Any])
+                ?? (dict["compactVideoRenderer"] as? [String: Any])
+                ?? (dict["gridVideoRenderer"] as? [String: Any])
+                ?? (dict["playlistVideoRenderer"] as? [String: Any]),
                let vid = vr["videoId"] as? String, isValidVideoId(vid), !seen.contains(vid),
                let title = extractText(vr["title"]), !title.isEmpty {
                 let channel = extractText(vr["ownerText"]) ?? extractText(vr["longBylineText"]) ?? extractText(vr["shortBylineText"]) ?? ""
@@ -200,11 +277,13 @@ enum YouTubeSearchService {
                 out.append(VideoTrack(id: vid, title: title, channel: channel, durationText: isLive ? "LIVE" : dur, isLive: isLive, thumbnailUrl: thumb))
                 return
             }
-            if let pr = (dict["playlistRenderer"] as? [String: Any]) ?? (dict["radioRenderer"] as? [String: Any]),
+            if let pr = (dict["playlistRenderer"] as? [String: Any])
+                ?? (dict["gridPlaylistRenderer"] as? [String: Any])
+                ?? (dict["radioRenderer"] as? [String: Any]),
                let pid = pr["playlistId"] as? String, !pid.isEmpty, !seen.contains("pl_\(pid)"),
                let title = extractText(pr["title"]), !title.isEmpty {
-                let ch = extractText(pr["shortBylineText"]) ?? "YouTube Playlist"
-                let thumb = extractThumb(pr["thumbnail"]) ?? ""
+                let ch = extractText(pr["shortBylineText"]) ?? extractText(pr["longBylineText"]) ?? "YouTube Playlist"
+                let thumb = extractThumb(pr["thumbnail"]) ?? extractThumb((pr["thumbnails"] as? [[String: Any]])?.first) ?? ""
                 seen.insert("pl_\(pid)")
                 out.append(VideoTrack(id: "pl_\(pid)", title: title, channel: ch, durationText: "Playlist", isLive: false, thumbnailUrl: thumb, playlistId: pid))
                 return

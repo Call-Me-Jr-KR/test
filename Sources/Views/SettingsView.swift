@@ -3,15 +3,23 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var player: PlayerController
     @ObservedObject var settings: AppSettings
+    @ObservedObject var auth: YouTubeAuthService
+    @State private var showSignOutConfirm = false
 
     private let bgDark = Color(red: 14/255, green: 14/255, blue: 16/255)
     private let bgCard = Color(red: 24/255, green: 24/255, blue: 28/255)
     private let bgBtn = Color(red: 38/255, green: 38/255, blue: 42/255)
     private let border = Color(red: 46/255, green: 46/255, blue: 52/255)
     private let crimson = Color(red: 249/255, green: 36/255, blue: 60/255)
+    private let emeraldBg = Color(red: 20/255, green: 52/255, blue: 32/255)
     private let emeraldFg = Color(red: 74/255, green: 222/255, blue: 128/255)
     private let amberFg = Color(red: 251/255, green: 191/255, blue: 36/255)
     private let textMuted = Color(red: 165/255, green: 165/255, blue: 170/255)
+
+    private var appVersionText: String {
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "3.1.0"
+        return "KONG_TUBE v\(ver)"
+    }
 
     var body: some View {
         ScrollView {
@@ -19,6 +27,112 @@ struct SettingsView: View {
                 Text("ตั้งค่า")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundColor(.white)
+
+                // 0. Google / YouTube Account
+                groupBox(title: "บัญชี Google / YouTube") {
+                    if auth.isSignedIn {
+                        VStack(spacing: 12) {
+                            HStack(spacing: 12) {
+                                if let url = URL(string: auth.accountAvatarUrl), !auth.accountAvatarUrl.isEmpty {
+                                    AsyncImage(url: url) { phase in
+                                        if case .success(let img) = phase {
+                                            img.resizable().scaledToFill()
+                                        } else {
+                                            badge("person.crop.circle.fill", color: emeraldFg)
+                                        }
+                                    }
+                                    .frame(width: 44, height: 44)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(emeraldFg, lineWidth: 1.5))
+                                } else {
+                                    Image(systemName: "person.crop.circle.fill")
+                                        .font(.system(size: 38))
+                                        .foregroundColor(emeraldFg)
+                                }
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(auth.accountName.isEmpty ? "บัญชี YouTube" : auth.accountName)
+                                            .font(.system(size: 14.5, weight: .bold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Text("เชื่อมต่อแล้ว")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 2)
+                                            .background(emeraldBg)
+                                            .foregroundColor(emeraldFg)
+                                            .clipShape(Capsule())
+                                    }
+                                    Text(auth.accountHandle.isEmpty ? "ดึงฟีดส่วนตัว ประวัติ และเพลย์ลิสต์อัตโนมัติ" : auth.accountHandle)
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(textMuted)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                            }
+
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task {
+                                        await auth.refreshAuthState()
+                                        player.showToast("อัปเดตสถานะบัญชีแล้ว")
+                                    }
+                                } label: {
+                                    Label("อัปเดตสถานะ", systemImage: "arrow.clockwise")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(bgBtn)
+                                        .foregroundColor(.white)
+                                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                                }
+
+                                Button {
+                                    showSignOutConfirm = true
+                                } label: {
+                                    Label("ออกจากระบบ", systemImage: "rectangle.portrait.and.arrow.right")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 9)
+                                        .background(crimson.opacity(0.18))
+                                        .foregroundColor(crimson)
+                                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                                }
+                            }
+                        }
+                        .padding(12)
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 10) {
+                                badge("person.crop.circle.badge.plus", color: crimson)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("เข้าสู่ระบบบัญชี Google / YouTube")
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.white)
+                                    Text("ดึงเพลงและวิดีโอที่ฟังประจำ ประวัติการดู และเพลย์ลิสต์ส่วนตัวมาแสดงหน้าแรก")
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(textMuted)
+                                }
+                            }
+                            Button {
+                                auth.showLoginSheet = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.right.circle.fill")
+                                    Text("เข้าสู่ระบบด้วยบัญชี Google")
+                                }
+                                .font(.system(size: 13.5, weight: .bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(crimson)
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                        .padding(12)
+                    }
+                }
 
                 // 1. Playback
                 groupBox(title: "การฟังเพลงและวิดีโอ") {
@@ -144,7 +258,7 @@ struct SettingsView: View {
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundColor(textMuted)
                         Spacer()
-                        Text("KONG_TUBE v3.0 (Clean Engine)")
+                        Text(appVersionText)
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(.white)
                     }
@@ -154,6 +268,15 @@ struct SettingsView: View {
             .padding(14)
         }
         .background(bgDark)
+        .confirmationDialog("ออกจากระบบบัญชี Google / YouTube?", isPresented: $showSignOutConfirm, titleVisibility: .visible) {
+            Button("ออกจากระบบ", role: .destructive) {
+                Task {
+                    await auth.signOut()
+                    player.showToast("ออกจากระบบเรียบร้อยแล้ว")
+                }
+            }
+            Button("ยกเลิก", role: .cancel) {}
+        }
     }
 
     private func groupBox<C: View>(title: String, @ViewBuilder content: () -> C) -> some View {

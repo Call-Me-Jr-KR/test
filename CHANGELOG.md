@@ -1,5 +1,15 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.1.0 (2026-12-10) — Google / YouTube Account Login & Personalized Home Feed
+- **เพิ่มระบบล็อกอินบัญชี Google / YouTube ในแอป (`YouTubeAuthService.swift`, `GoogleLoginSheet.swift`)**:
+  - เปิดหน้าต่างล็อกอิน Google ด้วย Mobile Safari UA แชร์ `WKWebsiteDataStore.default()` ร่วมกับตัวเล่นเพลงอัตโนมัติ (Cookie เก็บในเครื่อง 100%, กดออกจากระบบได้ทุกเมื่อ)
+  - อ่าน Cookie session (`SAPISID`/`__Secure-3PAPISID`) คำนวณ `SAPISIDHASH` (CryptoKit SHA1) เพื่อดึงชื่อบัญชี/รูปโปรไฟล์ และแชร์สิทธิ์เล่นวิดีโอ/เพลย์ลิสต์ส่วนตัว
+- **ดึงฟีดส่วนตัวจากบัญชี YouTube มาแสดงหน้าแรก (`YouTubeSearchService.swift`, `Models.swift`, `HomeView.swift`, `MainTabView.swift`, `SettingsView.swift`)**:
+  - เพิ่มหมวด **`สำหรับคุณ`** (`FEwhat_to_watch` ฟีดแนะนำตามที่คุณดู/ฟังประจำ), **`ประวัติ YouTube`** (`FEhistory`), **`ที่ถูกใจ`** (`VLLL`) และ **`เพลย์ลิสต์ YouTube`** (`FElibrary` พร้อมรองรับเพลย์ลิสต์ส่วนตัว)
+  - ตอนยังไม่ล็อกอินมีฟีด **`สำหรับคุณ`** ที่แนะนำจากประวัติที่ฟังในเครื่อง พร้อมปุ่มเข้าสู่ระบบบนแถบบนและหน้าตั้งค่า
+
+---
+
 ## v3.0.5 (2026-12-10) — Fix Play/Stop Stuttering & Stuck "กำลังโหลดสตรีม..."
 - **แก้สถานะค้าง `"กำลังโหลดสตรีม..."` หลังเปลี่ยนเพลงแบบ SPA (`YouTubeWebEngine.swift`, `PlayerController.swift`)**:
   - เปลี่ยน `currentUrlVideoId()` ให้อ่าน `video_id` สดจาก `#movie_player.getVideoData()` ก่อน URL (เพราะ `mp.loadVideoById()` ไม่เปลี่ยน `location.href` ทำให้ Telemetry ของเพลงใหม่ถูกตัดทิ้งทั้งหมด ส่งผลให้ `duration` ค้างที่ `0` และ `silentPlayer` ไม่ยอมหยุด)

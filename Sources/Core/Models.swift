@@ -45,20 +45,42 @@ struct VideoTrack: Identifiable, Codable, Equatable {
 }
 
 struct MusicCategory: Identifiable, Equatable {
+    enum FeedSource: Equatable {
+        case forYou
+        case ytHistory
+        case ytLiked
+        case ytLibrary
+        case search(String)
+    }
+
     let id: String
     let title: String
     let icon: String
-    let query: String
+    let source: FeedSource
+
+    static let forYouCategory = MusicCategory(id: "for_you", title: "สำหรับคุณ", icon: "sparkles", source: .forYou)
+    static let ytHistoryCategory = MusicCategory(id: "yt_history", title: "ประวัติ YouTube", icon: "clock.arrow.circlepath", source: .ytHistory)
+    static let ytLikedCategory = MusicCategory(id: "yt_liked", title: "ที่ถูกใจ", icon: "heart.fill", source: .ytLiked)
+    static let ytLibraryCategory = MusicCategory(id: "yt_library", title: "เพลย์ลิสต์ YouTube", icon: "music.note.list", source: .ytLibrary)
+
+    static func categories(signedIn: Bool) -> [MusicCategory] {
+        var list: [MusicCategory] = [forYouCategory]
+        if signedIn {
+            list.append(contentsOf: [ytHistoryCategory, ytLikedCategory, ytLibraryCategory])
+        }
+        list.append(contentsOf: presets)
+        return list
+    }
 
     static var presets: [MusicCategory] {
         let year = Calendar.current.component(.year, from: Date())
         return [
-            MusicCategory(id: "thai", title: "เพลงไทยฮิต", icon: "flame.fill", query: "เพลงไทย ฮิต ใหม่ล่าสุด \(year)"),
-            MusicCategory(id: "pop", title: "สากลฮิต", icon: "globe", query: "top pop hits music \(year)"),
-            MusicCategory(id: "lofi", title: "Lo-Fi / ชิล", icon: "headphones", query: "lofi hip hop chill beats"),
-            MusicCategory(id: "kpop", title: "K-Pop", icon: "sparkles", query: "kpop hits playlist \(year)"),
-            MusicCategory(id: "hiphop", title: "Hip-Hop", icon: "music.mic", query: "thai hip hop rap music"),
-            MusicCategory(id: "edm", title: "EDM / ขับรถ", icon: "car.fill", query: "edm car music bass boosted mix")
+            MusicCategory(id: "thai", title: "เพลงไทยฮิต", icon: "flame.fill", source: .search("เพลงไทย ฮิต ใหม่ล่าสุด \(year)")),
+            MusicCategory(id: "pop", title: "สากลฮิต", icon: "globe", source: .search("top pop hits music \(year)")),
+            MusicCategory(id: "lofi", title: "Lo-Fi / ชิล", icon: "headphones", source: .search("lofi hip hop chill beats")),
+            MusicCategory(id: "kpop", title: "K-Pop", icon: "music.note", source: .search("kpop hits playlist \(year)")),
+            MusicCategory(id: "hiphop", title: "Hip-Hop", icon: "music.mic", source: .search("thai hip hop rap music")),
+            MusicCategory(id: "edm", title: "EDM / ขับรถ", icon: "car.fill", source: .search("edm car music bass boosted mix"))
         ]
     }
 }

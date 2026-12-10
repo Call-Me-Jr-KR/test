@@ -11,6 +11,7 @@ struct MainTabView: View {
     @ObservedObject var player: PlayerController
     @ObservedObject var library: LibraryStore
     @ObservedObject var settings: AppSettings
+    @ObservedObject private var auth = YouTubeAuthService.shared
 
     @State private var activeTab: AppTab = .home
 
@@ -41,7 +42,7 @@ struct MainTabView: View {
                 topBar
 
                 ZStack {
-                    HomeView(player: player, library: library, settings: settings)
+                    HomeView(player: player, library: library, settings: settings, auth: auth)
                         .opacity(activeTab == .home ? 1 : 0)
                         .allowsHitTesting(activeTab == .home)
 
@@ -53,7 +54,7 @@ struct MainTabView: View {
                         .opacity(activeTab == .queue ? 1 : 0)
                         .allowsHitTesting(activeTab == .queue)
 
-                    SettingsView(player: player, settings: settings)
+                    SettingsView(player: player, settings: settings, auth: auth)
                         .opacity(activeTab == .settings ? 1 : 0)
                         .allowsHitTesting(activeTab == .settings)
                 }
@@ -93,6 +94,12 @@ struct MainTabView: View {
         .sheet(isPresented: $player.showPlayerSheet) {
             PlayerSheetView(player: player, library: library, settings: settings)
         }
+        .sheet(isPresented: $auth.showLoginSheet) {
+            GoogleLoginSheet(auth: auth, player: player)
+        }
+        .onAppear {
+            Task { await auth.refreshAuthState() }
+        }
     }
 
     // MARK: - Top Brand Header
@@ -113,6 +120,55 @@ struct MainTabView: View {
             }
 
             Spacer()
+
+            Button {
+                if auth.isSignedIn {
+                    activeTab = .settings
+                } else {
+                    auth.showLoginSheet = true
+                }
+            } label: {
+                if auth.isSignedIn {
+                    ZStack(alignment: .bottomTrailing) {
+                        if let url = URL(string: auth.accountAvatarUrl), !auth.accountAvatarUrl.isEmpty {
+                            AsyncImage(url: url) { phase in
+                                if case .success(let img) = phase {
+                                    img.resizable().scaledToFill()
+                                } else {
+                                    Image(systemName: "person.crop.circle.fill")
+                                        .font(.system(size: 24))
+                                        .foregroundColor(emeraldFg)
+                                }
+                            }
+                            .frame(width: 30, height: 30)
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(emeraldFg, lineWidth: 1.5))
+                        } else {
+                            Image(systemName: "person.crop.circle.fill")
+                                .font(.system(size: 24))
+                                .foregroundColor(emeraldFg)
+                                .frame(width: 30, height: 30)
+                        }
+                        Circle()
+                            .fill(emeraldFg)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(bgDark, lineWidth: 1.5))
+                    }
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.crop.circle.badge.plus")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("เข้าสู่ระบบ")
+                            .font(.system(size: 11.5, weight: .bold))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(bgChip)
+                    .foregroundColor(.white)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(border, lineWidth: 0.8))
+                }
+            }
 
             Button {
                 settings.audioOnlyMode.toggle()

@@ -4,11 +4,12 @@ struct HomeView: View {
     @ObservedObject var player: PlayerController
     @ObservedObject var library: LibraryStore
     @ObservedObject var settings: AppSettings
+    @ObservedObject var auth: YouTubeAuthService
 
     @State private var searchText = ""
     @State private var activeQuery = ""
     @State private var isSearchMode = false
-    @State private var selectedCategory = MusicCategory.presets[0]
+    @State private var selectedCategory = MusicCategory.forYouCategory
     @State private var tracks: [VideoTrack] = []
     @State private var suggestions: [String] = []
     @State private var isLoadingFeed = false
@@ -16,6 +17,7 @@ struct HomeView: View {
     @State private var searchTask: Task<Void, Never>?
     @State private var sugTask: Task<Void, Never>?
     @State private var showClearHistoryConfirm = false
+    @State private var hideLoginPromo = false
     @FocusState private var searchFocused: Bool
 
     private let bgDark = Color(red: 14/255, green: 14/255, blue: 16/255)
@@ -24,6 +26,8 @@ struct HomeView: View {
     private let border = Color(red: 46/255, green: 46/255, blue: 52/255)
     private let crimson = Color(red: 249/255, green: 36/255, blue: 60/255)
     private let crimsonBg = Color(red: 56/255, green: 20/255, blue: 25/255)
+    private let emeraldBg = Color(red: 20/255, green: 52/255, blue: 32/255)
+    private let emeraldFg = Color(red: 74/255, green: 222/255, blue: 128/255)
     private let textMuted = Color(red: 165/255, green: 165/255, blue: 170/255)
 
     var body: some View {
@@ -34,15 +38,28 @@ struct HomeView: View {
             ZStack(alignment: .top) {
                 ScrollView {
                     LazyVStack(spacing: 12) {
+                        if !isSearchMode && !auth.isSignedIn && !hideLoginPromo && selectedCategory.source == .forYou {
+                            loginPromoCard
+                        }
+
                         if !isSearchMode && !library.recentTracks.isEmpty {
                             recentSection
                         }
 
-                        HStack {
-                            Text(isSearchMode ? "ผลค้นหา: \"\(activeQuery)\"" : selectedCategory.title)
+                        HStack(spacing: 6) {
+                            Text(feedSectionTitle)
                                 .font(.system(size: 14.5, weight: .bold))
                                 .foregroundColor(.white)
                                 .lineLimit(1)
+                            if !isSearchMode && auth.isSignedIn && isPersonalizedCategory(selectedCategory) {
+                                Text("YouTube ของคุณ")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(emeraldBg)
+                                    .foregroundColor(emeraldFg)
+                                    .clipShape(Capsule())
+                            }
                             Spacer()
                             if isLoadingFeed {
                                 ProgressView().tint(crimson).scaleEffect(0.8)
@@ -68,7 +85,7 @@ struct HomeView: View {
                                     .foregroundColor(textMuted)
                                     .multilineTextAlignment(.center)
                                 Button("ลองใหม่") {
-                                    loadFeed(query: isSearchMode ? activeQuery : selectedCategory.query)
+                                    reloadCurrentFeed()
                                 }
                                 .font(.system(size: 13, weight: .bold))
                                 .padding(.horizontal, 18)
@@ -91,7 +108,7 @@ struct HomeView: View {
                 }
                 .scrollDismissesKeyboard(.immediately)
                 .refreshable {
-                    await fetchFeedAsync(query: isSearchMode ? activeQuery : selectedCategory.query)
+                    await fetchCurrentFeedAsync()
                 }
 
                 // Autocomplete dropdown
@@ -132,7 +149,19 @@ struct HomeView: View {
         .background(bgDark)
         .onAppear {
             if tracks.isEmpty {
-                loadFeed(query: selectedCategory.query)
+                reloadCurrentFeed()
+            }
+        }
+        .onChange(of: auth.isSignedIn) { signedIn in
+            if signedIn {
+                selectedCategory = MusicCategory.forYouCategory
+                isSearchMode = false
+                reloadCurrentFeed()
+            } else {
+                if selectedCategory.source == .ytHistory || selectedCategory.source == .ytLiked || selectedCategory.source == .ytLibrary {
+                    selectedCategory = MusicCategory.forYouCategory
+                }
+                reloadCurrentFeed()
             }
         }
         .confirmationDialog("ล้างประวัติการฟังทั้งหมด?", isPresented: $showClearHistoryConfirm, titleVisibility: .visible) {
@@ -160,7 +189,7 @@ struct HomeView: View {
                             isSearchMode = false
                             activeQuery = ""
                             suggestions = []
-                            loadFeed(query: selectedCategory.query)
+                            reloadCurrentFeed()
                             return
                         }
                         if searchFocused { fetchSuggestions(val) }
@@ -177,7 +206,7 @@ struct HomeView: View {
                         suggestions = []
                         if isSearchMode {
                             isSearchMode = false
-                            loadFeed(query: selectedCategory.query)
+                            reloadCurrentFeed()
                         }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
@@ -209,9 +238,10 @@ struct HomeView: View {
     }
 
     private var categoryBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let items = MusicCategory.categories(signedIn: auth.isSignedIn)
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
-                ForEach(MusicCategory.presets) { cat in
+                ForEach(items) { cat in
                     let active = !isSearchMode && selectedCategory.id == cat.id
                     Button {
                         selectedCategory = cat
@@ -219,7 +249,7 @@ struct HomeView: View {
                         searchText = ""
                         suggestions = []
                         searchFocused = false
-                        loadFeed(query: cat.query)
+                        reloadCurrentFeed()
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: cat.icon).font(.system(size: 11, weight: .semibold))
@@ -238,6 +268,56 @@ struct HomeView: View {
         }
         .overlay(alignment: .bottom) {
             Rectangle().fill(border).frame(height: 0.7)
+        }
+    }
+
+    private var loginPromoCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "person.crop.circle.badge.checkmark")
+                .font(.system(size: 24))
+                .foregroundColor(crimson)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("ซิงค์เพลงที่ฟังประจำจาก YouTube")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.white)
+                Text("เข้าสู่ระบบบัญชี Google เพื่อดึงหน้าแรก ประวัติ และเพลย์ลิสต์ของคุณ")
+                    .font(.system(size: 11))
+                    .foregroundColor(textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button("เข้าสู่ระบบ") {
+                auth.showLoginSheet = true
+            }
+            .font(.system(size: 11.5, weight: .bold))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(crimson)
+            .foregroundColor(.white)
+            .clipShape(Capsule())
+
+            Button { hideLoginPromo = true } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(textMuted)
+                    .padding(4)
+            }
+        }
+        .padding(11)
+        .background(bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(crimson.opacity(0.4), lineWidth: 0.9))
+    }
+
+    private var feedSectionTitle: String {
+        if isSearchMode { return "ผลค้นหา: \"\(activeQuery)\"" }
+        return selectedCategory.title
+    }
+
+    private func isPersonalizedCategory(_ cat: MusicCategory) -> Bool {
+        switch cat.source {
+        case .forYou, .ytHistory, .ytLiked, .ytLibrary: return true
+        case .search: return false
         }
     }
 
@@ -387,7 +467,7 @@ struct HomeView: View {
         }
         isSearchMode = true
         activeQuery = trimmed
-        loadFeed(query: trimmed)
+        reloadCurrentFeed()
     }
 
     private func fetchSuggestions(_ text: String) {
@@ -404,18 +484,44 @@ struct HomeView: View {
         }
     }
 
-    private func loadFeed(query: String) {
+    private func reloadCurrentFeed() {
         searchTask?.cancel()
-        searchTask = Task { await fetchFeedAsync(query: query) }
+        searchTask = Task { await fetchCurrentFeedAsync() }
     }
 
-    private func fetchFeedAsync(query: String) async {
+    private func fetchCurrentFeedAsync() async {
         isLoadingFeed = true
         errorMsg = nil
         do {
-            let res = try await YouTubeSearchService.search(query: query)
+            let res: [VideoTrack]
+            if isSearchMode {
+                res = try await YouTubeSearchService.search(query: activeQuery)
+            } else {
+                switch selectedCategory.source {
+                case .forYou:
+                    if auth.isSignedIn {
+                        let feed = try await YouTubeSearchService.fetchBrowseFeed(browseId: "FEwhat_to_watch")
+                        res = feed.isEmpty
+                            ? await YouTubeSearchService.fetchLocalPersonalizedFeed(recentTracks: library.recentTracks)
+                            : feed
+                    } else {
+                        res = await YouTubeSearchService.fetchLocalPersonalizedFeed(recentTracks: library.recentTracks)
+                    }
+                case .ytHistory:
+                    res = try await YouTubeSearchService.fetchBrowseFeed(browseId: "FEhistory")
+                case .ytLiked:
+                    res = try await YouTubeSearchService.fetchBrowseFeed(browseId: "VLLL")
+                case .ytLibrary:
+                    res = try await YouTubeSearchService.fetchBrowseFeed(browseId: "FElibrary")
+                case .search(let q):
+                    res = try await YouTubeSearchService.search(query: q)
+                }
+            }
             guard !Task.isCancelled else { return }
             tracks = res
+            if res.isEmpty && auth.isSignedIn && isPersonalizedCategory(selectedCategory) {
+                errorMsg = "ยังไม่พบรายการในหมวดนี้ ลองรีเฟรชหรือเข้าสู่ระบบใหม่อีกครั้ง"
+            }
         } catch {
             guard !Task.isCancelled else { return }
             errorMsg = "ไม่สามารถโหลดข้อมูลจาก YouTube ได้ โปรดตรวจสอบอินเทอร์เน็ต"
