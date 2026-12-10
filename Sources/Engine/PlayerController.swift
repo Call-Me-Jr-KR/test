@@ -89,21 +89,18 @@ final class PlayerController: ObservableObject {
             if playing {
                 self.isLoading = false
                 self.isInTrackTransition = false
+                // Always stop silent keep-alive as soon as WKWebView audio is actively playing
+                // so main-process AVAudioPlayer NEVER fights WebContent's audio session!
+                AudioSessionManager.shared.stopKeepAlive()
                 if !self.isAppInBackground {
                     AudioSessionManager.shared.endTransitionBackgroundTask()
-                    // Stop silent keep-alive in foreground once steadily playing (re-arms when <= 6s left or backgrounded)
-                    if safeCur > 1.0 && (safeDur <= 0 || (safeDur - safeCur) > 6.5) {
-                        AudioSessionManager.shared.stopKeepAlive()
-                    }
                 }
                 self.checkSponsorBlock(at: safeCur)
 
-                // Schedule native Swift end-of-track watchdog when <= 6s remain
-                // so even if iOS throttles JS on Lock Screen, the next track STILL starts!
+                // Schedule native Swift end-of-track watchdog when <= 5s remain
                 if safeDur > 10 && !self.userExplicitlyPaused {
                     let rem = safeDur - safeCur
-                    if rem <= 6.0 && rem > 0 {
-                        AudioSessionManager.shared.startKeepAlive()
+                    if rem <= 5.0 && rem > 0 {
                         self.scheduleEndWatchdog(remaining: rem, videoId: active.id)
                     }
                 }
@@ -153,15 +150,6 @@ final class PlayerController: ObservableObject {
         audio.onNext = { [weak self] in self?.playNext() }
         audio.onPrevious = { [weak self] in self?.playPrevious() }
         audio.onSeek = { [weak self] sec in self?.seek(to: sec) }
-        audio.onInterruptionBegan = { [weak self] in
-            self?.isPlaying = false
-            self?.engine.pause()
-            self?.publishNowPlaying()
-        }
-        audio.onInterruptionEndedResume = { [weak self] in
-            guard let self, !self.userExplicitlyPaused, self.currentTrack != nil else { return }
-            self.play()
-        }
         audio.onRouteDisconnected = { [weak self] in
             if self?.isPlaying == true {
                 self?.pause()
@@ -175,7 +163,7 @@ final class PlayerController: ObservableObject {
             nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.currentTrack != nil, !self.userExplicitlyPaused else { return }
-                    AudioSessionManager.shared.startKeepAlive()
+                    AudioSessionManager.shared.activateSession()
                 }
             }
         )
@@ -198,8 +186,7 @@ final class PlayerController: ObservableObject {
     private func handleEnterBackground() {
         isAppInBackground = true
         guard currentTrack != nil && !userExplicitlyPaused else { return }
-        // Keep CoreAudio active continuously while locked so iOS NEVER suspends WebKit!
-        AudioSessionManager.shared.startKeepAlive()
+        AudioSessionManager.shared.activateSession()
         engine.notifyAppBackground(true)
 
         // Safeguard resume kicks if iOS WebKit synthetically paused video on screen lock
@@ -208,7 +195,6 @@ final class PlayerController: ObservableObject {
             for delayNs in [UInt64(150_000_000), UInt64(450_000_000), UInt64(1_000_000_000)] {
                 try? await Task.sleep(nanoseconds: delayNs)
                 guard let self, !Task.isCancelled, self.isAppInBackground, !self.userExplicitlyPaused else { return }
-                AudioSessionManager.shared.startKeepAlive()
                 self.engine.play()
             }
         }
@@ -263,7 +249,7 @@ final class PlayerController: ObservableObject {
         }
 
         library.recordHistory(track)
-        AudioSessionManager.shared.beginTransitionBackgroundTask()
+        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: isAppInBackground)
         loadArtwork(from: track.thumbnailUrl)
         publishNowPlaying()
 
@@ -360,7 +346,10 @@ final class PlayerController: ObservableObject {
             return
         }
         userExplicitlyPaused = false
-        AudioSessionManager.shared.startKeepAlive()
+        AudioSessionManager.shared.activateSession()
+        if isAppInBackground {
+            AudioSessionManager.shared.startKeepAlive()
+        }
         engine.play()
         isPlaying = true
         publishNowPlaying()
@@ -436,13 +425,13 @@ final class PlayerController: ObservableObject {
             return
         }
 
-        AudioSessionManager.shared.beginTransitionBackgroundTask()
+        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: isAppInBackground)
         playNext()
     }
 
     func playNext() {
         guard currentTrack != nil else { return }
-        AudioSessionManager.shared.beginTransitionBackgroundTask()
+        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: isAppInBackground)
 
         if !upNextQueue.isEmpty {
             let nextTrack: VideoTrack

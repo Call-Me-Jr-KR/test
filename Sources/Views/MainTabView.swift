@@ -32,13 +32,11 @@ struct MainTabView: View {
             bgDark.ignoresSafeArea()
 
             // Keep persistent WKWebView mounted in active UIWindow hierarchy at all times
-            // so iOS NEVER suspends audio when minimized or switching tabs!
-            if shouldHostWebOffscreen {
-                PersistentWebStageView(webView: player.engine.webView, isActiveHost: true)
-                    .frame(width: 2, height: 2)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-            }
+            // so iOS NEVER detaches or suspends audio when sheet opens/closes!
+            PersistentWebStageView(webView: player.engine.webView, isActiveHost: shouldHostWebOffscreen)
+                .frame(width: 2, height: 2)
+                .opacity(0.01)
+                .allowsHitTesting(false)
 
             VStack(spacing: 0) {
                 topBar

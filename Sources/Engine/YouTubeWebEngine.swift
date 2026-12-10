@@ -240,7 +240,12 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     } catch (e) {}
   }
 
-  // 1. Visibility Spoofing: prevent YouTube JS from ever pausing when screen locks or app backgrounds
+  // 1. W3C Audio Session + Visibility Spoofing
+  try {
+    if (navigator.audioSession) {
+      navigator.audioSession.type = 'playback';
+    }
+  } catch (e) {}
   try {
     Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
     Object.defineProperty(document, 'webkitHidden', { get: function() { return false; }, configurable: true });
@@ -276,10 +281,13 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
               var clone = resp.clone();
               return clone.json().then(function(json) {
                 stripAds(json);
+                var cleanHeaders = new Headers(resp.headers);
+                cleanHeaders.delete('content-encoding');
+                cleanHeaders.delete('content-length');
                 return new Response(JSON.stringify(json), {
                   status: resp.status,
                   statusText: resp.statusText,
-                  headers: resp.headers
+                  headers: cleanHeaders
                 });
               }).catch(function() { return resp; });
             } catch (e) { return resp; }

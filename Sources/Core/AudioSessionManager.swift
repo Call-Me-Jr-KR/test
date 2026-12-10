@@ -12,8 +12,6 @@ final class AudioSessionManager {
     var onNext: (() -> Void)?
     var onPrevious: (() -> Void)?
     var onSeek: ((Double) -> Void)?
-    var onInterruptionBegan: (() -> Void)?
-    var onInterruptionEndedResume: (() -> Void)?
     var onRouteDisconnected: (() -> Void)?
 
     private var remoteConfigured = false
@@ -25,22 +23,18 @@ final class AudioSessionManager {
 
     private init() {
         let nc = NotificationCenter.default
+        // NOTE: Do NOT call engine.pause() on AVAudioSession.interruptionNotification!
+        // WKWebView plays audio in a separate WebContent process, which triggers .began on the
+        // main app process whenever WebKit takes audio focus. Pausing WKWebView here creates
+        // a 1-2 second self-killing loop! WebKit handles real phone-call interruptions natively.
         nc.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
             guard let info = note.userInfo,
                   let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
             if type == .began {
                 Task { @MainActor in
+                    // Only stop our silent keep-alive bridge; NEVER pause WKWebView!
                     self?.stopKeepAlive()
-                    self?.onInterruptionBegan?()
-                }
-            } else if type == .ended {
-                let rawOpt = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-                if AVAudioSession.InterruptionOptions(rawValue: rawOpt).contains(.shouldResume) {
-                    Task { @MainActor in
-                        self?.activateSession()
-                        self?.onInterruptionEndedResume?()
-                    }
                 }
             }
         }
@@ -92,8 +86,11 @@ final class AudioSessionManager {
         }
     }
 
-    func beginTransitionBackgroundTask() {
-        startKeepAlive()
+    func beginTransitionBackgroundTask(useSilentKeepAlive: Bool = false) {
+        activateSession()
+        if useSilentKeepAlive {
+            startKeepAlive()
+        }
         endTransitionBackgroundTask()
         bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "KONG_TUBE_TRANSITION") { [weak self] in
             Task { @MainActor in self?.endTransitionBackgroundTask() }
@@ -185,7 +182,7 @@ final class AudioSessionManager {
 
         c.playCommand.addTarget { [weak self] _ in
             runMain {
-                self?.beginTransitionBackgroundTask()
+                self?.beginTransitionBackgroundTask(useSilentKeepAlive: UIApplication.shared.applicationState != .active)
                 self?.onPlay?()
             }
             return .success
@@ -196,21 +193,21 @@ final class AudioSessionManager {
         }
         c.togglePlayPauseCommand.addTarget { [weak self] _ in
             runMain {
-                self?.beginTransitionBackgroundTask()
+                self?.beginTransitionBackgroundTask(useSilentKeepAlive: UIApplication.shared.applicationState != .active)
                 self?.onTogglePlayPause?()
             }
             return .success
         }
         c.nextTrackCommand.addTarget { [weak self] _ in
             runMain {
-                self?.beginTransitionBackgroundTask()
+                self?.beginTransitionBackgroundTask(useSilentKeepAlive: UIApplication.shared.applicationState != .active)
                 self?.onNext?()
             }
             return .success
         }
         c.previousTrackCommand.addTarget { [weak self] _ in
             runMain {
-                self?.beginTransitionBackgroundTask()
+                self?.beginTransitionBackgroundTask(useSilentKeepAlive: UIApplication.shared.applicationState != .active)
                 self?.onPrevious?()
             }
             return .success

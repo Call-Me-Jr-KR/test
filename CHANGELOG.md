@@ -1,5 +1,12 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.0.2 (2026-12-10) — Fix Multi-Process `AVAudioSession` vs `WKWebView` Self-Interruption Loop
+- **แก้ต้นตอที่แท้จริงของอาการเพลงเล่นได้ 1–2 วินาทีแล้วหยุดทุกครั้ง (`AudioSessionManager.swift`, `PlayerController.swift`, `YouTubeWebEngine.swift`, `MainTabView.swift`)**:
+  - **ต้นตอ:** `WKWebView` เล่นเสียงจากโปรเซสแยก (`WebContent`) เมื่อ `playTrack()` เปิด `silentPlayer` (`AVAudioPlayer`) ในโปรเซสหลักพร้อมกัน ทันทีที่ `WKWebView` เริ่มมีเสียงในวินาทีที่ 1–2 iOS CoreAudio จะยิง `AVAudioSession.interruptionNotification (.began)` มายังโปรเซสหลัก แล้วโค้ด `onInterruptionBegan` ของเราดันไปเรียก `engine.pause()` สั่งหยุดเพลงตัวเอง!
+  - **แก้แล้ว:** ถอด `onInterruptionBegan -> engine.pause()` ออก (ให้ WebKit จัดการสายเข้าเอง), หยุดเปิด `silentPlayer` ซ้อนกับ `WKWebView` ขณะเปิดหน้าจอปกติ (ใช้เฉพาะช่วงรอยต่อเปลี่ยนเพลงตอนล็อกจอและหยุดทันทีเมื่อเสียงเริ่มเล่น), เพิ่ม `navigator.audioSession.type = 'playback'`, ล้าง `content-encoding`/`content-length` ออกจาก cloned `Response` ใน fetch Ad Pruner, และคง `PersistentWebStageView` ไว้ตลอดไม่ถอดออกจาก Window ตอนเปิด/ปิดหน้าตัวเล่น
+
+---
+
 ## v3.0.1 (2026-12-10) — Fix 1-2s Playback Stop & Native Hardware Volume Slider
 - **แก้ปัญหาเพลงเล่นได้ 1–2 วินาทีแล้วหยุด (`YouTubeWebEngine.swift`, `AudioSessionManager.swift`, `PlayerController.swift`)**:
   - แก้ `isAdPlaying()` ไม่ให้ตรวจจับ `.ytp-ad-player-overlay` / `.ytp-ad-player-overlay-layout` ซึ่งเป็น DOM container เปล่าที่ค้างอยู่บนหน้าเพลงปกติ (ต้นเหตุที่ `skipAnyAd()` หลงผิดว่าเป็นโฆษณาแล้วสั่งปิดเสียง + กระโดดข้ามไปท้ายเพลงหลังผ่านไป 1–2 วินาที) ให้ยึดเฉพาะคลาส `.ad-showing` / `.ad-interrupting` และปุ่มข้ามที่มองเห็นจริงเท่านั้น พร้อมคืนเสียง/ความเร็วเมื่อโฆษณาจบ
