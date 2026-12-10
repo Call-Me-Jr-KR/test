@@ -142,7 +142,8 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if webView.url?.host?.lowercased().contains("youtube.com") == true {
             hasLoadedYouTubeOrigin = true
-            webView.evaluateJavaScript("window.__kongKickstart && window.__kongKickstart(\(desiredSpeed));", completionHandler: nil)
+            let escapedId = activeVideoId.replacingOccurrences(of: "'", with: "")
+            webView.evaluateJavaScript("window.__kongKickstart && window.__kongKickstart(\(desiredSpeed), '\(escapedId)');", completionHandler: nil)
         }
     }
 
@@ -294,6 +295,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         if (url && (url.indexOf('/youtubei/v1/player') !== -1 || url.indexOf('/youtubei/v1/next') !== -1)) {
           return p.then(function(resp) {
             try {
+              if (!resp || !resp.ok || resp.status === 204) return resp;
               var clone = resp.clone();
               return clone.json().then(function(json) {
                 stripAds(json);
@@ -347,6 +349,19 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
   }
 
   function currentUrlVideoId() {
+    // 1. Live video ID from #movie_player (updates immediately on SPA loadVideoById even when location.href stays on old track!)
+    try {
+      var mp = getPlayer();
+      if (mp && typeof mp.getVideoData === 'function') {
+        var vd = mp.getVideoData();
+        if (vd && vd.video_id && vd.video_id.length === 11) {
+          return vd.video_id;
+        }
+      }
+    } catch (e) {}
+    // 2. Explicit targetVideoId set by __kongLoadVideo / __kongKickstart
+    if (targetVideoId && targetVideoId.length === 11) return targetVideoId;
+    // 3. Fallback to URL ?v= param
     try {
       var m = location.href.match(/[?&]v=([A-Za-z0-9_-]{11})/);
       if (m) return m[1];
@@ -448,8 +463,9 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     });
   }
 
-  function kickstart(speed) {
+  function kickstart(speed, expectedVid) {
     if (speed) desiredSpeed = speed;
+    if (expectedVid) targetVideoId = expectedVid;
     userPaused = false;
     injectCleanCSS();
     if (kickstartTimer) clearInterval(kickstartTimer);
@@ -465,23 +481,26 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         if (Math.abs(v.playbackRate - desiredSpeed) > 0.02) {
           try { v.playbackRate = desiredSpeed; } catch (e) {}
         }
+        var curVid = currentUrlVideoId();
+        var vidMatches = !expectedVid || curVid === expectedVid;
         if (v.paused && !userPaused) {
           var p = getPlayer();
-          if (p && typeof p.playVideo === 'function') {
+          if (p && typeof p.playVideo === 'function' && attempts % 2 === 1) {
             try { p.playVideo(); } catch (e) {}
+          } else {
+            try { v.play(); } catch (e) {}
           }
-          try { v.play(); } catch (e) {}
         }
-        if (!v.paused && v.currentTime > 0.2) {
+        if (!v.paused && v.readyState >= 2 && vidMatches && v.currentTime > 0.1) {
           clearInterval(kickstartTimer);
           kickstartTimer = null;
         }
       }
-      if (attempts > 35) {
+      if (attempts > 28) {
         clearInterval(kickstartTimer);
         kickstartTimer = null;
       }
-    }, 200);
+    }, 350);
   }
 
   // 4. In-Place SPA Track Loader (Zero Page Reload -> Works While Screen Is Locked!)
@@ -495,8 +514,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
       var mp = getPlayer();
       if (mp && typeof mp.loadVideoById === 'function') {
         mp.loadVideoById(videoId);
-        if (typeof mp.playVideo === 'function') mp.playVideo();
-        kickstart(desiredSpeed);
+        kickstart(desiredSpeed, videoId);
         return true;
       }
     } catch (e) {}
@@ -511,7 +529,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         app.appendChild(a);
         a.click();
         setTimeout(function() { try { a.remove(); } catch (e) {} }, 100);
-        kickstart(desiredSpeed);
+        kickstart(desiredSpeed, videoId);
         return true;
       }
     } catch (e) {}
@@ -519,9 +537,9 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     return false;
   };
 
-  window.__kongKickstart = function(speed) {
+  window.__kongKickstart = function(speed, expectedVid) {
     endedSentForId = '';
-    kickstart(speed);
+    kickstart(speed, expectedVid);
   };
 
   window.__kongCmd = function(cmd, speed) {
@@ -531,16 +549,22 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     if (cmd === 'play') {
       userPaused = false;
       dismissConsentAndUnmute();
-      if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (e) {} }
+      if (v && !v.paused && !v.ended) {
+        // Already playing — do NOT call playVideo()/v.play() again (prevents audio glitch/stutter!)
+        try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
+        return;
+      }
       if (v) {
         try { v.playbackRate = desiredSpeed; } catch (e) {}
         try { v.play(); } catch (e) {}
+      } else if (mp && typeof mp.playVideo === 'function') {
+        try { mp.playVideo(); } catch (e) {}
       }
       try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
     } else if (cmd === 'pause') {
       userPaused = true;
+      if (v && !v.paused) { try { v.pause(); } catch (e) {} }
       if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (e) {} }
-      if (v) { try { v.pause(); } catch (e) {} }
       try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; } catch (e) {}
     }
   };
@@ -669,7 +693,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
   // Wire immediately at document start BEFORE YouTube base.js loads!
   wireMediaSession();
 
-  // 6. Main 400ms Telemetry & Ad-Killer Loop
+  // 6. Main 450ms Telemetry & Ad-Killer Loop
   setInterval(function() {
     injectCleanCSS();
     wireMediaSession();
@@ -679,8 +703,21 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     if (!v) return;
     bindVideoGuards(v);
 
-    var cur = isFinite(v.currentTime) ? v.currentTime : 0;
-    var dur = isFinite(v.duration) ? v.duration : 0;
+    var mp = getPlayer();
+    var cur = (isFinite(v.currentTime) && v.currentTime >= 0) ? v.currentTime : 0;
+    if (cur <= 0 && mp && typeof mp.getCurrentTime === 'function') {
+      try {
+        var mpCur = mp.getCurrentTime();
+        if (isFinite(mpCur) && mpCur >= 0) cur = mpCur;
+      } catch (e) {}
+    }
+    var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+    if (dur <= 0 && mp && typeof mp.getDuration === 'function') {
+      try {
+        var mpDur = mp.getDuration();
+        if (isFinite(mpDur) && mpDur > 0) dur = mpDur;
+      } catch (e) {}
+    }
     var playing = !v.paused && !v.ended && v.readyState >= 2;
     var vid = currentUrlVideoId();
 
@@ -691,7 +728,16 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
       return;
     }
 
-    var rawTitle = (document.title || '').replace(/\s*-\s*YouTube$/i, '').trim();
+    var rawTitle = '';
+    try {
+      if (mp && typeof mp.getVideoData === 'function') {
+        var vd = mp.getVideoData();
+        if (vd && vd.title) rawTitle = String(vd.title).trim();
+      }
+    } catch (e) {}
+    if (!rawTitle) {
+      rawTitle = (document.title || '').replace(/\s*-\s*YouTube$/i, '').trim();
+    }
     post({
       type: 'state',
       playing: playing,
@@ -700,7 +746,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
       videoId: vid,
       title: rawTitle
     });
-  }, 400);
+  }, 450);
 
   document.addEventListener('DOMContentLoaded', injectCleanCSS);
 })();
@@ -740,6 +786,7 @@ struct PersistentWebStageView: UIViewRepresentable {
     private func attachIfActive(to container: UIView) {
         guard isActiveHost else { return }
         if webView.superview !== container {
+            webView.removeFromSuperview()
             webView.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(webView)
             NSLayoutConstraint.activate([

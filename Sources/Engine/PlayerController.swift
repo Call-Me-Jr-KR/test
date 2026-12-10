@@ -39,6 +39,10 @@ final class PlayerController: ObservableObject {
     private var isAppInBackground: Bool = false
     private var handledEndForVideoId: String = ""
     private var skippedSponsorIds: Set<String> = []
+    private var lastNowPlayingPushAt: Date = .distantPast
+    private var lastNowPlayingTrackId: String = ""
+    private var lastNowPlayingState: Bool = false
+    private var lastNowPlayingDuration: Double = 0
 
     private var artworkTask: Task<Void, Never>?
     private var relatedTask: Task<Void, Never>?
@@ -81,10 +85,14 @@ final class PlayerController: ObservableObject {
             let safeDur = (dur.isFinite && dur > 0) ? dur : 0
             let safeCur = (cur.isFinite && cur >= 0) ? cur : 0
 
+            let prevPlaying = self.isPlaying
             self.isPlaying = playing
             self.currentTime = safeCur
-            self.duration = safeDur
-            self.progress = safeDur > 0 ? max(0, min(1, safeCur / safeDur)) : 0
+            if safeDur > 0 {
+                self.duration = safeDur
+            }
+            let effectiveDur = self.duration
+            self.progress = effectiveDur > 0 ? max(0, min(1, safeCur / effectiveDur)) : 0
 
             if playing {
                 let justStarted = self.isLoading || self.isInTrackTransition
@@ -106,8 +114,8 @@ final class PlayerController: ObservableObject {
                 self.checkSponsorBlock(at: safeCur)
 
                 // Schedule native Swift end-of-track watchdog when <= 5s remain
-                if safeDur > 10 && !self.userExplicitlyPaused {
-                    let rem = safeDur - safeCur
+                if effectiveDur > 10 && !self.userExplicitlyPaused {
+                    let rem = effectiveDur - safeCur
                     if rem <= 5.0 && rem > 0 {
                         self.scheduleEndWatchdog(remaining: rem, videoId: active.id)
                     }
@@ -126,7 +134,13 @@ final class PlayerController: ObservableObject {
                 )
             }
 
-            self.publishNowPlaying()
+            let stateFlipped = (prevPlaying != playing)
+            let durChanged = abs(effectiveDur - self.lastNowPlayingDuration) > 1.5
+            let trackChanged = (active.id != self.lastNowPlayingTrackId)
+            let driftDue = Date().timeIntervalSince(self.lastNowPlayingPushAt) >= 12.0
+            if stateFlipped || durChanged || trackChanged || driftDue {
+                self.publishNowPlaying()
+            }
         }
 
         engine.onTrackEnded = { [weak self] videoId in
@@ -638,6 +652,10 @@ final class PlayerController: ObservableObject {
     private func publishNowPlaying() {
         guard let track = currentTrack else { return }
         let effectivePlaying = isPlaying || (isInTrackTransition && !userExplicitlyPaused)
+        lastNowPlayingPushAt = Date()
+        lastNowPlayingTrackId = track.id
+        lastNowPlayingState = effectivePlaying
+        lastNowPlayingDuration = duration
         AudioSessionManager.shared.updateNowPlaying(
             title: track.title,
             artist: track.channel.isEmpty ? "YouTube" : track.channel,

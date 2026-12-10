@@ -29,14 +29,13 @@ struct MainTabView: View {
 
     var body: some View {
         ZStack {
-            bgDark.ignoresSafeArea()
-
-            // Keep persistent WKWebView mounted in active UIWindow hierarchy at all times
-            // so iOS NEVER detaches or suspends audio when sheet opens/closes!
+            // Keep persistent WKWebView mounted at a real 320x180 opaque stage BEHIND bgDark
+            // so iOS WebKit NEVER triggers tiny/invisible-video throttling or ABR rebuffering!
             PersistentWebStageView(webView: player.engine.webView, isActiveHost: shouldHostWebOffscreen)
-                .frame(width: 2, height: 2)
-                .opacity(0.01)
+                .frame(width: 320, height: 180)
                 .allowsHitTesting(false)
+
+            bgDark.ignoresSafeArea()
 
             VStack(spacing: 0) {
                 topBar

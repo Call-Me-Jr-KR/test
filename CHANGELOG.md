@@ -1,5 +1,16 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.0.5 (2026-12-10) — Fix Play/Stop Stuttering & Stuck "กำลังโหลดสตรีม..."
+- **แก้สถานะค้าง `"กำลังโหลดสตรีม..."` หลังเปลี่ยนเพลงแบบ SPA (`YouTubeWebEngine.swift`, `PlayerController.swift`)**:
+  - เปลี่ยน `currentUrlVideoId()` ให้อ่าน `video_id` สดจาก `#movie_player.getVideoData()` ก่อน URL (เพราะ `mp.loadVideoById()` ไม่เปลี่ยน `location.href` ทำให้ Telemetry ของเพลงใหม่ถูกตัดทิ้งทั้งหมด ส่งผลให้ `duration` ค้างที่ `0` และ `silentPlayer` ไม่ยอมหยุด)
+  - เพิ่ม fallback ดึง `duration` / `currentTime` / `title` จาก `#movie_player` เมื่อ `<video>.duration` เป็น `NaN` ระหว่างบัฟเฟอร์ HLS และไม่เขียนทับ `duration` เดิมกลับเป็น `0` กลางเพลง
+- **แก้เพลงเล่นๆ หยุดๆ ทั้งตอนเปิดและปิดหน้าจอ (`MainTabView.swift`, `YouTubeWebEngine.swift`, `PlayerController.swift`, `AudioSessionManager.swift`)**:
+  - ย้าย `PersistentWebStageView` จากกรอบ `2×2 / opacity(0.01)` ไปซ่อนใต้พื้นหลังสีเข้มด้วยขนาดจริง `320×180 (opacity: 1)` เพื่อหยุดการ Throttle ของ iOS WebKit และป้องกัน YouTube ABR รีบัฟเฟอร์ตอนพับจอ/โหมดฟังเสียง
+  - เลิกยิง `MPNowPlayingInfoCenter` ซ้ำทุก 400ms จาก main process (ลดการชน MediaRemote ข้ามโปรเซสกับ `WKWebView` เหลืออัปเดตเฉพาะตอนสถานะเปลี่ยนหรือทุก 12 วินาที)
+  - ไม่เรียก `playVideo()/v.play()` ซ้ำเมื่อวิดีโอกำลังเล่นอยู่แล้ว, ไม่ยิง `AVAudioSession.setActive(true)` ซ้ำซ้อน และตั้ง auto-stop 4 วินาทีให้ `silentPlayer` เพื่อไม่ให้แย่ง Audio Focus
+
+---
+
 ## v3.0.4 (2026-12-10) — Fix Lock Screen Play / Pause Responsiveness
 - **แก้ปัญหากดปุ่มเล่น / หยุดเล่นไม่ได้ตอนล็อกหน้าจอ (`YouTubeWebEngine.swift`, `PlayerController.swift`, `AudioSessionManager.swift`)**:
   - สั่ง `playVideo()/v.play()` และ `pauseVideo()/v.pause()` พร้อมอัปเดต `userPaused` และ `navigator.mediaSession.playbackState` **แบบ Synchronous ทันทีภายใน MediaSession Handler** (ไม่รอ round-trip ผ่าน Swift ซึ่งสูญเสีย remote-command activation token ตอนล็อกหน้าจอ)

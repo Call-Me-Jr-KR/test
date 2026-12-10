@@ -16,7 +16,9 @@ final class AudioSessionManager {
 
     private var remoteConfigured = false
     private var categoryConfigured = false
+    private var sessionActivated = false
     private var silentPlayer: AVAudioPlayer?
+    private var keepAliveStopTask: Task<Void, Never>?
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var cachedArtSource: UIImage?
     private var cachedMPArtwork: MPMediaItemArtwork?
@@ -57,16 +59,20 @@ final class AudioSessionManager {
                 try session.setCategory(.playback, mode: .default, options: [])
                 categoryConfigured = true
             }
-            try session.setActive(true)
+            if !sessionActivated || forceCategory {
+                try session.setActive(true)
+                sessionActivated = true
+            }
         } catch {
             categoryConfigured = false
+            sessionActivated = false
         }
         setupRemoteCommandsIfNeeded()
         enforceTrackSkipButtons()
     }
 
-    /// Runs an inaudible 1-LSB (-90dB) PCM loop so iOS NEVER suspends the app or WKWebView WebProcess
-    /// while the screen is locked or during the brief transition between consecutive playlist tracks!
+    /// Runs a brief inaudible 1-LSB (-90dB) PCM loop ONLY during locked track transitions (auto-stops after 4s)
+    /// so iOS never suspends WKWebView between songs and silentPlayer NEVER fights active playback!
     func startKeepAlive() {
         activateSession()
         if silentPlayer == nil {
@@ -78,9 +84,17 @@ final class AudioSessionManager {
                 silentPlayer?.play()
             }
         }
+        keepAliveStopTask?.cancel()
+        keepAliveStopTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.stopKeepAlive()
+        }
     }
 
     func stopKeepAlive() {
+        keepAliveStopTask?.cancel()
+        keepAliveStopTask = nil
         if silentPlayer?.isPlaying == true {
             silentPlayer?.stop()
         }
