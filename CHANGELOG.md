@@ -1,5 +1,11 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.1.2 (2026-12-10) — Live Volume Percentage Sync
+- **แก้ตัวเลข % เสียงในหน้าเล่นเพลงให้อัปเดตเรียลไทม์ตามแถบเลื่อน (`PlayerSheetView.swift`)**:
+  - ดักจับค่า `.valueChanged` และ KVO จาก `UISlider` ภายใน `MPVolumeView` โดยตรงแบบเรียลไทม์ พร้อม fallback ซิงค์จากปุ่มเพิ่ม/ลดเสียงด้านข้างตัวเครื่อง
+
+---
+
 ## v3.1.1 (2026-12-10) — Fix Empty YouTube History / Liked / Playlists Feeds After Login
 - **แก้ปัญหาหน้า `ประวัติ YouTube`, `ที่ถูกใจ`, `เพลย์ลิสต์ YouTube` ขึ้น "ยังไม่พบรายการในหมวดนี้" (`GoogleLoginSheet.swift`, `YouTubeAuthService.swift`, `YouTubeSearchService.swift`)**:
   - แก้ `GoogleLoginSheet` ไม่ให้ปิดหน้าต่างก่อนเวลาขณะ Redirect ผ่าน `accounts.youtube.com/SetSID` (รอจนเข้าหน้าจริง `m.youtube.com`/`www.youtube.com` และ `.youtube.com` ได้รับทั้ง `SAPISID` + `SID`/`LOGIN_INFO` ครบจริง ๆ)

@@ -53,6 +53,8 @@ struct PlayerSheetView: View {
             isDragging = false
             dragSec = 0
         }
+        .onAppear { volumeObserver.start() }
+        .onDisappear { volumeObserver.stop() }
         .preferredColorScheme(.dark)
     }
 
@@ -281,8 +283,12 @@ struct PlayerSheetView: View {
                 .font(.system(size: 13))
                 .foregroundColor(volumeObserver.percent == 0 ? crimson : textMuted)
 
-            NativeSystemVolumeSlider()
-                .frame(height: 28)
+            NativeSystemVolumeSlider { pct in
+                if volumeObserver.percent != pct {
+                    volumeObserver.percent = pct
+                }
+            }
+            .frame(height: 28)
 
             Text("\(volumeObserver.percent)%")
                 .font(.system(size: 11, weight: .semibold))
@@ -408,29 +414,118 @@ struct PlayerSheetView: View {
 // MARK: - Native Apple Hardware Volume Slider (100% iOS 16-27 Compatible)
 
 private struct NativeSystemVolumeSlider: UIViewRepresentable {
+    var onVolumeChange: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onVolumeChange: onVolumeChange)
+    }
+
     func makeUIView(context: Context) -> MPVolumeView {
         let view = MPVolumeView(frame: .zero)
         view.tintColor = .white
+        context.coordinator.attach(to: view)
         return view
     }
 
-    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {
+        context.coordinator.onVolumeChange = onVolumeChange
+        context.coordinator.attach(to: uiView)
+    }
+
+    final class Coordinator: NSObject {
+        var onVolumeChange: (Int) -> Void
+        private weak var attachedSlider: UISlider?
+        private var sliderValueObs: NSKeyValueObservation?
+
+        init(onVolumeChange: @escaping (Int) -> Void) {
+            self.onVolumeChange = onVolumeChange
+        }
+
+        func attach(to volumeView: MPVolumeView) {
+            guard attachedSlider == nil else { return }
+            if let slider = findSlider(in: volumeView) {
+                bind(slider)
+            } else {
+                // MPVolumeView sometimes constructs its internal MPVolumeSlider on the next layout pass
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak volumeView] in
+                    guard let self, let volumeView, self.attachedSlider == nil else { return }
+                    if let slider = self.findSlider(in: volumeView) {
+                        self.bind(slider)
+                    }
+                }
+            }
+        }
+
+        private func findSlider(in view: UIView) -> UISlider? {
+            if let s = view as? UISlider { return s }
+            for sub in view.subviews {
+                if let hit = findSlider(in: sub) { return hit }
+            }
+            return nil
+        }
+
+        private func bind(_ slider: UISlider) {
+            attachedSlider = slider
+            slider.isContinuous = true
+            slider.addTarget(self, action: #selector(sliderChanged(_:)), for: .valueChanged)
+            sliderValueObs = slider.observe(\.value, options: [.new]) { [weak self] s, _ in
+                self?.emit(s.value)
+            }
+            emit(slider.value)
+        }
+
+        @objc private func sliderChanged(_ sender: UISlider) {
+            emit(sender.value)
+        }
+
+        private func emit(_ value: Float) {
+            guard value.isFinite else { return }
+            let pct = max(0, min(100, Int((value * 100.0).rounded())))
+            DispatchQueue.main.async { [weak self] in
+                self?.onVolumeChange(pct)
+            }
+        }
+    }
 }
 
 @MainActor
 private final class SystemVolumeObserver: ObservableObject {
     @Published var percent: Int = 50
     private var observation: NSKeyValueObservation?
+    private var pollTimer: Timer?
 
     init() {
+        let vol = AVAudioSession.sharedInstance().outputVolume
+        self.percent = max(0, min(100, Int((vol * 100.0).rounded())))
+    }
+
+    func start() {
         let session = AVAudioSession.sharedInstance()
         self.percent = max(0, min(100, Int((session.outputVolume * 100.0).rounded())))
-        self.observation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
-            guard let vol = change.newValue else { return }
-            let pct = max(0, min(100, Int((vol * 100.0).rounded())))
-            Task { @MainActor in
-                self?.percent = pct
+        if observation == nil {
+            self.observation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+                guard let vol = change.newValue else { return }
+                let pct = max(0, min(100, Int((vol * 100.0).rounded())))
+                Task { @MainActor in
+                    self?.percent = pct
+                }
             }
         }
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            let vol = AVAudioSession.sharedInstance().outputVolume
+            let pct = max(0, min(100, Int((vol * 100.0).rounded())))
+            Task { @MainActor in
+                guard let self, self.percent != pct else { return }
+                self.percent = pct
+            }
+        }
+    }
+
+    func stop() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        observation?.invalidate()
+        observation = nil
     }
 }
