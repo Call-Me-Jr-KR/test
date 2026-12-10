@@ -229,6 +229,8 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
   var targetVideoId = '';
   var endedSentForId = '';
   var kickstartTimer = null;
+  var wasAdPlaying = false;
+  var mediaSessionWired = false;
 
   function post(payload) {
     try {
@@ -329,29 +331,50 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
   }
 
   function isAdPlaying() {
+    // CRITICAL: Only trust #movie_player's live ad-showing/ad-interrupting class!
+    // Never query static .ytp-ad-player-overlay divs which stay in DOM during normal songs.
     var mp = getPlayer();
     if (mp && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting'))) {
       return true;
     }
-    if (document.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-skip-button, .ytp-skip-ad-button')) {
-      return true;
+    var skipBtn = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button');
+    if (skipBtn) {
+      var rect = skipBtn.getBoundingClientRect();
+      if (rect && rect.width > 10 && rect.height > 10) {
+        return true;
+      }
     }
     return false;
   }
 
   function skipAnyAd() {
-    if (!isAdPlaying()) return false;
+    var adNow = isAdPlaying();
     var v = getVideo();
+    if (!adNow) {
+      if (wasAdPlaying && v) {
+        wasAdPlaying = false;
+        v.muted = false;
+        try { v.playbackRate = desiredSpeed; } catch (e) {}
+        if (!userPaused && v.paused && !v.ended) {
+          try { v.play(); } catch (e) {}
+        }
+      }
+      return false;
+    }
+    wasAdPlaying = true;
     if (v) {
       v.muted = true;
-      if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) {
+      if (isFinite(v.duration) && v.duration > 0 && v.duration < 180 && v.currentTime < v.duration - 0.15) {
         try { v.currentTime = v.duration; } catch (e) {}
       }
       try { v.playbackRate = 16; } catch (e) {}
     }
-    var btns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[class*="skip"]');
+    var btns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button');
     for (var i = 0; i < btns.length; i++) {
-      try { btns[i].click(); } catch (e) {}
+      var r = btns[i].getBoundingClientRect();
+      if (r && r.width > 10 && r.height > 10) {
+        try { btns[i].click(); } catch (e) {}
+      }
     }
     return true;
   }
@@ -519,10 +542,12 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
   };
 
-  // 5. MediaSession Action Handlers -> Forward Lock Screen Buttons to Swift
+  // 5. MediaSession Action Handlers -> Forward Lock Screen Buttons to Swift (wire once)
   function wireMediaSession() {
+    if (mediaSessionWired) return;
     try {
       if (!('mediaSession' in navigator)) return;
+      mediaSessionWired = true;
       navigator.mediaSession.setActionHandler('play', function() { post({ type: 'remote', cmd: 'play' }); });
       navigator.mediaSession.setActionHandler('pause', function() { post({ type: 'remote', cmd: 'pause' }); });
       navigator.mediaSession.setActionHandler('nexttrack', function() { post({ type: 'remote', cmd: 'next' }); });

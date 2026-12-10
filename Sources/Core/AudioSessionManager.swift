@@ -17,17 +17,13 @@ final class AudioSessionManager {
     var onRouteDisconnected: (() -> Void)?
 
     private var remoteConfigured = false
+    private var categoryConfigured = false
     private var silentPlayer: AVAudioPlayer?
     private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
     private var cachedArtSource: UIImage?
     private var cachedMPArtwork: MPMediaItemArtwork?
-    private let hiddenVolumeView: MPVolumeView
 
     private init() {
-        let v = MPVolumeView(frame: CGRect(x: -1000, y: -1000, width: 1, height: 1))
-        v.alpha = 0.01
-        self.hiddenVolumeView = v
-
         let nc = NotificationCenter.default
         nc.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
             guard let info = note.userInfo,
@@ -60,13 +56,16 @@ final class AudioSessionManager {
         }
     }
 
-    func activateSession() {
+    func activateSession(forceCategory: Bool = false) {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default, options: [])
+            if !categoryConfigured || forceCategory {
+                try session.setCategory(.playback, mode: .default, options: [])
+                categoryConfigured = true
+            }
             try session.setActive(true)
         } catch {
-            // Best effort
+            categoryConfigured = false
         }
         setupRemoteCommandsIfNeeded()
         enforceTrackSkipButtons()
@@ -151,25 +150,10 @@ final class AudioSessionManager {
         }
 
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
-        enforceTrackSkipButtons()
     }
 
     func currentSystemVolumePercent() -> Int {
         max(0, min(100, Int((AVAudioSession.sharedInstance().outputVolume * 100.0).rounded())))
-    }
-
-    func setSystemVolume(percent: Int) {
-        if hiddenVolumeView.superview == nil {
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
-            if let win = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first {
-                win.addSubview(hiddenVolumeView)
-            }
-        }
-        let target = Float(max(0, min(100, percent))) / 100.0
-        if let slider = hiddenVolumeView.subviews.first(where: { $0 is UISlider }) as? UISlider {
-            DispatchQueue.main.async { slider.value = target }
-        }
     }
 
     private func enforceTrackSkipButtons() {

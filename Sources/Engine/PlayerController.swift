@@ -91,6 +91,10 @@ final class PlayerController: ObservableObject {
                 self.isInTrackTransition = false
                 if !self.isAppInBackground {
                     AudioSessionManager.shared.endTransitionBackgroundTask()
+                    // Stop silent keep-alive in foreground once steadily playing (re-arms when <= 6s left or backgrounded)
+                    if safeCur > 1.0 && (safeDur <= 0 || (safeDur - safeCur) > 6.5) {
+                        AudioSessionManager.shared.stopKeepAlive()
+                    }
                 }
                 self.checkSponsorBlock(at: safeCur)
 

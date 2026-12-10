@@ -1,5 +1,14 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.0.1 (2026-12-10) — Fix 1-2s Playback Stop & Native Hardware Volume Slider
+- **แก้ปัญหาเพลงเล่นได้ 1–2 วินาทีแล้วหยุด (`YouTubeWebEngine.swift`, `AudioSessionManager.swift`, `PlayerController.swift`)**:
+  - แก้ `isAdPlaying()` ไม่ให้ตรวจจับ `.ytp-ad-player-overlay` / `.ytp-ad-player-overlay-layout` ซึ่งเป็น DOM container เปล่าที่ค้างอยู่บนหน้าเพลงปกติ (ต้นเหตุที่ `skipAnyAd()` หลงผิดว่าเป็นโฆษณาแล้วสั่งปิดเสียง + กระโดดข้ามไปท้ายเพลงหลังผ่านไป 1–2 วินาที) ให้ยึดเฉพาะคลาส `.ad-showing` / `.ad-interrupting` และปุ่มข้ามที่มองเห็นจริงเท่านั้น พร้อมคืนเสียง/ความเร็วเมื่อโฆษณาจบ
+  - ลงทะเบียน `navigator.mediaSession` เพียงครั้งเดียว (ไม่เขียนทับทุก 400ms), ตั้ง `AVAudioSession.setCategory` เพียงครั้งเดียว, และปิด Silent Keep-Alive ขณะเปิดหน้าจอปกติ (ทำงานเฉพาะช่วงเปลี่ยนเพลง/ใกล้จบ/ล็อกหน้าจอ)
+- **แก้แถบลากเพิ่มลดเสียงในหน้าเล่นเพลง (`PlayerSheetView.swift`)**:
+  - เปลี่ยนมาใช้ `MPVolumeView` ของ Apple โดยตรง (`NativeSystemVolumeSlider`) พร้อม KVO จับ `AVAudioSession.outputVolume` แบบเรียลไทม์ ซิงก์กับปุ่มเพิ่ม/ลดเสียงข้างตัวเครื่อง 100%
+
+---
+
 ## v3.0.0 (2026-12-10) — Clean Rewrite from Scratch (12 ไฟล์สะอาด ไร้ 403 / ปิดจอล็อกหน้าจอเล่นต่อได้จริง)
 - **ล้างโค้ดเก่าทั้งหมดและออกแบบใหม่ตั้งแต่ต้นเพียง 12 ไฟล์ (`Sources/Core`, `Sources/Engine`, `Sources/Views`)**:
   - **เอนจินใหม่ `YouTubeWebEngine.swift` (Persistent SPA WebKit Engine + 4-Layer AdBlock):** เล่นผ่าน `m.youtube.com` ตัวจริงใน `WKWebView` ถาวรตัวเดียว ทำให้ผ่าน PO-Token ของ Google 100% **ไม่มี HTTP 403 / `LOGIN_REQUIRED`**, สลับเพลงแบบ **SPA In-Place (`loadVideoById` / internal SPA router)** โดยไม่รีโหลดหน้าเว็บเพื่อให้เล่นเพลงถัดไปได้แม้ล็อกหน้าจอ, บล็อกโฆษณาด้วย `WKContentRuleList` + Fetch/JSON Ad Pruner + Auto-Skipper

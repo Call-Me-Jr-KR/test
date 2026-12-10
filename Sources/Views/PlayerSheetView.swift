@@ -1,3 +1,5 @@
+import AVFoundation
+import MediaPlayer
 import SwiftUI
 
 struct PlayerSheetView: View {
@@ -8,7 +10,7 @@ struct PlayerSheetView: View {
 
     @State private var isDragging = false
     @State private var dragSec: Double = 0
-    @State private var volumeVal: Double = 80
+    @StateObject private var volumeObserver = SystemVolumeObserver()
 
     private let bgDark = Color(red: 13/255, green: 13/255, blue: 15/255)
     private let bgCard = Color(red: 24/255, green: 24/255, blue: 28/255)
@@ -47,9 +49,6 @@ struct PlayerSheetView: View {
             }
         }
         .background(bgDark.ignoresSafeArea())
-        .onAppear {
-            volumeVal = Double(AudioSessionManager.shared.currentSystemVolumePercent())
-        }
         .onChange(of: player.currentTrack?.id) { _ in
             isDragging = false
             dragSec = 0
@@ -278,15 +277,14 @@ struct PlayerSheetView: View {
 
     private var volumeRow: some View {
         HStack(spacing: 10) {
-            Image(systemName: "speaker.wave.1.fill")
+            Image(systemName: volumeObserver.percent == 0 ? "speaker.slash.fill" : "speaker.wave.1.fill")
                 .font(.system(size: 13))
-                .foregroundColor(textMuted)
-            Slider(value: $volumeVal, in: 0...100, onEditingChanged: { _ in })
-                .tint(.white)
-                .onChange(of: volumeVal) { newV in
-                    AudioSessionManager.shared.setSystemVolume(percent: Int(newV.rounded()))
-                }
-            Text("\(Int(volumeVal.rounded()))%")
+                .foregroundColor(volumeObserver.percent == 0 ? crimson : textMuted)
+
+            NativeSystemVolumeSlider()
+                .frame(height: 28)
+
+            Text("\(volumeObserver.percent)%")
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
                 .foregroundColor(textMuted)
@@ -404,5 +402,35 @@ struct PlayerSheetView: View {
         let m = (total % 3600) / 60
         let s = total % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+}
+
+// MARK: - Native Apple Hardware Volume Slider (100% iOS 16-27 Compatible)
+
+private struct NativeSystemVolumeSlider: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView(frame: .zero)
+        view.tintColor = .white
+        return view
+    }
+
+    func updateUIView(_ uiView: MPVolumeView, context: Context) {}
+}
+
+@MainActor
+private final class SystemVolumeObserver: ObservableObject {
+    @Published var percent: Int = 50
+    private var observation: NSKeyValueObservation?
+
+    init() {
+        let session = AVAudioSession.sharedInstance()
+        self.percent = max(0, min(100, Int((session.outputVolume * 100.0).rounded())))
+        self.observation = session.observe(\.outputVolume, options: [.new]) { [weak self] _, change in
+            guard let vol = change.newValue else { return }
+            let pct = max(0, min(100, Int((vol * 100.0).rounded())))
+            Task { @MainActor in
+                self?.percent = pct
+            }
+        }
     }
 }
