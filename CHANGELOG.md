@@ -1,5 +1,16 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.2.1 (2026-12-10) — Algoriddim djay-Style Pro DJ Console Overhaul (DJ-Only Isolated Update)
+- **ยกเครื่องหน้า `DJ Mix` ให้ใกล้เคียงแอป Algoriddim djay ที่สุด (แก้เฉพาะไฟล์ `DJMixerController.swift` และ `DJMixerView.swift` โดยไม่แตะโค้ดส่วนอื่นของแอปแม้แต่บรรทัดเดียว)**:
+  - **Dual Stacked Parallel Waveforms** ด้านบนสุด (Deck A ซ้อน Deck B) พร้อมเส้น Playhead, มาร์กเกอร์ Hot Cue, ไฮไลต์ช่วง Loop และลากนิ้วสครับข้ามจุดบนเวฟฟอร์มได้ทันที
+  - **โหมด `Turntables`** แสดงจานแผ่นเสียงคู่ (Deck A ซ้าย / Deck B ขวา) พร้อม **Tonearm แขนหัวเข็มขยับอัตโนมัติ**, วงแหวนความคืบหน้า, **ลากนิ้วบนแผ่นเสียงเพื่อ Scratch/Scrub ได้จริง**, ปุ่ม `CUE` แบบ djay, `SYNC`, `TAP BPM`, แถบ Tempo และ Quick Filter
+  - **โหมด `EQ / Filter`** แยก 3 ย่าน (`HIGH`/`MID`/`LOW` + ปุ่ม `KILL`), **Color Filter (`LPF ◄─ 0 ─► HPF`)** ด้วย Web Audio Resonance Filter จริง และมาตรวัด **Stereo Vertical LED VU Meter** คู่ตรงกลาง
+  - **โหมด `FX / Pads`** แผ่นสัมผัส **2D Touch XY FX Pad** (Web Audio Echo/Delay จริง + ปุ่ม `HOLD`), **4 Hot Cue Pads** และ **Tempo-Synced Auto-Loop (`1/2`, `1`, `4`, `8` Beats)**
+  - **โหมด `Sampler`** แป้นเสียง DJ สังเคราะห์ผ่าน Web Audio สด 8 เสียง (`AIR HORN`, `LASER`, `SIREN`, `RISER`, `808 KICK`, `CLAP`, `HI-HAT`, `CRASH`)
+  - **Crossfader & Automix Dock ตรึงติดด้านล่างตลอดเวลา** พร้อมเลือกสไตล์การเปลี่ยนเพลงอัตโนมัติ (`Smooth`, `Filter`, `Bass Swap`)
+
+---
+
 ## v3.2.0 (2026-12-10) — KONG DJ 2-Deck Controller Tab
 - **เพิ่มแท็บเมนูใหม่ด้านล่าง `DJ Mix` — หน้ามิกซ์เพลงสไตล์ DJ Controller เต็มรูปแบบ (`DJMixerController.swift`, `DJMixerView.swift`, `MainTabView.swift`)**:
   - **2 Deck อิสระ (`DECK A` สีฟ้า Cyan + `DECK B` สีแดง Crimson)** เล่นเพลงจาก YouTube พร้อมกันได้แบบไร้โฆษณา พร้อมจาน Vinyl Jog Wheel หมุนตามเพลง + ปุ่ม Nudge `-2s`/`+2s` + มาตรวัดเสียง VU Meter สด

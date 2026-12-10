@@ -3,14 +3,58 @@ import SwiftUI
 import UIKit
 import WebKit
 
-// MARK: - Deck Identifier
+// MARK: - Deck Identifier & Automix Style
 
 enum DJDeckID: String, CaseIterable {
     case a = "A"
     case b = "B"
 }
 
-// MARK: - Single DJ Deck Engine (Independent Ad-Free WKWebView + Real Web Audio 3-Band EQ & Gain DSP)
+enum DJAutomixStyle: String, CaseIterable, Identifiable {
+    case smooth = "Smooth"
+    case filterSweep = "Filter"
+    case bassSwap = "Bass Swap"
+    var id: String { rawValue }
+}
+
+enum DJSamplerPad: String, CaseIterable, Identifiable {
+    case airhorn = "AIR HORN"
+    case laser = "LASER"
+    case siren = "SIREN"
+    case riser = "RISER"
+    case kick = "808 KICK"
+    case clap = "CLAP"
+    case hihat = "HI-HAT"
+    case crash = "CRASH"
+
+    var id: String { rawValue }
+    var jsKey: String {
+        switch self {
+        case .airhorn: return "airhorn"
+        case .laser: return "laser"
+        case .siren: return "siren"
+        case .riser: return "riser"
+        case .kick: return "kick"
+        case .clap: return "clap"
+        case .hihat: return "hihat"
+        case .crash: return "crash"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .airhorn: return "megaphone.fill"
+        case .laser: return "bolt.fill"
+        case .siren: return "bell.and.waves.left.and.right.fill"
+        case .riser: return "chart.line.uptrend.xyaxis"
+        case .kick: return "circle.circle.fill"
+        case .clap: return "hands.clap.fill"
+        case .hihat: return "sparkles"
+        case .crash: return "burst.fill"
+        }
+    }
+}
+
+// MARK: - Single DJ Deck Engine (Algoriddim djay-grade Web Audio DSP: 3-Band EQ + Color Filter LPF/HPF + Echo/Delay XY FX + Sampler + Beat Loops)
 
 @MainActor
 final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
@@ -22,21 +66,30 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published var isLoading: Bool = false
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
-    @Published var vuLevel: Double = 0 // 0.0 ... 1.0 live audio meter
+    @Published var vuLevel: Double = 0            // 0.0 ... 1.0 live audio level
     @Published var webAudioActive: Bool = false
+    @Published var waveformBars: [Double] = DJDeckEngine.makeWaveform(seed: "default")
 
-    // DSP & DJ Parameters
-    @Published var deckGain: Double = 1.0          // 0.0 ... 1.0 channel fader
+    // Mixer & DSP Parameters
+    @Published var deckGain: Double = 1.0          // 0.0 ... 1.0 vertical channel fader
     @Published var eqLowDb: Double = 0.0           // -18 ... +12 dB (Bass 200Hz)
     @Published var eqMidDb: Double = 0.0           // -18 ... +12 dB (Mid 1000Hz)
     @Published var eqHighDb: Double = 0.0          // -18 ... +12 dB (Treble 3800Hz)
+    @Published var filterSweep: Double = 0.0       // -1.0 (LPF) ... 0.0 (OFF) ... +1.0 (HPF)
+    @Published var fxEnabled: Bool = false         // XY Echo/Filter FX active
+    @Published var fxX: Double = 0.5               // 0.0 ... 1.0 (Delay time / resonance freq)
+    @Published var fxY: Double = 0.0               // 0.0 ... 1.0 (Wet mix / feedback)
+
+    // Tempo & Cue / Loop
     @Published var tempoRate: Double = 1.0         // 0.75 ... 1.25 (-25% ... +25%)
     @Published var keyLock: Bool = true            // preservesPitch
-    @Published var baseBPM: Double = 124.0         // User-tapped or default base BPM
-    @Published var hotCues: [Double?] = [nil, nil, nil]
+    @Published var baseBPM: Double = 124.0
+    @Published var mainCuePoint: Double = 0.0      // Classic djay CUE button marker
+    @Published var hotCues: [Double?] = [nil, nil, nil, nil]
     @Published var loopActive: Bool = false
-    @Published var loopLengthSec: Double = 4.0
+    @Published var loopBeats: Double = 4.0
     @Published var loopStartSec: Double = 0.0
+    @Published var loopEndSec: Double = 0.0
 
     var effectiveBPM: Double { baseBPM * tempoRate }
 
@@ -85,6 +138,11 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         wv.navigationDelegate = self
         wv.uiDelegate = self
 
+        // Preload blank page so Web Audio Sampler works immediately on Deck A even before loading a track
+        if deckId == .a {
+            wv.loadHTMLString("<!doctype html><html><body style='background:#000'></body></html>", baseURL: nil)
+        }
+
         installContentBlocker()
     }
 
@@ -98,8 +156,12 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         currentTime = 0
         duration = 0
         vuLevel = 0
-        hotCues = [nil, nil, nil]
+        mainCuePoint = 0
+        hotCues = [nil, nil, nil, nil]
         loopActive = false
+        loopStartSec = 0
+        loopEndSec = 0
+        waveformBars = Self.makeWaveform(seed: newTrack.id)
 
         let escaped = newTrack.id.replacingOccurrences(of: "'", with: "")
         let isOnYT = (webView.url?.host?.lowercased().contains("youtube.com") == true)
@@ -145,6 +207,24 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         if isPlaying { pause() } else { play() }
     }
 
+    /// Classic djay CUE button behavior:
+    /// - While playing -> snap back to mainCuePoint and pause
+    /// - While paused at another position -> set new mainCuePoint here
+    /// - While paused at mainCuePoint -> seek cleanly to mainCuePoint
+    func pressMainCue() {
+        guard track != nil else { return }
+        if isPlaying {
+            pause()
+            seek(to: mainCuePoint)
+        } else {
+            if abs(currentTime - mainCuePoint) > 0.35 {
+                mainCuePoint = currentTime
+            } else {
+                seek(to: mainCuePoint)
+            }
+        }
+    }
+
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
         let clamped = duration > 0 ? max(0, min(duration, seconds)) : max(0, seconds)
@@ -156,7 +236,14 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         seek(to: currentTime + delta)
     }
 
-    // MARK: - Hot Cues & Auto Loop
+    func scratch(byDeltaSeconds delta: Double) {
+        guard track != nil, delta.isFinite else { return }
+        let target = duration > 0 ? max(0, min(duration, currentTime + delta)) : max(0, currentTime + delta)
+        currentTime = target
+        webView.evaluateJavaScript("window.__djSeek && window.__djSeek(\(target));", completionHandler: nil)
+    }
+
+    // MARK: - Hot Cues (4 Pads) & Tempo-Synced Beat Loops
 
     func triggerHotCue(index: Int) {
         guard (0..<hotCues.count).contains(index), track != nil else { return }
@@ -173,17 +260,24 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         hotCues[index] = nil
     }
 
-    func toggleLoop(lengthSec: Double) {
-        if loopActive && abs(loopLengthSec - lengthSec) < 0.1 {
-            loopActive = false
-            webView.evaluateJavaScript("window.__djSetLoop && window.__djSetLoop(false, 0, 0);", completionHandler: nil)
+    func toggleBeatLoop(beats: Double) {
+        guard track != nil else { return }
+        if loopActive && abs(loopBeats - beats) < 0.05 {
+            clearLoop()
         } else {
-            loopLengthSec = lengthSec
+            loopBeats = beats
+            let secPerBeat = 60.0 / max(60.0, effectiveBPM)
+            let len = max(0.35, secPerBeat * beats)
             loopStartSec = currentTime
+            loopEndSec = duration > 0 ? min(duration, loopStartSec + len) : (loopStartSec + len)
             loopActive = true
-            let end = loopStartSec + lengthSec
-            webView.evaluateJavaScript("window.__djSetLoop && window.__djSetLoop(true, \(loopStartSec), \(end));", completionHandler: nil)
+            webView.evaluateJavaScript("window.__djSetLoop && window.__djSetLoop(true, \(loopStartSec), \(loopEndSec));", completionHandler: nil)
         }
+    }
+
+    func clearLoop() {
+        loopActive = false
+        webView.evaluateJavaScript("window.__djSetLoop && window.__djSetLoop(false, 0, 0);", completionHandler: nil)
     }
 
     // MARK: - BPM Tap & Sync
@@ -194,9 +288,7 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             tapTimestamps.removeAll()
         }
         tapTimestamps.append(now)
-        if tapTimestamps.count > 6 {
-            tapTimestamps.removeFirst()
-        }
+        if tapTimestamps.count > 6 { tapTimestamps.removeFirst() }
         guard tapTimestamps.count >= 2 else { return }
         var total: TimeInterval = 0
         for i in 1..<tapTimestamps.count {
@@ -205,18 +297,15 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         let avg = total / Double(tapTimestamps.count - 1)
         guard avg > 0.25 && avg < 1.5 else { return }
         let measured = 60.0 / avg
-        // Store base BPM normalized by current tempoRate so changing tempo scales cleanly
-        let computedBase = max(60, min(200, measured / max(0.5, tempoRate)))
-        baseBPM = computedBase.rounded()
+        baseBPM = max(60, min(200, (measured / max(0.5, tempoRate)).rounded()))
     }
 
     func syncTempo(toTargetBPM targetBPM: Double) {
         guard baseBPM > 40, targetBPM > 40 else { return }
-        let ratio = targetBPM / baseBPM
-        setTempoRate(max(0.75, min(1.25, ratio)))
+        setTempoRate(max(0.75, min(1.25, targetBPM / baseBPM)))
     }
 
-    // MARK: - DSP Parameters
+    // MARK: - DSP Controls (EQ + Color Filter + XY FX + Tempo)
 
     func setCrossfadeMultiplier(_ mult: Double) {
         crossfadeMultiplier = max(0, min(1, mult))
@@ -243,10 +332,23 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         pushDSP()
     }
 
-    func resetEQ() {
+    func setFilterSweep(_ val: Double) {
+        filterSweep = max(-1.0, min(1.0, val))
+        pushDSP()
+    }
+
+    func setXYFX(enabled: Bool, x: Double, y: Double) {
+        fxEnabled = enabled
+        fxX = max(0, min(1, x))
+        fxY = max(0, min(1, y))
+        pushDSP()
+    }
+
+    func resetEQAndFilter() {
         eqLowDb = 0
         eqMidDb = 0
         eqHighDb = 0
+        filterSweep = 0
         pushDSP()
     }
 
@@ -260,12 +362,38 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         pushDSP()
     }
 
+    func triggerSamplerPad(_ pad: DJSamplerPad, volume: Double) {
+        AudioSessionManager.shared.activateSession()
+        let v = max(0.05, min(1.0, volume))
+        webView.evaluateJavaScript("window.__djSample && window.__djSample('\(pad.jsKey)', \(v));", completionHandler: nil)
+    }
+
     func pushDSP() {
         let finalGain = max(0, min(1, deckGain * crossfadeMultiplier))
         let js = """
-        window.__djDSP && window.__djDSP(\(finalGain), \(eqLowDb), \(eqMidDb), \(eqHighDb), \(tempoRate), \(keyLock ? "true" : "false"));
+        window.__djDSP && window.__djDSP(\(finalGain), \(eqLowDb), \(eqMidDb), \(eqHighDb), \(filterSweep), \(fxEnabled ? "true" : "false"), \(fxX), \(fxY), \(tempoRate), \(keyLock ? "true" : "false"));
         """
         webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    // MARK: - Deterministic Rich Visual Waveform (100 bars per song)
+
+    static func makeWaveform(seed: String) -> [Double] {
+        var h: UInt64 = 5381
+        for u in seed.utf8 { h = ((h << 5) &+ h) &+ UInt64(u) }
+        var bars: [Double] = []
+        bars.reserveCapacity(96)
+        for i in 0..<96 {
+            h = h &* 6364136223846793005 &+ 1442695040888963407
+            let rand = Double((h >> 33) & 0xFFFF) / Double(0xFFFF)
+            // Musical envelope (intro -> drop -> verse -> chorus -> outro)
+            let pos = Double(i) / 96.0
+            let env = 0.45 + 0.45 * sin(pos * .pi) + 0.12 * sin(pos * .pi * 6.0)
+            let beatAccent = (i % 4 == 0) ? 0.18 : 0.0
+            let val = max(0.14, min(1.0, (0.35 + rand * 0.55) * env + beatAccent))
+            bars.append(val)
+        }
+        return bars
     }
 
     // MARK: - WKNavigationDelegate
@@ -333,7 +461,7 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
 
-    // MARK: - Injected DJ Engine JS (Ad Pruner + Real Web Audio 3-Band EQ / Gain / VU / Loop / Tempo)
+    // MARK: - Injected DJ DSP + Web Audio Sampler JS
 
     private static let djInjectedJS = #"""
 (function() {
@@ -346,20 +474,28 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   var dspLow = 0.0;
   var dspMid = 0.0;
   var dspHigh = 0.0;
+  var dspFilter = 0.0; // -1 LPF ... 0 OFF ... +1 HPF
+  var dspFxOn = false;
+  var dspFxX = 0.5;
+  var dspFxY = 0.0;
   var dspRate = 1.0;
   var dspKeyLock = true;
   var loopOn = false;
   var loopStart = 0;
   var loopEnd = 0;
 
-  // Web Audio DSP Graph (wired safely ONLY on same-origin blob: streams so cross-origin HLS never mutes!)
   var audioCtx = null;
   var srcNode = null;
   var srcVideo = null;
   var lowNode = null;
   var midNode = null;
   var highNode = null;
-  var gainNode = null;
+  var colorFilter = null;
+  var dryGain = null;
+  var delayNode = null;
+  var fbGain = null;
+  var wetGain = null;
+  var masterGain = null;
   var analyser = null;
   var vuBuf = null;
   var dspWired = false;
@@ -373,6 +509,16 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
   }
 
   try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+
+  function getAudioCtx() {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === 'suspended') {
+      try { audioCtx.resume(); } catch (e) {}
+    }
+    return audioCtx;
+  }
 
   // Ad Pruner
   function stripAds(o) {
@@ -436,9 +582,8 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
   function ensureWebAudio(v) {
     if (!v) return;
-    // CRITICAL: Only wire createMediaElementSource on same-origin blob: streams (MSE/ManagedMediaSource on iOS 17.1+ / 27)
-    // so non-blob cross-origin HLS streams are NEVER silenced by CORS!
     var src = v.currentSrc || v.src || '';
+    // Wire Web Audio ONLY on same-origin blob: streams so non-blob cross-origin HLS never silences!
     if (src.indexOf('blob:') !== 0) return;
     if (dspWired && srcVideo === v) {
       if (audioCtx && audioCtx.state === 'suspended') {
@@ -447,40 +592,61 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       return;
     }
     try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!audioCtx) audioCtx = new AC();
-      if (audioCtx.state === 'suspended') {
-        try { audioCtx.resume(); } catch (e) {}
-      }
+      var ctx = getAudioCtx();
+      if (!ctx) return;
       if (srcNode) { try { srcNode.disconnect(); } catch (e) {} }
-      srcNode = audioCtx.createMediaElementSource(v);
+      srcNode = ctx.createMediaElementSource(v);
       srcVideo = v;
 
-      lowNode = audioCtx.createBiquadFilter();
+      lowNode = ctx.createBiquadFilter();
       lowNode.type = 'lowshelf';
       lowNode.frequency.value = 200;
 
-      midNode = audioCtx.createBiquadFilter();
+      midNode = ctx.createBiquadFilter();
       midNode.type = 'peaking';
       midNode.frequency.value = 1000;
       midNode.Q.value = 1.0;
 
-      highNode = audioCtx.createBiquadFilter();
+      highNode = ctx.createBiquadFilter();
       highNode.type = 'highshelf';
       highNode.frequency.value = 3800;
 
-      gainNode = audioCtx.createGain();
-      analyser = audioCtx.createAnalyser();
+      colorFilter = ctx.createBiquadFilter();
+      colorFilter.type = 'allpass';
+      colorFilter.frequency.value = 1000;
+      colorFilter.Q.value = 2.8;
+
+      dryGain = ctx.createGain();
+      delayNode = ctx.createDelay(1.0);
+      delayNode.delayTime.value = 0.25;
+      fbGain = ctx.createGain();
+      fbGain.gain.value = 0.0;
+      wetGain = ctx.createGain();
+      wetGain.gain.value = 0.0;
+
+      masterGain = ctx.createGain();
+      analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       vuBuf = new Uint8Array(analyser.frequencyBinCount);
 
       srcNode.connect(lowNode);
       lowNode.connect(midNode);
       midNode.connect(highNode);
-      highNode.connect(gainNode);
-      gainNode.connect(analyser);
-      analyser.connect(audioCtx.destination);
+      highNode.connect(colorFilter);
+
+      // Dry path
+      colorFilter.connect(dryGain);
+      dryGain.connect(masterGain);
+
+      // Echo/Delay Wet FX loop
+      colorFilter.connect(delayNode);
+      delayNode.connect(fbGain);
+      fbGain.connect(delayNode);
+      delayNode.connect(wetGain);
+      wetGain.connect(masterGain);
+
+      masterGain.connect(analyser);
+      analyser.connect(ctx.destination);
       dspWired = true;
       applyDSPToNodes(v);
     } catch (e) {}
@@ -492,7 +658,38 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       try { lowNode.gain.setTargetAtTime(dspLow, t, 0.02); } catch (e) {}
       try { midNode.gain.setTargetAtTime(dspMid, t, 0.02); } catch (e) {}
       try { highNode.gain.setTargetAtTime(dspHigh, t, 0.02); } catch (e) {}
-      try { gainNode.gain.setTargetAtTime(dspGain, t, 0.02); } catch (e) {}
+      try { masterGain.gain.setTargetAtTime(dspGain, t, 0.02); } catch (e) {}
+
+      // Classic djay Color Filter (LPF < -0.04, OFF, HPF > +0.04)
+      try {
+        if (dspFilter < -0.04) {
+          colorFilter.type = 'lowpass';
+          var normL = 1.0 + dspFilter; // 0.0 (deepest bass) .. 0.96 (open)
+          var freqL = 180 * Math.pow(80, normL); // 180Hz .. 14.4kHz
+          colorFilter.frequency.setTargetAtTime(freqL, t, 0.025);
+          colorFilter.Q.setTargetAtTime(3.0, t, 0.025);
+        } else if (dspFilter > 0.04) {
+          colorFilter.type = 'highpass';
+          var freqH = 70 * Math.pow(100, dspFilter); // 70Hz .. 7kHz
+          colorFilter.frequency.setTargetAtTime(freqH, t, 0.025);
+          colorFilter.Q.setTargetAtTime(3.0, t, 0.025);
+        } else {
+          colorFilter.type = 'allpass';
+        }
+      } catch (e) {}
+
+      // XY Echo/Delay FX Pad
+      try {
+        if (dspFxOn && dspFxY > 0.03) {
+          var dTime = 0.08 + dspFxX * 0.48; // 80ms .. 560ms
+          delayNode.delayTime.setTargetAtTime(dTime, t, 0.03);
+          fbGain.gain.setTargetAtTime(Math.min(0.72, dspFxY * 0.72), t, 0.03);
+          wetGain.gain.setTargetAtTime(dspFxY * 0.85, t, 0.03);
+        } else {
+          fbGain.gain.setTargetAtTime(0.0, t, 0.04);
+          wetGain.gain.setTargetAtTime(0.0, t, 0.04);
+        }
+      } catch (e) {}
     }
     var mp = getPlayer();
     if (mp && typeof mp.setVolume === 'function') {
@@ -508,6 +705,103 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
   }
 
+  // Built-in Club DJ Web Audio Synthesizer (Zero-latency 8 Sampler Pads!)
+  window.__djSample = function(kind, vol) {
+    try {
+      var ctx = getAudioCtx();
+      if (!ctx) return;
+      var t = ctx.currentTime;
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(vol || 0.75, t);
+      g.connect(ctx.destination);
+
+      if (kind === 'airhorn') {
+        var freqs = [392, 493.88, 587.33];
+        for (var i = 0; i < freqs.length; i++) {
+          var o = ctx.createOscillator();
+          o.type = 'sawtooth';
+          o.frequency.setValueAtTime(freqs[i] * 0.94, t);
+          o.frequency.exponentialRampToValueAtTime(freqs[i], t + 0.05);
+          o.frequency.setValueAtTime(freqs[i], t + 0.65);
+          var flt = ctx.createBiquadFilter();
+          flt.type = 'bandpass';
+          flt.frequency.value = 1400;
+          var og = ctx.createGain();
+          og.gain.setValueAtTime(0.001, t);
+          og.gain.linearRampToValueAtTime(0.32, t + 0.02);
+          og.gain.setValueAtTime(0.28, t + 0.55);
+          og.gain.exponentialRampToValueAtTime(0.001, t + 0.85);
+          o.connect(flt); flt.connect(og); og.connect(g);
+          o.start(t); o.stop(t + 0.88);
+        }
+      } else if (kind === 'laser') {
+        var o = ctx.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(1900, t);
+        o.frequency.exponentialRampToValueAtTime(140, t + 0.38);
+        var og = ctx.createGain();
+        og.gain.setValueAtTime(0.6, t);
+        og.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+        o.connect(og); og.connect(g);
+        o.start(t); o.stop(t + 0.42);
+      } else if (kind === 'siren') {
+        var o = ctx.createOscillator();
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(520, t);
+        o.frequency.linearRampToValueAtTime(1180, t + 0.35);
+        o.frequency.linearRampToValueAtTime(520, t + 0.7);
+        o.frequency.linearRampToValueAtTime(1180, t + 1.05);
+        var og = ctx.createGain();
+        og.gain.setValueAtTime(0.55, t);
+        og.gain.exponentialRampToValueAtTime(0.001, t + 1.15);
+        o.connect(og); og.connect(g);
+        o.start(t); o.stop(t + 1.18);
+      } else if (kind === 'riser') {
+        var buf = ctx.createBuffer(1, ctx.sampleRate * 1.4, ctx.sampleRate);
+        var d = buf.getChannelData(0);
+        for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        var ns = ctx.createBufferSource();
+        ns.buffer = buf;
+        var flt = ctx.createBiquadFilter();
+        flt.type = 'bandpass';
+        flt.Q.value = 4.0;
+        flt.frequency.setValueAtTime(220, t);
+        flt.frequency.exponentialRampToValueAtTime(5200, t + 1.35);
+        var og = ctx.createGain();
+        og.gain.setValueAtTime(0.04, t);
+        og.gain.exponentialRampToValueAtTime(0.85, t + 1.3);
+        og.gain.exponentialRampToValueAtTime(0.001, t + 1.4);
+        ns.connect(flt); flt.connect(og); og.connect(g);
+        ns.start(t);
+      } else if (kind === 'kick') {
+        var o = ctx.createOscillator();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(155, t);
+        o.frequency.exponentialRampToValueAtTime(42, t + 0.14);
+        var og = ctx.createGain();
+        og.gain.setValueAtTime(1.0, t);
+        og.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
+        o.connect(og); og.connect(g);
+        o.start(t); o.stop(t + 0.4);
+      } else if (kind === 'clap' || kind === 'hihat' || kind === 'crash') {
+        var dur = kind === 'crash' ? 1.1 : (kind === 'clap' ? 0.18 : 0.07);
+        var buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+        var d = buf.getChannelData(0);
+        for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        var ns = ctx.createBufferSource();
+        ns.buffer = buf;
+        var flt = ctx.createBiquadFilter();
+        flt.type = kind === 'clap' ? 'bandpass' : 'highpass';
+        flt.frequency.value = kind === 'clap' ? 1350 : (kind === 'hihat' ? 7500 : 4200);
+        var og = ctx.createGain();
+        og.gain.setValueAtTime(kind === 'clap' ? 0.85 : 0.55, t);
+        og.gain.exponentialRampToValueAtTime(0.001, t + dur);
+        ns.connect(flt); flt.connect(og); og.connect(g);
+        ns.start(t);
+      }
+    } catch (e) {}
+  };
+
   function readVU(v) {
     if (!v || v.paused || v.ended || dspGain <= 0.01) return 0;
     if (dspWired && analyser && vuBuf) {
@@ -518,18 +812,21 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
           var d = (vuBuf[i] - 128) / 128.0;
           sum += d * d;
         }
-        return Math.min(1, Math.sqrt(sum / vuBuf.length) * 3.2);
+        return Math.min(1, Math.sqrt(sum / vuBuf.length) * 3.4);
       } catch (e) {}
     }
-    // Smooth fallback visual meter when running on non-blob HLS
     return Math.min(1, (0.35 + 0.45 * Math.abs(Math.sin(Date.now() * 0.009))) * dspGain);
   }
 
-  window.__djDSP = function(gain, low, mid, high, rate, keyLock) {
+  window.__djDSP = function(gain, low, mid, high, flt, fxOn, fxX, fxY, rate, keyLock) {
     dspGain = gain;
     dspLow = low;
     dspMid = mid;
     dspHigh = high;
+    dspFilter = flt;
+    dspFxOn = !!fxOn;
+    dspFxX = fxX;
+    dspFxY = fxY;
     dspRate = rate;
     dspKeyLock = !!keyLock;
     var v = getVideo();
@@ -622,7 +919,6 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
   };
 
-  // High-frequency loop & telemetry (120ms for tight auto-looping & smooth VU meter)
   setInterval(function() {
     var v = getVideo();
     if (!v) return;
@@ -637,7 +933,7 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     applyDSPToNodes(v);
 
     var cur = isFinite(v.currentTime) ? v.currentTime : 0;
-    if (loopOn && loopEnd > loopStart + 0.5 && cur >= loopEnd) {
+    if (loopOn && loopEnd > loopStart + 0.25 && cur >= loopEnd) {
       try { v.currentTime = loopStart; } catch (e) {}
       cur = loopStart;
     }
@@ -656,7 +952,7 @@ final class DJDeckEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUI
       vu: readVU(v),
       dsp: dspWired
     });
-  }, 150);
+  }, 120);
 })();
 """#
 }
@@ -671,7 +967,7 @@ private final class DJWeakScriptHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-// MARK: - 2-Deck DJ Mixer Controller (Crossfader + Equal-Power Curve + Auto-Mix)
+// MARK: - 2-Deck DJ Mixer Controller (djay Crossfader + Automix Transitions + Live Sampler)
 
 @MainActor
 final class DJMixerController: ObservableObject {
@@ -681,6 +977,8 @@ final class DJMixerController: ObservableObject {
     /// -1.0 = 100% Deck A, 0.0 = 50/50 Center, +1.0 = 100% Deck B
     @Published var crossfader: Double = 0.0
     @Published var isAutoMixing: Bool = false
+    @Published var automixStyle: DJAutomixStyle = .smooth
+    @Published var samplerVolume: Double = 0.8
 
     private var autoMixTask: Task<Void, Never>?
 
@@ -701,42 +999,66 @@ final class DJMixerController: ObservableObject {
     private func applyCrossfader(_ value: Double) {
         let clamped = max(-1.0, min(1.0, value))
         crossfader = clamped
-        // Equal-power crossfade curve (keeps center mix punchy without volume dip!)
-        let norm = (clamped + 1.0) / 2.0 // 0.0 (A) ... 1.0 (B)
-        let multA = cos(norm * .pi / 2.0)
-        let multB = sin(norm * .pi / 2.0)
-        deckA.setCrossfadeMultiplier(multA)
-        deckB.setCrossfadeMultiplier(multB)
+        let norm = (clamped + 1.0) / 2.0
+        deckA.setCrossfadeMultiplier(cos(norm * .pi / 2.0))
+        deckB.setCrossfadeMultiplier(sin(norm * .pi / 2.0))
     }
 
-    /// Smoothly crossfades from the active side to the opposite deck over 4 seconds!
+    func triggerSample(_ pad: DJSamplerPad) {
+        // Synthesize directly in Deck A's WebContent AudioContext (same process, zero AVAudioSession clash!)
+        deckA.triggerSamplerPad(pad, volume: samplerVolume)
+    }
+
+    /// djay-style Automix Transition (Smooth / Filter Sweep / Bass Swap over 5 seconds!)
     func startAutoCrossfade() {
         if isAutoMixing {
             autoMixTask?.cancel()
             isAutoMixing = false
             return
         }
-        let target: Double = crossfader <= 0 ? 1.0 : -1.0
+        let goingToB = crossfader <= 0
+        let target: Double = goingToB ? 1.0 : -1.0
         let start = crossfader
-        // Auto-start target deck if it has a track and is paused
-        if target > 0 && deckB.track != nil && !deckB.isPlaying {
-            deckB.play()
-        } else if target < 0 && deckA.track != nil && !deckA.isPlaying {
-            deckA.play()
+        let outDeck = goingToB ? deckA : deckB
+        let inDeck = goingToB ? deckB : deckA
+
+        if inDeck.track != nil && !inDeck.isPlaying {
+            inDeck.play()
+        }
+
+        let style = automixStyle
+        if style == .bassSwap {
+            inDeck.setEQLow(-18)
+        } else if style == .filterSweep {
+            inDeck.setFilterSweep(-0.65)
         }
 
         isAutoMixing = true
         autoMixTask?.cancel()
         autoMixTask = Task { @MainActor [weak self] in
-            let steps = 40
-            let stepNs: UInt64 = 100_000_000 // 4.0s total
+            let steps = 50
+            let stepNs: UInt64 = 100_000_000 // 5.0s club transition
             for step in 1...steps {
                 try? await Task.sleep(nanoseconds: stepNs)
                 guard let self, !Task.isCancelled else { return }
-                let progress = Double(step) / Double(steps)
-                self.applyCrossfader(start + (target - start) * progress)
+                let p = Double(step) / Double(steps)
+                self.applyCrossfader(start + (target - start) * p)
+
+                if style == .filterSweep {
+                    outDeck.setFilterSweep(p * 0.72)         // HPF sweep out
+                    inDeck.setFilterSweep(-(1.0 - p) * 0.65) // LPF sweep in
+                } else if style == .bassSwap {
+                    if p >= 0.48 {
+                        outDeck.setEQLow(-18)
+                        inDeck.setEQLow(0)
+                    }
+                }
             }
             guard let self else { return }
+            outDeck.setFilterSweep(0)
+            inDeck.setFilterSweep(0)
+            outDeck.setEQLow(0)
+            inDeck.setEQLow(0)
             self.isAutoMixing = false
         }
     }
