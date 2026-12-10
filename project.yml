@@ -19,30 +19,18 @@ targets:
     sources:
       - path: Sources
       - path: Resources/Assets.xcassets
-      - path: Resources/litetune-radio.html
-        buildPhase: resources
     info:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: KONG_TUBE
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
-          UISceneConfigurations:
-            CPTemplateApplicationSceneSessionRoleApplication:
-              - UISceneClassName: CPTemplateApplicationScene
-                UISceneConfigurationName: CarPlayConfiguration
-                UISceneDelegateClassName: "$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate"
         UIBackgroundModes:
           - audio
-        UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
         UIUserInterfaceStyle: Dark
         UILaunchScreen: {}
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-        NSPhotoLibraryAddUsageDescription: "KONG_TUBE ต้องการสิทธิ์บันทึกรูปภาพเพื่อเซฟภาพปกเพลงลงในอัลบั้มรูปของคุณ"
         LSApplicationQueriesSchemes:
           - sidestore
           - altstore
@@ -55,12 +43,10 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-    dependencies:
-      - sdk: CarPlay.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.litetune.browser
-        MARKETING_VERSION: "1.0.1"
+        MARKETING_VERSION: "3.0.0"
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Resources/Info.plist
         GENERATE_INFOPLIST_FILE: NO

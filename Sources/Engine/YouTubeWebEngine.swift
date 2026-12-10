@@ -1,0 +1,616 @@
+import Foundation
+import SwiftUI
+import UIKit
+import WebKit
+
+@MainActor
+final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    let webView: WKWebView
+
+    var onStateUpdate: ((Bool, Double, Double, String, String) -> Void)?
+    var onTrackEnded: ((String) -> Void)?
+    var onRemoteCommand: ((String) -> Void)?
+    var onLoadError: ((String) -> Void)?
+
+    private var hasLoadedYouTubeOrigin = false
+    private var activeVideoId: String = ""
+    private var desiredSpeed: Double = 1.0
+    private var weakHandler: WeakScriptHandler?
+
+    private static let mobileSafariUA =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
+
+    override init() {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.websiteDataStore = .default()
+
+        let ucc = WKUserContentController()
+        let script = WKUserScript(
+            source: Self.injectedJavaScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        ucc.addUserScript(script)
+        config.userContentController = ucc
+
+        let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 220), configuration: config)
+        wv.customUserAgent = Self.mobileSafariUA
+        wv.isOpaque = false
+        wv.backgroundColor = .black
+        wv.scrollView.backgroundColor = .black
+        wv.scrollView.isScrollEnabled = false
+        wv.scrollView.bounces = false
+        wv.scrollView.contentInsetAdjustmentBehavior = .never
+        self.webView = wv
+
+        super.init()
+
+        let proxy = WeakScriptHandler(target: self)
+        self.weakHandler = proxy
+        ucc.add(proxy, name: "kongBridge")
+        wv.navigationDelegate = self
+        wv.uiDelegate = self
+
+        installContentBlocker()
+    }
+
+    // MARK: - Playback Commands
+
+    func loadVideo(videoId: String, speed: Double) {
+        activeVideoId = videoId
+        desiredSpeed = speed
+        let escapedId = videoId.replacingOccurrences(of: "'", with: "")
+
+        let isOnYouTube = (webView.url?.host?.lowercased().contains("youtube.com") == true)
+        if hasLoadedYouTubeOrigin && isOnYouTube {
+            // In-place SPA load inside the ALREADY-LOADED WKWebView!
+            // Zero full-page reload -> works seamlessly even while the iPhone screen is LOCKED!
+            let js = "window.__kongLoadVideo && window.__kongLoadVideo('\(escapedId)', \(speed));"
+            webView.evaluateJavaScript(js) { [weak self] result, error in
+                Task { @MainActor in
+                    guard let self else { return }
+                    let handled = (result as? Bool) == true
+                    if error != nil || !handled {
+                        self.loadWatchPageDirectly(videoId: escapedId)
+                    }
+                }
+            }
+        } else {
+            loadWatchPageDirectly(videoId: escapedId)
+        }
+    }
+
+    private func loadWatchPageDirectly(videoId: String) {
+        guard let url = URL(string: "https://m.youtube.com/watch?v=\(videoId)") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("https://m.youtube.com/", forHTTPHeaderField: "Referer")
+        webView.load(req)
+    }
+
+    func play() {
+        webView.evaluateJavaScript("window.__kongCmd && window.__kongCmd('play', \(desiredSpeed));", completionHandler: nil)
+    }
+
+    func pause() {
+        webView.evaluateJavaScript("window.__kongCmd && window.__kongCmd('pause', \(desiredSpeed));", completionHandler: nil)
+    }
+
+    func seek(to seconds: Double) {
+        guard seconds.isFinite && seconds >= 0 else { return }
+        webView.evaluateJavaScript("window.__kongSeek && window.__kongSeek(\(seconds));", completionHandler: nil)
+    }
+
+    func setPlaybackSpeed(_ speed: Double) {
+        desiredSpeed = speed
+        webView.evaluateJavaScript("window.__kongSetSpeed && window.__kongSetSpeed(\(speed));", completionHandler: nil)
+    }
+
+    func notifyAppBackground(_ isBackground: Bool) {
+        webView.evaluateJavaScript("window.__kongSetBackground && window.__kongSetBackground(\(isBackground ? "true" : "false"));", completionHandler: nil)
+    }
+
+    func clearCache() {
+        let types: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeOfflineWebApplicationCache
+        ]
+        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {}
+    }
+
+    // MARK: - WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView.url?.host?.lowercased().contains("youtube.com") == true {
+            hasLoadedYouTubeOrigin = true
+            webView.evaluateJavaScript("window.__kongKickstart && window.__kongKickstart(\(desiredSpeed));", completionHandler: nil)
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let ns = error as NSError
+        if ns.code == NSURLErrorCancelled { return }
+        onLoadError?(error.localizedDescription)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let ns = error as NSError
+        if ns.code == NSURLErrorCancelled { return }
+        onLoadError?(error.localizedDescription)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        hasLoadedYouTubeOrigin = false
+        if !activeVideoId.isEmpty {
+            loadWatchPageDirectly(videoId: activeVideoId)
+        }
+    }
+
+    // Handle target="_blank" links safely without breaking playback
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        return nil
+    }
+
+    // MARK: - Message Handling
+
+    fileprivate func handleScriptMessage(_ body: Any) {
+        guard let dict = body as? [String: Any],
+              let type = dict["type"] as? String else { return }
+
+        switch type {
+        case "state":
+            let playing = (dict["playing"] as? Bool) ?? false
+            let cur = (dict["currentTime"] as? Double) ?? 0
+            let dur = (dict["duration"] as? Double) ?? 0
+            let vid = (dict["videoId"] as? String) ?? ""
+            let title = (dict["title"] as? String) ?? ""
+            onStateUpdate?(playing, cur, dur, vid, title)
+        case "ended":
+            let vid = (dict["videoId"] as? String) ?? activeVideoId
+            onTrackEnded?(vid)
+        case "remote":
+            if let cmd = dict["cmd"] as? String {
+                onRemoteCommand?(cmd)
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - Native WebKit Network Ad Blocker (Strict WebKit Regex Subset)
+
+    private func installContentBlocker() {
+        // Strict WebKit Content Blocker JSON rules: NO |, {}, (?:, \d, \w, \s, \b
+        let rules: [[String: Any]] = [
+            ["trigger": ["url-filter": "^https?://.*doubleclick\\.net/"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*googlesyndication\\.com/"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*googleadservices\\.com/"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*google-analytics\\.com/"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*imasdk\\.googleapis\\.com/"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*youtube\\.com/pagead/"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*youtube\\.com/api/stats/ads"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*youtube\\.com/ptracking"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*youtube\\.com/get_midroll_info"], "action": ["type": "block"]],
+            ["trigger": ["url-filter": "^https?://.*youtube\\.com/youtubei/v1/log_event"], "action": ["type": "block"]]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: rules),
+              let jsonStr = String(data: data, encoding: .utf8) else { return }
+
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "kong_tube_v3_adblock",
+            encodedContentRuleList: jsonStr
+        ) { [weak self] ruleList, _ in
+            guard let self, let ruleList else { return }
+            Task { @MainActor in
+                self.webView.configuration.userContentController.add(ruleList)
+            }
+        }
+    }
+
+    // MARK: - Injected JavaScript (Ad Pruner + Ad Auto-Skip + SPA Track Switch + Background Guard)
+
+    private static let injectedJavaScript = #"""
+(function() {
+  if (window.__kongV3Installed) return;
+  window.__kongV3Installed = true;
+
+  var userPaused = false;
+  var isBackground = false;
+  var desiredSpeed = 1.0;
+  var targetVideoId = '';
+  var endedSentForId = '';
+  var kickstartTimer = null;
+
+  function post(payload) {
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.kongBridge) {
+        window.webkit.messageHandlers.kongBridge.postMessage(payload);
+      }
+    } catch (e) {}
+  }
+
+  // 1. Visibility Spoofing: prevent YouTube JS from ever pausing when screen locks or app backgrounds
+  try {
+    Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+    Object.defineProperty(document, 'webkitHidden', { get: function() { return false; }, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+    var blockVis = function(e) { e.stopImmediatePropagation(); };
+    document.addEventListener('visibilitychange', blockVis, true);
+    document.addEventListener('webkitvisibilitychange', blockVis, true);
+    window.addEventListener('pagehide', blockVis, true);
+  } catch (e) {}
+
+  // 2. JSON Ad Pruner for /youtubei/v1/player and /next responses
+  function stripAds(obj) {
+    if (!obj || typeof obj !== 'object') return obj;
+    try {
+      delete obj.adPlacements;
+      delete obj.playerAds;
+      delete obj.adSlots;
+      delete obj.adBreakHeartbeatParams;
+      delete obj.adBreakParams;
+    } catch (e) {}
+    return obj;
+  }
+
+  try {
+    var origFetch = window.fetch;
+    if (origFetch) {
+      window.fetch = function(input, init) {
+        var url = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+        var p = origFetch.apply(this, arguments);
+        if (url && (url.indexOf('/youtubei/v1/player') !== -1 || url.indexOf('/youtubei/v1/next') !== -1)) {
+          return p.then(function(resp) {
+            try {
+              var clone = resp.clone();
+              return clone.json().then(function(json) {
+                stripAds(json);
+                return new Response(JSON.stringify(json), {
+                  status: resp.status,
+                  statusText: resp.statusText,
+                  headers: resp.headers
+                });
+              }).catch(function() { return resp; });
+            } catch (e) { return resp; }
+          });
+        }
+        return p;
+      };
+    }
+  } catch (e) {}
+
+  try {
+    var origParse = JSON.parse;
+    JSON.parse = function(text, reviver) {
+      var res = origParse.apply(this, arguments);
+      if (res && typeof res === 'object' && (res.adPlacements || res.playerAds || res.adSlots)) {
+        stripAds(res);
+      }
+      return res;
+    };
+  } catch (e) {}
+
+  // 3. Clean Player Stage CSS (hide web chrome, banners, popups, comments -> pure 16:9 video stage)
+  function injectCleanCSS() {
+    if (document.getElementById('kong-clean-css')) return;
+    var style = document.createElement('style');
+    style.id = 'kong-clean-css';
+    style.textContent = [
+      'html, body { background: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; height: 100% !important; width: 100% !important; }',
+      'ytm-mobile-topbar-renderer, ytm-pivot-bar-renderer, ytm-single-column-watch-next-results-renderer, ytm-item-section-renderer, ytm-mealbar-promo-renderer, ytm-promoted-sparkles-web-renderer, .ytp-ad-overlay-container, .ytp-ad-message-container, .ytp-pause-overlay, .ytp-suggested-action, .ytm-autonav-bar, tp-yt-paper-dialog, ytm-upsell-dialog-renderer { display: none !important; opacity: 0 !important; pointer-events: none !important; }',
+      '#player-container-id, .player-container, #movie_player, .html5-video-player, .html5-video-container, video.html5-main-video { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; max-width: 100vw !important; max-height: 100vh !important; background: #000 !important; object-fit: contain !important; z-index: 9999 !important; }'
+    ].join('\n');
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function getVideo() {
+    return document.querySelector('video.html5-main-video') || document.querySelector('video');
+  }
+
+  function getPlayer() {
+    return document.getElementById('movie_player');
+  }
+
+  function currentUrlVideoId() {
+    try {
+      var m = location.href.match(/[?&]v=([A-Za-z0-9_-]{11})/);
+      if (m) return m[1];
+    } catch (e) {}
+    return targetVideoId || '';
+  }
+
+  function isAdPlaying() {
+    var mp = getPlayer();
+    if (mp && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting'))) {
+      return true;
+    }
+    if (document.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-skip-button, .ytp-skip-ad-button')) {
+      return true;
+    }
+    return false;
+  }
+
+  function skipAnyAd() {
+    if (!isAdPlaying()) return false;
+    var v = getVideo();
+    if (v) {
+      v.muted = true;
+      if (isFinite(v.duration) && v.duration > 0 && v.currentTime < v.duration - 0.1) {
+        try { v.currentTime = v.duration; } catch (e) {}
+      }
+      try { v.playbackRate = 16; } catch (e) {}
+    }
+    var btns = document.querySelectorAll('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[class*="skip"]');
+    for (var i = 0; i < btns.length; i++) {
+      try { btns[i].click(); } catch (e) {}
+    }
+    return true;
+  }
+
+  function dismissConsentAndUnmute() {
+    var unmute = document.querySelector('.ytp-unmute, .ytp-unmute-inner, button[aria-label*="Unmute"], button[aria-label*="เปิดเสียง"]');
+    if (unmute) { try { unmute.click(); } catch (e) {} }
+    var v = getVideo();
+    if (v && v.muted && !isAdPlaying()) {
+      v.muted = false;
+      v.volume = 1.0;
+    }
+  }
+
+  function bindVideoGuards(v) {
+    if (!v || v.__kongBound) return;
+    v.__kongBound = true;
+    v.setAttribute('playsinline', '');
+    v.setAttribute('webkit-playsinline', '');
+
+    v.addEventListener('pause', function() {
+      // If iOS WebKit synthetically paused <video> during lock screen while user did NOT pause, resume immediately!
+      if (!userPaused && !v.ended && !isAdPlaying()) {
+        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 90);
+        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 300);
+        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 700);
+      }
+    });
+
+    v.addEventListener('ended', function() {
+      if (isAdPlaying()) return;
+      var vid = currentUrlVideoId();
+      if (vid && endedSentForId !== vid) {
+        endedSentForId = vid;
+        post({ type: 'ended', videoId: vid });
+      }
+    });
+  }
+
+  function kickstart(speed) {
+    if (speed) desiredSpeed = speed;
+    userPaused = false;
+    injectCleanCSS();
+    if (kickstartTimer) clearInterval(kickstartTimer);
+    var attempts = 0;
+    kickstartTimer = setInterval(function() {
+      attempts++;
+      injectCleanCSS();
+      if (skipAnyAd()) return;
+      var v = getVideo();
+      if (v) {
+        bindVideoGuards(v);
+        dismissConsentAndUnmute();
+        if (Math.abs(v.playbackRate - desiredSpeed) > 0.02) {
+          try { v.playbackRate = desiredSpeed; } catch (e) {}
+        }
+        if (v.paused && !userPaused) {
+          var p = getPlayer();
+          if (p && typeof p.playVideo === 'function') {
+            try { p.playVideo(); } catch (e) {}
+          }
+          try { v.play(); } catch (e) {}
+        }
+        if (!v.paused && v.currentTime > 0.2) {
+          clearInterval(kickstartTimer);
+          kickstartTimer = null;
+        }
+      }
+      if (attempts > 35) {
+        clearInterval(kickstartTimer);
+        kickstartTimer = null;
+      }
+    }, 200);
+  }
+
+  // 4. In-Place SPA Track Loader (Zero Page Reload -> Works While Screen Is Locked!)
+  window.__kongLoadVideo = function(videoId, speed) {
+    targetVideoId = videoId || '';
+    endedSentForId = '';
+    userPaused = false;
+    if (speed) desiredSpeed = speed;
+
+    try {
+      var mp = getPlayer();
+      if (mp && typeof mp.loadVideoById === 'function') {
+        mp.loadVideoById(videoId);
+        if (typeof mp.playVideo === 'function') mp.playVideo();
+        kickstart(desiredSpeed);
+        return true;
+      }
+    } catch (e) {}
+
+    // Fallback: trigger m.youtube.com native SPA router via synthetic internal anchor click
+    try {
+      var app = document.querySelector('ytm-app') || document.body;
+      if (app) {
+        var a = document.createElement('a');
+        a.href = '/watch?v=' + videoId;
+        a.style.display = 'none';
+        app.appendChild(a);
+        a.click();
+        setTimeout(function() { try { a.remove(); } catch (e) {} }, 100);
+        kickstart(desiredSpeed);
+        return true;
+      }
+    } catch (e) {}
+
+    return false;
+  };
+
+  window.__kongKickstart = function(speed) {
+    endedSentForId = '';
+    kickstart(speed);
+  };
+
+  window.__kongCmd = function(cmd, speed) {
+    if (speed) desiredSpeed = speed;
+    var v = getVideo();
+    var mp = getPlayer();
+    if (cmd === 'play') {
+      userPaused = false;
+      dismissConsentAndUnmute();
+      if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (e) {} }
+      if (v) {
+        try { v.playbackRate = desiredSpeed; } catch (e) {}
+        try { v.play(); } catch (e) {}
+      }
+    } else if (cmd === 'pause') {
+      userPaused = true;
+      if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (e) {} }
+      if (v) { try { v.pause(); } catch (e) {} }
+    }
+  };
+
+  window.__kongSeek = function(sec) {
+    var v = getVideo();
+    var mp = getPlayer();
+    if (mp && typeof mp.seekTo === 'function') {
+      try { mp.seekTo(sec, true); } catch (e) {}
+    }
+    if (v && isFinite(sec)) {
+      try { v.currentTime = sec; } catch (e) {}
+    }
+  };
+
+  window.__kongSetSpeed = function(speed) {
+    desiredSpeed = speed || 1.0;
+    var v = getVideo();
+    var mp = getPlayer();
+    if (mp && typeof mp.setPlaybackRate === 'function') {
+      try { mp.setPlaybackRate(desiredSpeed); } catch (e) {}
+    }
+    if (v && !isAdPlaying()) {
+      try { v.playbackRate = desiredSpeed; } catch (e) {}
+    }
+  };
+
+  window.__kongSetBackground = function(bg) {
+    isBackground = !!bg;
+    if (isBackground && !userPaused) {
+      var v = getVideo();
+      if (v && v.paused && !v.ended) {
+        try { v.play(); } catch (e) {}
+      }
+    }
+  };
+
+  // 5. MediaSession Action Handlers -> Forward Lock Screen Buttons to Swift
+  function wireMediaSession() {
+    try {
+      if (!('mediaSession' in navigator)) return;
+      navigator.mediaSession.setActionHandler('play', function() { post({ type: 'remote', cmd: 'play' }); });
+      navigator.mediaSession.setActionHandler('pause', function() { post({ type: 'remote', cmd: 'pause' }); });
+      navigator.mediaSession.setActionHandler('nexttrack', function() { post({ type: 'remote', cmd: 'next' }); });
+      navigator.mediaSession.setActionHandler('previoustrack', function() { post({ type: 'remote', cmd: 'prev' }); });
+      navigator.mediaSession.setActionHandler('seekforward', null);
+      navigator.mediaSession.setActionHandler('seekbackward', null);
+    } catch (e) {}
+  }
+
+  // 6. Main 400ms Telemetry & Ad-Killer Loop
+  setInterval(function() {
+    injectCleanCSS();
+    wireMediaSession();
+    if (skipAnyAd()) return;
+
+    var v = getVideo();
+    if (!v) return;
+    bindVideoGuards(v);
+
+    var cur = isFinite(v.currentTime) ? v.currentTime : 0;
+    var dur = isFinite(v.duration) ? v.duration : 0;
+    var playing = !v.paused && !v.ended && v.readyState >= 2;
+    var vid = currentUrlVideoId();
+
+    // Prevent YouTube's own autonav from hijacking our playlist order when near end
+    if (dur > 5 && cur >= dur - 0.55 && vid && endedSentForId !== vid) {
+      endedSentForId = vid;
+      post({ type: 'ended', videoId: vid });
+      return;
+    }
+
+    var rawTitle = (document.title || '').replace(/\s*-\s*YouTube$/i, '').trim();
+    post({
+      type: 'state',
+      playing: playing,
+      currentTime: cur,
+      duration: dur,
+      videoId: vid,
+      title: rawTitle
+    });
+  }, 400);
+
+  document.addEventListener('DOMContentLoaded', injectCleanCSS);
+})();
+"""#
+}
+
+// MARK: - Weak WKScriptMessageHandler Proxy (Prevents Retain Cycle)
+
+private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: YouTubeWebEngine?
+    init(target: YouTubeWebEngine) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        Task { @MainActor in
+            self.target?.handleScriptMessage(message.body)
+        }
+    }
+}
+
+// MARK: - Reparentable WKWebView SwiftUI Host (Never Reloads When Switching Between Hidden & Video Stage!)
+
+struct PersistentWebStageView: UIViewRepresentable {
+    let webView: WKWebView
+    let isActiveHost: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .black
+        container.clipsToBounds = true
+        attachIfActive(to: container)
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        attachIfActive(to: uiView)
+    }
+
+    private func attachIfActive(to container: UIView) {
+        guard isActiveHost else { return }
+        if webView.superview !== container {
+            webView.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(webView)
+            NSLayoutConstraint.activate([
+                webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                webView.topAnchor.constraint(equalTo: container.topAnchor),
+                webView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+            ])
+        }
+    }
+}

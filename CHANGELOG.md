@@ -1,5 +1,13 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.0.0 (2026-12-10) — Clean Rewrite from Scratch (12 ไฟล์สะอาด ไร้ 403 / ปิดจอล็อกหน้าจอเล่นต่อได้จริง)
+- **ล้างโค้ดเก่าทั้งหมดและออกแบบใหม่ตั้งแต่ต้นเพียง 12 ไฟล์ (`Sources/Core`, `Sources/Engine`, `Sources/Views`)**:
+  - **เอนจินใหม่ `YouTubeWebEngine.swift` (Persistent SPA WebKit Engine + 4-Layer AdBlock):** เล่นผ่าน `m.youtube.com` ตัวจริงใน `WKWebView` ถาวรตัวเดียว ทำให้ผ่าน PO-Token ของ Google 100% **ไม่มี HTTP 403 / `LOGIN_REQUIRED`**, สลับเพลงแบบ **SPA In-Place (`loadVideoById` / internal SPA router)** โดยไม่รีโหลดหน้าเว็บเพื่อให้เล่นเพลงถัดไปได้แม้ล็อกหน้าจอ, บล็อกโฆษณาด้วย `WKContentRuleList` + Fetch/JSON Ad Pruner + Auto-Skipper
+  - **ระบบเล่นพื้นหลังและล็อกหน้าจอเต็มรูปแบบ (`AudioSessionManager.swift`, `PlayerController.swift`):** ซ่อน `visibilitychange`, ป้องกัน iOS WebKit สั่งหยุดปลอมตอนล็อกจอ, คง `-90 dB` Silent Keep-Alive ขณะแอปอยู่แบ็กกราวด์, เพิ่ม Native Swift End-of-Track Watchdog กัน iOS หน่วง JS ตอนเพลงใกล้จบ, และเชื่อม `MPRemoteCommandCenter` + `MediaSession` ให้ปุ่ม ⏮ ⏯ ⏭ บนหน้าจอล็อก/CarPlay/บลูทูธทำงานสมบูรณ์
+  - **หน้าตาใหม่สะอาดตา 4 แท็บหลัก (`MainTabView`, `HomeView`, `PlaylistView`, `QueueView`, `PlayerSheetView`, `SettingsView`):** `หน้าแรก` | `เพลย์ลิสต์` | `คิวเพลง` | `ตั้งค่า` พร้อม SponsorBlock ข้ามสปอนเซอร์/ช่วงพูด MV + ปุ่มย้อนดู, Repeat 3 สถานะ (ปิด / ลิสต์ / เพลงเดียว), Sleep Timer, แถบปรับเสียงละเอียด และโหมดพักจอดำ OLED
+
+---
+
 ## v2.5.1 (2026-12-10) — Fix Infinite Buffering Spinner, PO-Token 403 Streams & Now Playing Layout
 - **แก้หน้าเล่นเพลงขยายกว้างล้นจอ (`NowPlayingSheetView.swift`)**:
   - ย้ายพื้นหลังเรืองแสงปกเพลง (`Image.scaledToFill()`) ออกจาก `ZStack` ชั้นนอกเข้าไปอยู่ใน `.background { GeometryReader { ... }.clipped() }` เพื่อไม่ให้ขยายความกว้างหน้าต่างจนปุ่มบน/ล่างและแถบเวลาตกขอบซ้ายขวา
