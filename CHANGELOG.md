@@ -1,5 +1,15 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## Kong MIX v1.1.0 (2026-12-11) — Pro DJ Smoothness Overhaul, Scrolling Waveform, Rotary EQ, 3-Mode XY FX & Auto-Consume Crate
+- **ยกระดับความสมูทและฟีเจอร์สไตล์ Algoriddim djay Pro เต็มรูปแบบ (`KongMix/` เท่านั้น — ไม่แตะ `KONG_TUBE`)**:
+  - **Scrolling Zoomed Dual Waveform (`Canvas` 60fps)** ไหลผ่านเส้น Playhead แดงตรงกลางพร้อมเส้น Beatgrid ซิงค์ BPM + แถบ Overview Scrub ด้านบน
+  - **ปุ่มหมุน Rotary EQ Knobs (`HI`, `MID`, `LOW`, `FLT`)** ลากขึ้น-ลงเพื่อหมุน, แตะ 2 ทีรีเซ็ต 0dB, แตะชื่อย่านเพื่อ KILL + **Vertical Channel Volume Faders** ขนาบคู่ **Stereo LED VU Meter**
+  - **Touch XY FX Pad 3 โหมดจริงผ่าน Web Audio:** `Echo` (Delay/Feedback) • `Filter` (Resonant LPF/HPF) • `Gate` (Auto-Gate/Stutter LFO) พร้อม **Master Limiter (`DynamicsCompressorNode`)** กันเสียงแตก และบังคับภาพหลังบ้านความละเอียดต่ำ (`tiny/small`) ให้โหลดไว 3 เท่า
+  - **จาน Vinyl Scratch แบบหมุนวงกลม (`atan2`) + Throttle 65ms**, ปุ่ม **Hold-to-Preview `CUE`**, **Momentary Pitch Bend (`◄` / `►`)** และ **`BRK` (Vinyl Brake Stop)**
+  - **DJ Crate / ตะกร้าเตรียมเพลงอัจฉริยะ (`ลบอัตโนมัติเมื่อจบเพลง`):** กด `+ ตะกร้า` เตรียมเพลงล่วงหน้าได้ไม่จำกัด, โยนเข้า Deck A/B ในแตะเดียว, และเมื่อเพลงเล่นจบจะ **ลบเพลงที่จบออกจากตะกร้าและเคลียร์/โหลดเพลงถัดไปมารอให้อัตโนมัติ** พร้อมจำค่า **BPM** ของแต่ละเพลง + **Auto BPM Match** + ป้ายสถานะ **`DSP` / `HLS`**
+
+---
+
 ## v3.3.0 / Kong MIX v1.0.0 (2026-12-11) — Split Standalone `Kong MIX` App + Clean 4-Tab `KONG_TUBE`
 - **แยกแอป DJ ออกเป็นแอปอิสระชื่อ `Kong MIX` (`KongMix/`, Bundle ID `com.kongmix.dj`, Workflow `.github/workflows/build-kong-mix.yml`)**:
   - ออกแบบ **โหมดแนวนอน (Landscape) แบบ Algoriddim djay Pro เต็มจอ** (3 คอลัมน์: Deck A ซ้ายพร้อมจาน Vinyl/Tonearm/Vertical Pitch Fader • Pro Hardware Mixer กลางพร้อม Dual 3-Band EQ + Color Filter LPF/HPF + Stereo Vertical LED VU Meter + Channel Faders + Crossfader + Automix • Deck B ขวา) ควบคู่กับโหมดแนวตั้ง (Portrait)

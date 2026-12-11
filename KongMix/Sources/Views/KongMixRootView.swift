@@ -1,10 +1,11 @@
 import SwiftUI
 
 private enum MixOverlayMode: String, CaseIterable, Identifiable {
-    case decks = "Turntables"
-    case pads = "Cues / Loop"
-    case xyfx = "Touch FX"
+    case decks = "Decks"
+    case pads = "Cues"
+    case xyfx = "XY FX"
     case sampler = "Sampler"
+    case crate = "Crate"
 
     var id: String { rawValue }
     var icon: String {
@@ -13,6 +14,7 @@ private enum MixOverlayMode: String, CaseIterable, Identifiable {
         case .pads: return "square.grid.2x2.fill"
         case .xyfx: return "hand.draw.fill"
         case .sampler: return "waveform.badge.plus"
+        case .crate: return "tray.full.fill"
         }
     }
 }
@@ -25,6 +27,7 @@ struct KongMixRootView: View {
     @State private var overlayMode: MixOverlayMode = .decks
     @State private var portraitShowEQ: Bool = false
     @State private var pickerDeck: MixDeckID? = nil
+    @State private var pickerCrateMode: Bool = false
     @State private var fxTargetDeck: MixDeckID = .a
     @State private var fxHold: Bool = false
     @State private var showSignOutConfirm: Bool = false
@@ -42,7 +45,6 @@ struct KongMixRootView: View {
 
     var body: some View {
         ZStack {
-            // Single shared WKWebView mounted behind dark console background so both Deck A & B play simultaneously!
             KongMixWebHostView(webView: mixer.host.webView)
                 .frame(width: 320, height: 180)
                 .allowsHitTesting(false)
@@ -62,35 +64,44 @@ struct KongMixRootView: View {
                 VStack {
                     Spacer()
                     Text(toast)
-                        .font(.system(size: 12.5, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(bgPanel.opacity(0.95))
+                        .background(bgPanel.opacity(0.96))
                         .clipShape(Capsule())
-                        .overlay(Capsule().stroke(cyanA.opacity(0.65), lineWidth: 1))
+                        .overlay(Capsule().stroke(cyanA.opacity(0.7), lineWidth: 1))
                         .shadow(color: .black.opacity(0.55), radius: 10, y: 4)
-                        .padding(.bottom, 18)
+                        .padding(.bottom, 16)
                 }
                 .allowsHitTesting(false)
             }
         }
         .sheet(item: Binding(
-            get: { pickerDeck.map { MixPickerItem(deckId: $0) } },
-            set: { pickerDeck = $0?.deckId }
+            get: {
+                if pickerCrateMode { return MixPickerItem(deckId: nil) }
+                return pickerDeck.map { MixPickerItem(deckId: $0) }
+            },
+            set: { item in
+                if item == nil {
+                    pickerDeck = nil
+                    pickerCrateMode = false
+                }
+            }
         )) { item in
             KongMixTrackPickerSheet(
                 deckId: item.deckId,
                 library: library,
                 auth: auth,
-                onSelect: { track in
-                    library.record(track)
-                    if item.deckId == .a {
-                        mixer.deckA.loadTrack(track, autoPlay: false)
+                onLoadDeck: { track, deck in
+                    mixer.loadTrack(track, into: deck, library: library)
+                },
+                onAddCrate: { track in
+                    if library.addToCrate(track) {
+                        mixer.showToast("เพิ่มเข้าตะกร้าเตรียมเล่นแล้ว (\(library.crateTracks.count) เพลง)")
                     } else {
-                        mixer.deckB.loadTrack(track, autoPlay: false)
+                        mixer.showToast("เพลงนี้อยู่ในตะกร้าแล้ว")
                     }
-                    mixer.showToast("โหลดเข้า Deck \(item.deckId.rawValue): \(track.title.prefix(24))")
                 }
             )
         }
@@ -113,57 +124,63 @@ struct KongMixRootView: View {
     // =========================================================================
 
     private func landscapeDjayConsole(size: CGSize) -> some View {
-        let platterSize = min(max(118, size.height * 0.44), 210)
+        let platterSize = min(max(114, size.height * 0.41), 200)
         return VStack(spacing: 4) {
-            // 1. Ultra-Slim Top Pro Toolbar
             landscapeTopToolbar
 
-            // 2. Full-Width Parallel Stacked Waveforms (Deck A Cyan over Deck B Crimson)
+            // Scrolling Zoomed Dual Waveform (djay Pro Beatgrid Flow) + Overview Scrub Strips
             VStack(spacing: 2) {
-                MixWaveformRow(deck: mixer.deckA, accent: cyanA, hotCueColors: [cyanA, emerald, amber, purple])
-                MixWaveformRow(deck: mixer.deckB, accent: crimsonB, hotCueColors: [crimsonB, emerald, amber, purple])
+                HStack(spacing: 6) {
+                    MixOverviewStrip(deck: mixer.deckA, accent: cyanA)
+                    MixOverviewStrip(deck: mixer.deckB, accent: crimsonB)
+                }
+                MixScrollingWaveform(
+                    deckA: mixer.deckA,
+                    deckB: mixer.deckB,
+                    accentA: cyanA,
+                    accentB: crimsonB
+                )
             }
             .padding(.horizontal, 8)
 
-            // 3. Main 3-Column djay Pro Body: [DECK A] | [CENTER PRO MIXER] | [DECK B]
+            // Main 3-Column djay Pro Body: [DECK A] | [ROTARY MIXER] | [DECK B]
             HStack(spacing: 6) {
-                // LEFT COLUMN: DECK A
-                landscapeDeckColumn(deck: mixer.deckA, otherDeck: mixer.deckB, accent: cyanA, platterSize: platterSize) {
-                    pickerDeck = .a
-                }
+                if overlayMode == .crate {
+                    djCrateFullPanel
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    landscapeDeckColumn(deck: mixer.deckA, otherDeck: mixer.deckB, accent: cyanA, platterSize: platterSize) {
+                        pickerDeck = .a
+                    }
 
-                // CENTER COLUMN: PRO HARDWARE MIXER (Dual 3-Band EQ + Filter + Stereo VU + Channel Vol + Crossfader)
-                landscapeCenterMixer
-                    .frame(width: min(max(220, size.width * 0.31), 300))
+                    landscapeCenterMixer
+                        .frame(width: min(max(226, size.width * 0.31), 305))
 
-                // RIGHT COLUMN: DECK B
-                landscapeDeckColumn(deck: mixer.deckB, otherDeck: mixer.deckA, accent: crimsonB, platterSize: platterSize) {
-                    pickerDeck = .b
+                    landscapeDeckColumn(deck: mixer.deckB, otherDeck: mixer.deckA, accent: crimsonB, platterSize: platterSize) {
+                        pickerDeck = .b
+                    }
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.bottom, 6)
+            .padding(.bottom, 5)
             .frame(maxHeight: .infinity)
         }
     }
 
     private var landscapeTopToolbar: some View {
-        HStack(spacing: 6) {
-            // Brand Badge
-            HStack(spacing: 5) {
+        HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: "dial.high.fill")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 12.5, weight: .bold))
                     .foregroundColor(cyanA)
                 Text("Kong MIX")
-                    .font(.system(size: 14, weight: .black, design: .rounded))
+                    .font(.system(size: 13.5, weight: .black, design: .rounded))
                     .foregroundColor(.white)
             }
-            .padding(.trailing, 4)
+            .padding(.trailing, 2)
 
-            // Deck A Track Title Pill
             compactTrackPill(deck: mixer.deckA, accent: cyanA) { pickerDeck = .a }
 
-            // Center Mode Switcher (Turntables | Cues/Loop | Touch FX | Sampler)
             HStack(spacing: 3) {
                 ForEach(MixOverlayMode.allCases) { m in
                     let active = (overlayMode == m)
@@ -171,22 +188,24 @@ struct KongMixRootView: View {
                         withAnimation(.easeInOut(duration: 0.14)) { overlayMode = m }
                     } label: {
                         HStack(spacing: 3) {
-                            Image(systemName: m.icon).font(.system(size: 10, weight: .bold))
-                            Text(m.rawValue).font(.system(size: 10, weight: .bold)).lineLimit(1)
+                            Image(systemName: m.icon).font(.system(size: 9.5, weight: .bold))
+                            if m == .crate && !library.crateTracks.isEmpty {
+                                Text("Crate(\(library.crateTracks.count))").font(.system(size: 9.5, weight: .bold)).lineLimit(1)
+                            } else {
+                                Text(m.rawValue).font(.system(size: 9.5, weight: .bold)).lineLimit(1)
+                            }
                         }
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 7)
                         .padding(.vertical, 5)
-                        .background(active ? Color.white : bgPanel)
-                        .foregroundColor(active ? .black : textMuted)
+                        .background(active ? Color.white : (m == .crate && !library.crateTracks.isEmpty ? amber.opacity(0.2) : bgPanel))
+                        .foregroundColor(active ? .black : (m == .crate && !library.crateTracks.isEmpty ? amber : textMuted))
                         .clipShape(Capsule())
                     }
                 }
             }
 
-            // Deck B Track Title Pill
             compactTrackPill(deck: mixer.deckB, accent: crimsonB) { pickerDeck = .b }
 
-            // Google Login / Account Button
             accountButton
         }
         .padding(.horizontal, 8)
@@ -197,29 +216,43 @@ struct KongMixRootView: View {
 
     private func compactTrackPill(deck: KongMixDeck, accent: Color, onTap: @escaping () -> Void) -> some View {
         Button(action: onTap) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Text(deck.deckId.rawValue)
-                    .font(.system(size: 10, weight: .black))
-                    .frame(width: 18, height: 18)
+                    .font(.system(size: 9.5, weight: .black))
+                    .frame(width: 17, height: 17)
                     .background(accent)
                     .foregroundColor(.black)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
+
                 Text(deck.track?.title ?? "เลือกเพลง...")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 10.5, weight: .bold))
                     .foregroundColor(deck.track == nil ? textMuted : .white)
                     .lineLimit(1)
+
                 Spacer(minLength: 2)
+
+                // Live DSP / HLS Status Badge
+                if deck.track != nil {
+                    Text(deck.webAudioActive ? "DSP" : "HLS")
+                        .font(.system(size: 7.5, weight: .black))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(deck.webAudioActive ? emerald.opacity(0.22) : amber.opacity(0.22))
+                        .foregroundColor(deck.webAudioActive ? emerald : amber)
+                        .clipShape(Capsule())
+                }
+
                 Text(String(format: "%.0f", deck.effectiveBPM))
-                    .font(.system(size: 10, weight: .heavy))
+                    .font(.system(size: 9.5, weight: .heavy))
                     .monospacedDigit()
                     .foregroundColor(accent)
             }
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity)
             .background(bgPanel)
             .clipShape(RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(deck.isPlaying ? accent.opacity(0.7) : border, lineWidth: 0.8))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(deck.isPlaying ? accent.opacity(0.75) : border, lineWidth: 0.8))
         }
     }
 
@@ -230,12 +263,11 @@ struct KongMixRootView: View {
         platterSize: CGFloat,
         onPick: @escaping () -> Void
     ) -> some View {
-        VStack(spacing: 6) {
-            // Main Visual Area switches cleanly between Turntable, Hot Cues/Loop, Touch XY FX, or Sampler!
+        VStack(spacing: 5) {
             Group {
                 switch overlayMode {
                 case .decks:
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         if deck.deckId == .a {
                             verticalPitchRail(deck: deck, accent: accent)
                         }
@@ -254,66 +286,95 @@ struct KongMixRootView: View {
 
                 case .sampler:
                     deckHalfSamplerPanel(isDeckA: deck.deckId == .a)
+
+                case .crate:
+                    EmptyView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Bottom Transport Strip (Always accessible: PLAY, CUE, SYNC, TAP, Nudge)
-            HStack(spacing: 5) {
+            // Bottom Transport Strip: PLAY | HOLD CUE | BRAKE | SYNC | TAP | Pitch Bend ◄ ►
+            HStack(spacing: 4) {
                 Button { deck.togglePlay() } label: {
                     Image(systemName: deck.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 15, weight: .bold))
+                        .font(.system(size: 14, weight: .bold))
                         .frame(maxWidth: .infinity)
-                        .frame(height: 34)
+                        .frame(height: 32)
                         .background(deck.isPlaying ? accent : bgPanel)
                         .foregroundColor(deck.isPlaying ? .black : .white)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                         .overlay(RoundedRectangle(cornerRadius: 8).stroke(accent.opacity(0.7), lineWidth: 1))
                 }
-                Button { deck.pressMainCue() } label: {
-                    Text("CUE")
-                        .font(.system(size: 11, weight: .black))
-                        .frame(width: 44, height: 34)
+
+                // True Hold-to-Preview CUE button
+                Text("CUE")
+                    .font(.system(size: 10.5, weight: .black))
+                    .frame(width: 40, height: 32)
+                    .background(bgPanel)
+                    .foregroundColor(amber)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(amber.opacity(0.65), lineWidth: 0.9))
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in deck.cuePressDown() }
+                            .onEnded { _ in deck.cueRelease() }
+                    )
+
+                // Vinyl Brake Stop FX
+                Button { deck.vinylBrake() } label: {
+                    Text("BRK")
+                        .font(.system(size: 9.5, weight: .black))
+                        .frame(width: 34, height: 32)
                         .background(bgPanel)
-                        .foregroundColor(amber)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(amber.opacity(0.6), lineWidth: 0.9))
+                        .foregroundColor(crimsonB)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
+
                 Button { deck.syncTempo(toTargetBPM: otherDeck.effectiveBPM) } label: {
                     Text("SYNC")
-                        .font(.system(size: 10, weight: .black))
-                        .frame(width: 42, height: 34)
+                        .font(.system(size: 9.5, weight: .black))
+                        .frame(width: 38, height: 32)
                         .background(emerald.opacity(0.18))
                         .foregroundColor(emerald)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
+
                 Button { deck.tapBPM() } label: {
                     Text("TAP")
-                        .font(.system(size: 10, weight: .black))
-                        .frame(width: 34, height: 34)
+                        .font(.system(size: 9.5, weight: .black))
+                        .frame(width: 32, height: 32)
                         .background(bgPanel)
                         .foregroundColor(amber)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-                Button { deck.nudge(by: -1.5) } label: {
-                    Text("◄")
-                        .font(.system(size: 10, weight: .black))
-                        .frame(width: 24, height: 34)
-                        .background(bgPanel)
-                        .foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
-                Button { deck.nudge(by: 1.5) } label: {
-                    Text("►")
-                        .font(.system(size: 10, weight: .black))
-                        .frame(width: 24, height: 34)
-                        .background(bgPanel)
-                        .foregroundColor(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                }
+
+                // Momentary Smooth Pitch Bend (-6% / +6%)
+                Text("◄")
+                    .font(.system(size: 10, weight: .black))
+                    .frame(width: 22, height: 32)
+                    .background(deck.pitchBendDelta < 0 ? accent.opacity(0.35) : bgPanel)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in if deck.pitchBendDelta >= 0 { deck.setPitchBend(-0.06) } }
+                            .onEnded { _ in deck.setPitchBend(0) }
+                    )
+
+                Text("►")
+                    .font(.system(size: 10, weight: .black))
+                    .frame(width: 22, height: 32)
+                    .background(deck.pitchBendDelta > 0 ? accent.opacity(0.35) : bgPanel)
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in if deck.pitchBendDelta <= 0 { deck.setPitchBend(0.06) } }
+                            .onEnded { _ in deck.setPitchBend(0) }
+                    )
             }
         }
-        .padding(7)
+        .padding(6)
         .background(bgDeck)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
@@ -324,94 +385,91 @@ struct KongMixRootView: View {
 
     private func verticalPitchRail(deck: KongMixDeck, accent: Color) -> some View {
         let pct = Int(((deck.tempoRate - 1.0) * 100.0).rounded())
-        return VStack(spacing: 4) {
+        return VStack(spacing: 3) {
             Text(pct == 0 ? "0%" : (pct > 0 ? "+\(pct)%" : "\(pct)%"))
-                .font(.system(size: 9, weight: .black))
+                .font(.system(size: 8.5, weight: .black))
                 .monospacedDigit()
                 .foregroundColor(accent)
 
-            // Rotated vertical pitch slider
             GeometryReader { g in
                 Slider(
                     value: Binding(get: { deck.tempoRate }, set: { deck.setTempoRate($0) }),
                     in: 0.75...1.25
                 )
                 .tint(accent)
-                .frame(width: max(60, g.size.height))
+                .frame(width: max(56, g.size.height))
                 .rotationEffect(.degrees(-90))
                 .position(x: g.size.width / 2, y: g.size.height / 2)
             }
-            .frame(width: 30)
+            .frame(width: 28)
 
             Button { deck.setTempoRate(1.0) } label: {
                 Text("0")
-                    .font(.system(size: 9, weight: .black))
-                    .frame(width: 26, height: 18)
+                    .font(.system(size: 8.5, weight: .black))
+                    .frame(width: 25, height: 17)
                     .background(bgPanel)
                     .foregroundColor(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             }
             Button { deck.toggleKeyLock() } label: {
                 Text("KEY")
-                    .font(.system(size: 8, weight: .black))
-                    .frame(width: 26, height: 18)
+                    .font(.system(size: 7.5, weight: .black))
+                    .frame(width: 25, height: 17)
                     .background(deck.keyLock ? emerald.opacity(0.24) : bgPanel)
                     .foregroundColor(deck.keyLock ? emerald : textMuted)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             }
         }
-        .frame(width: 34)
+        .frame(width: 32)
     }
 
-    // CENTER HARDWARE MIXER (Landscape)
+    // =========================================================================
+    // CENTER PRO HARDWARE MIXER (Rotary EQ Knobs + Vertical Faders + VU + Crossfader)
+    // =========================================================================
+
     private var landscapeCenterMixer: some View {
         VStack(spacing: 5) {
-            // Dual 3-Band EQ + Color Filter + Center Stereo VU
-            HStack(spacing: 5) {
-                compactEQStack(deck: mixer.deckA, accent: cyanA)
+            // Top Half: Rotary Knobs A | Stereo LED VU + Vertical Faders | Rotary Knobs B
+            HStack(spacing: 4) {
+                rotaryEQColumn(deck: mixer.deckA, accent: cyanA)
 
-                // Stereo LED VU Meter Bridge
+                // Center Vertical Fader A + Stereo LED VU Bridge + Vertical Fader B
                 VStack(spacing: 3) {
-                    HStack(spacing: 3) {
-                        verticalLEDMeter(level: mixer.deckA.vuLevel)
-                        verticalLEDMeter(level: mixer.deckB.vuLevel)
+                    HStack(spacing: 4) {
+                        MixVerticalFader(value: Binding(get: { mixer.deckA.deckGain }, set: { mixer.deckA.setDeckGain($0) }), accent: cyanA)
+                        VStack(spacing: 2) {
+                            HStack(spacing: 2.5) {
+                                verticalLEDMeter(level: mixer.deckA.vuLevel)
+                                verticalLEDMeter(level: mixer.deckB.vuLevel)
+                            }
+                            .frame(maxHeight: .infinity)
+                        }
+                        MixVerticalFader(value: Binding(get: { mixer.deckB.deckGain }, set: { mixer.deckB.setDeckGain($0) }), accent: crimsonB)
                     }
                     .frame(maxHeight: .infinity)
-                    HStack(spacing: 6) {
-                        Text("A").font(.system(size: 8.5, weight: .black)).foregroundColor(cyanA)
-                        Text("B").font(.system(size: 8.5, weight: .black)).foregroundColor(crimsonB)
+
+                    HStack(spacing: 12) {
+                        Text("VA").font(.system(size: 8, weight: .black)).foregroundColor(cyanA)
+                        Text("VU").font(.system(size: 8, weight: .bold)).foregroundColor(textMuted)
+                        Text("VB").font(.system(size: 8, weight: .black)).foregroundColor(crimsonB)
                     }
                 }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 4)
                 .background(Color.black.opacity(0.45))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: 7))
 
-                compactEQStack(deck: mixer.deckB, accent: crimsonB)
+                rotaryEQColumn(deck: mixer.deckB, accent: crimsonB)
             }
             .frame(maxHeight: .infinity)
 
-            // Dual Channel Gain Sliders
-            HStack(spacing: 6) {
-                HStack(spacing: 3) {
-                    Text("A").font(.system(size: 9, weight: .black)).foregroundColor(cyanA)
-                    Slider(value: Binding(get: { mixer.deckA.deckGain }, set: { mixer.deckA.setDeckGain($0) }), in: 0...1)
-                        .tint(cyanA)
-                }
-                HStack(spacing: 3) {
-                    Slider(value: Binding(get: { mixer.deckB.deckGain }, set: { mixer.deckB.setDeckGain($0) }), in: 0...1)
-                        .tint(crimsonB)
-                    Text("B").font(.system(size: 9, weight: .black)).foregroundColor(crimsonB)
-                }
-            }
-
-            // Hardware Crossfader + Automix Row
+            // Bottom Hardware Crossfader + Automix
             VStack(spacing: 4) {
                 HStack(spacing: 5) {
                     Button { mixer.setCrossfader(-1.0) } label: {
                         Text("A")
-                            .font(.system(size: 10, weight: .black))
-                            .frame(width: 22, height: 22)
+                            .font(.system(size: 9.5, weight: .black))
+                            .frame(width: 21, height: 21)
                             .background(mixer.crossfader <= -0.9 ? cyanA : cyanA.opacity(0.18))
                             .foregroundColor(mixer.crossfader <= -0.9 ? .black : cyanA)
                             .clipShape(Circle())
@@ -420,8 +478,8 @@ struct KongMixRootView: View {
                         .tint(mixer.crossfader < -0.15 ? cyanA : (mixer.crossfader > 0.15 ? crimsonB : .white))
                     Button { mixer.setCrossfader(1.0) } label: {
                         Text("B")
-                            .font(.system(size: 10, weight: .black))
-                            .frame(width: 22, height: 22)
+                            .font(.system(size: 9.5, weight: .black))
+                            .frame(width: 21, height: 21)
                             .background(mixer.crossfader >= 0.9 ? crimsonB : crimsonB.opacity(0.18))
                             .foregroundColor(mixer.crossfader >= 0.9 ? .black : crimsonB)
                             .clipShape(Circle())
@@ -431,9 +489,8 @@ struct KongMixRootView: View {
                 HStack(spacing: 4) {
                     Button { mixer.setCrossfader(0) } label: {
                         Text("50/50")
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 5)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .padding(.horizontal, 6).padding(.vertical, 4)
                             .background(abs(mixer.crossfader) < 0.08 ? Color.white : bgPanel)
                             .foregroundColor(abs(mixer.crossfader) < 0.08 ? .black : .white)
                             .clipShape(Capsule())
@@ -447,19 +504,15 @@ struct KongMixRootView: View {
                         }
                     } label: {
                         Text(mixer.automixStyle.rawValue)
-                            .font(.system(size: 9, weight: .bold))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 5)
-                            .background(bgPanel)
-                            .foregroundColor(textMuted)
-                            .clipShape(Capsule())
+                            .font(.system(size: 8.5, weight: .bold))
+                            .padding(.horizontal, 6).padding(.vertical, 4)
+                            .background(bgPanel).foregroundColor(textMuted).clipShape(Capsule())
                     }
 
                     Button { mixer.startAutoCrossfade() } label: {
                         Text(mixer.isAutoMixing ? "STOP" : "AUTO")
-                            .font(.system(size: 9.5, weight: .black))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
+                            .font(.system(size: 9, weight: .black))
+                            .frame(maxWidth: .infinity).padding(.vertical, 4)
                             .background(mixer.isAutoMixing ? amber : amber.opacity(0.22))
                             .foregroundColor(mixer.isAutoMixing ? .black : amber)
                             .clipShape(Capsule())
@@ -467,81 +520,238 @@ struct KongMixRootView: View {
 
                     Button { mixer.pauseBoth() } label: {
                         Image(systemName: "stop.fill")
-                            .font(.system(size: 9.5))
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 5)
-                            .background(bgPanel)
-                            .foregroundColor(.white)
-                            .clipShape(Capsule())
+                            .font(.system(size: 9))
+                            .padding(.horizontal, 6).padding(.vertical, 4)
+                            .background(bgPanel).foregroundColor(.white).clipShape(Capsule())
                     }
                 }
             }
-            .padding(6)
+            .padding(5)
             .background(Color.black.opacity(0.45))
             .clipShape(RoundedRectangle(cornerRadius: 8))
         }
-        .padding(7)
+        .padding(6)
         .background(bgDeck)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(border, lineWidth: 0.9))
     }
 
-    private func compactEQStack(deck: KongMixDeck, accent: Color) -> some View {
-        VStack(spacing: 3) {
-            miniEQBand(label: "HI", db: deck.eqHighDb, color: emerald,
-                       set: { deck.setEQHigh($0) }, kill: { deck.setEQHigh(deck.eqHighDb <= -15 ? 0 : -18) })
-            miniEQBand(label: "MID", db: deck.eqMidDb, color: amber,
-                       set: { deck.setEQMid($0) }, kill: { deck.setEQMid(deck.eqMidDb <= -15 ? 0 : -18) })
-            miniEQBand(label: "LOW", db: deck.eqLowDb, color: accent,
-                       set: { deck.setEQLow($0) }, kill: { deck.setEQLow(deck.eqLowDb <= -15 ? 0 : -18) })
-            // Color Filter Sweep
-            VStack(spacing: 0) {
-                HStack {
-                    Button { deck.setFilterSweep(0) } label: {
-                        Text(deck.filterSweep < -0.05 ? "LPF" : (deck.filterSweep > 0.05 ? "HPF" : "FLT"))
-                            .font(.system(size: 8, weight: .black))
-                            .foregroundColor(abs(deck.filterSweep) > 0.05 ? amber : textMuted)
-                    }
-                    Spacer()
-                    Button("RST") { deck.resetEQAndFilter() }
-                        .font(.system(size: 7.5, weight: .bold))
-                        .foregroundColor(textMuted)
-                }
-                Slider(value: Binding(get: { deck.filterSweep }, set: { deck.setFilterSweep($0) }), in: -1...1)
-                    .tint(amber)
-            }
+    private func rotaryEQColumn(deck: KongMixDeck, accent: Color) -> some View {
+        VStack(spacing: 4) {
+            MixRotaryKnob(
+                label: "HI",
+                value: Binding(get: { deck.eqHighDb }, set: { deck.setEQHigh($0) }),
+                range: -18...12,
+                defaultValue: 0,
+                color: emerald,
+                isKilled: deck.eqHighDb <= -15,
+                onLabelTap: { deck.setEQHigh(deck.eqHighDb <= -15 ? 0 : -18) }
+            )
+            MixRotaryKnob(
+                label: "MID",
+                value: Binding(get: { deck.eqMidDb }, set: { deck.setEQMid($0) }),
+                range: -18...12,
+                defaultValue: 0,
+                color: amber,
+                isKilled: deck.eqMidDb <= -15,
+                onLabelTap: { deck.setEQMid(deck.eqMidDb <= -15 ? 0 : -18) }
+            )
+            MixRotaryKnob(
+                label: "LOW",
+                value: Binding(get: { deck.eqLowDb }, set: { deck.setEQLow($0) }),
+                range: -18...12,
+                defaultValue: 0,
+                color: accent,
+                isKilled: deck.eqLowDb <= -15,
+                onLabelTap: { deck.setEQLow(deck.eqLowDb <= -15 ? 0 : -18) }
+            )
+            MixRotaryKnob(
+                label: deck.filterSweep < -0.05 ? "LPF" : (deck.filterSweep > 0.05 ? "HPF" : "FLT"),
+                value: Binding(get: { deck.filterSweep }, set: { deck.setFilterSweep($0) }),
+                range: -1...1,
+                defaultValue: 0,
+                color: amber,
+                isKilled: false,
+                onLabelTap: { deck.setFilterSweep(0) }
+            )
         }
-        .frame(maxWidth: .infinity)
-    }
-
-    private func miniEQBand(label: String, db: Double, color: Color, set: @escaping (Double) -> Void, kill: @escaping () -> Void) -> some View {
-        let killed = db <= -15
-        return VStack(spacing: 0) {
-            HStack {
-                Button(action: kill) {
-                    Text(killed ? "KILL" : label)
-                        .font(.system(size: 8, weight: .black))
-                        .foregroundColor(killed ? .red : color)
-                }
-                Spacer()
-                let r = Int(db.rounded())
-                Text(r > 0 ? "+\(r)" : "\(r)")
-                    .font(.system(size: 8, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundColor(r == 0 ? textMuted : color)
-            }
-            Slider(value: Binding(get: { db }, set: { set($0) }), in: -18...12)
-                .tint(color)
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // =========================================================================
-    // MARK: - PORTRAIT DJAY CONSOLE (When Held Vertically)
+    // MARK: - DJ SETLIST / CRATE PANEL (Auto-Preload & Auto-Remove Finished Tracks!)
+    // =========================================================================
+
+    private var djCrateFullPanel: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Label("DJ CRATE • ตะกร้าเตรียมเพลง (\(library.crateTracks.count))", systemImage: "tray.full.fill")
+                    .font(.system(size: 13, weight: .black))
+                    .foregroundColor(amber)
+
+                Spacer()
+
+                // Auto-Remove Finished Toggle
+                Button {
+                    library.autoRemoveFinishedFromCrate.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: library.autoRemoveFinishedFromCrate ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 11))
+                        Text("จบแล้วลบทิ้งอัตโนมัติ")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(library.autoRemoveFinishedFromCrate ? emerald.opacity(0.22) : bgPanel)
+                    .foregroundColor(library.autoRemoveFinishedFromCrate ? emerald : textMuted)
+                    .clipShape(Capsule())
+                }
+
+                // Auto-Match BPM Toggle
+                Button {
+                    library.autoMatchBPM.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: library.autoMatchBPM ? "bolt.fill" : "bolt.slash")
+                            .font(.system(size: 10.5))
+                        Text("Auto BPM")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(library.autoMatchBPM ? cyanA.opacity(0.22) : bgPanel)
+                    .foregroundColor(library.autoMatchBPM ? cyanA : textMuted)
+                    .clipShape(Capsule())
+                }
+
+                Button {
+                    pickerCrateMode = true
+                } label: {
+                    Label("เพิ่มเพลง", systemImage: "plus.circle.fill")
+                        .font(.system(size: 11, weight: .black))
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(amber)
+                        .foregroundColor(.black)
+                        .clipShape(Capsule())
+                }
+
+                if !library.crateTracks.isEmpty {
+                    Button("ล้างทั้งหมด") { library.clearCrate() }
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundColor(crimsonB)
+                }
+            }
+
+            if library.crateTracks.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "tray.and.arrow.down.fill")
+                        .font(.system(size: 32))
+                        .foregroundColor(amber.opacity(0.55))
+                    Text("ยังไม่มีเพลงในตะกร้า DJ")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundColor(.white)
+                    Text("กด \"เพิ่มเพลง\" เพื่อเตรียมเพลงล่วงหน้า พอเปิดเล่นจบ ระบบจะลบออกและเตรียมเพลงถัดไปให้อัตโนมัติ")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(textMuted)
+                        .multilineTextAlignment(.center)
+                    Button { pickerCrateMode = true } label: {
+                        Text("+ เลือกเพลงเข้าตะกร้า")
+                            .font(.system(size: 12, weight: .black))
+                            .padding(.horizontal, 16).padding(.vertical, 8)
+                            .background(amber).foregroundColor(.black).clipShape(Capsule())
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(library.crateTracks) { item in
+                            let onA = mixer.deckA.track?.id == item.id
+                            let onB = mixer.deckB.track?.id == item.id
+                            HStack(spacing: 10) {
+                                AsyncImage(url: URL(string: item.thumbnailUrl)) { phase in
+                                    if case .success(let img) = phase { img.resizable().scaledToFill() }
+                                    else { Rectangle().fill(bgPanel) }
+                                }
+                                .frame(width: 68, height: 40)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.title)
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(item.channel.isEmpty ? "YouTube" : item.channel)
+                                            .font(.system(size: 10.5))
+                                            .foregroundColor(textMuted)
+                                            .lineLimit(1)
+                                        if let bpm = library.rememberedBPM(for: item.id) {
+                                            Text("\(Int(bpm)) BPM")
+                                                .font(.system(size: 9.5, weight: .black))
+                                                .foregroundColor(emerald)
+                                        }
+                                        if onA {
+                                            Text("ON DECK A").font(.system(size: 8.5, weight: .black)).foregroundColor(cyanA)
+                                        }
+                                        if onB {
+                                            Text("ON DECK B").font(.system(size: 8.5, weight: .black)).foregroundColor(crimsonB)
+                                        }
+                                    }
+                                }
+
+                                Spacer()
+
+                                Button {
+                                    mixer.loadTrack(item, into: .a, library: library)
+                                    overlayMode = .decks
+                                } label: {
+                                    Text("→ A")
+                                        .font(.system(size: 11, weight: .black))
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .background(cyanA.opacity(0.22)).foregroundColor(cyanA)
+                                        .clipShape(Capsule())
+                                }
+
+                                Button {
+                                    mixer.loadTrack(item, into: .b, library: library)
+                                    overlayMode = .decks
+                                } label: {
+                                    Text("→ B")
+                                        .font(.system(size: 11, weight: .black))
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .background(crimsonB.opacity(0.22)).foregroundColor(crimsonB)
+                                        .clipShape(Capsule())
+                                }
+
+                                Button {
+                                    library.removeFromCrate(videoId: item.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(textMuted)
+                                        .padding(6)
+                                }
+                            }
+                            .padding(8)
+                            .background(bgPanel)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .background(bgDeck)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(amber.opacity(0.4), lineWidth: 0.9))
+    }
+
+    // =========================================================================
+    // MARK: - PORTRAIT DJAY CONSOLE
     // =========================================================================
 
     private var portraitDjayConsole: some View {
         VStack(spacing: 0) {
-            // Top Brand + Login + Mode Row
             HStack(spacing: 8) {
                 HStack(spacing: 5) {
                     Image(systemName: "dial.high.fill").foregroundColor(cyanA)
@@ -559,7 +769,6 @@ struct KongMixRootView: View {
             .padding(.vertical, 7)
             .background(bgDeck)
 
-            // Dual Track Headers + Parallel Waveforms
             HStack(spacing: 6) {
                 compactTrackPill(deck: mixer.deckA, accent: cyanA) { pickerDeck = .a }
                 compactTrackPill(deck: mixer.deckB, accent: crimsonB) { pickerDeck = .b }
@@ -569,14 +778,16 @@ struct KongMixRootView: View {
             .background(bgDeck)
 
             VStack(spacing: 2) {
-                MixWaveformRow(deck: mixer.deckA, accent: cyanA, hotCueColors: [cyanA, emerald, amber, purple])
-                MixWaveformRow(deck: mixer.deckB, accent: crimsonB, hotCueColors: [crimsonB, emerald, amber, purple])
+                HStack(spacing: 6) {
+                    MixOverviewStrip(deck: mixer.deckA, accent: cyanA)
+                    MixOverviewStrip(deck: mixer.deckB, accent: crimsonB)
+                }
+                MixScrollingWaveform(deckA: mixer.deckA, deckB: mixer.deckB, accentA: cyanA, accentB: crimsonB)
             }
             .padding(.horizontal, 8)
             .padding(.bottom, 6)
             .background(bgDeck)
 
-            // Portrait Mode Bar
             HStack(spacing: 4) {
                 ForEach(MixOverlayMode.allCases) { m in
                     let active = (!portraitShowEQ && overlayMode == m)
@@ -584,8 +795,8 @@ struct KongMixRootView: View {
                         portraitShowEQ = false
                         overlayMode = m
                     } label: {
-                        Text(m.rawValue)
-                            .font(.system(size: 10, weight: .bold))
+                        Text(m == .crate && !library.crateTracks.isEmpty ? "Crate(\(library.crateTracks.count))" : m.rawValue)
+                            .font(.system(size: 9.5, weight: .bold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 7)
                             .background(active ? Color.white : bgPanel)
@@ -596,7 +807,7 @@ struct KongMixRootView: View {
                 Button { portraitShowEQ.toggle() } label: {
                     Text("EQ")
                         .font(.system(size: 10, weight: .black))
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 7)
                         .background(portraitShowEQ ? amber : bgPanel)
                         .foregroundColor(portraitShowEQ ? .black : amber)
@@ -609,22 +820,26 @@ struct KongMixRootView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 10) {
                     if portraitShowEQ {
-                        HStack(alignment: .top, spacing: 8) {
-                            compactEQStack(deck: mixer.deckA, accent: cyanA)
+                        HStack(spacing: 8) {
+                            rotaryEQColumn(deck: mixer.deckA, accent: cyanA)
                                 .padding(8).background(bgDeck).clipShape(RoundedRectangle(cornerRadius: 10))
-                            HStack(spacing: 3) {
+                            HStack(spacing: 5) {
+                                MixVerticalFader(value: Binding(get: { mixer.deckA.deckGain }, set: { mixer.deckA.setDeckGain($0) }), accent: cyanA)
                                 verticalLEDMeter(level: mixer.deckA.vuLevel)
                                 verticalLEDMeter(level: mixer.deckB.vuLevel)
+                                MixVerticalFader(value: Binding(get: { mixer.deckB.deckGain }, set: { mixer.deckB.setDeckGain($0) }), accent: crimsonB)
                             }
-                            .frame(height: 170)
-                            .padding(6).background(bgDeck).clipShape(RoundedRectangle(cornerRadius: 10))
-                            compactEQStack(deck: mixer.deckB, accent: crimsonB)
+                            .frame(height: 220)
+                            .padding(8).background(bgDeck).clipShape(RoundedRectangle(cornerRadius: 10))
+                            rotaryEQColumn(deck: mixer.deckB, accent: crimsonB)
                                 .padding(8).background(bgDeck).clipShape(RoundedRectangle(cornerRadius: 10))
                         }
+                    } else if overlayMode == .crate {
+                        djCrateFullPanel.frame(minHeight: 300)
                     } else if overlayMode == .decks {
                         HStack(spacing: 8) {
-                            landscapeDeckColumn(deck: mixer.deckA, otherDeck: mixer.deckB, accent: cyanA, platterSize: 128) { pickerDeck = .a }
-                            landscapeDeckColumn(deck: mixer.deckB, otherDeck: mixer.deckA, accent: crimsonB, platterSize: 128) { pickerDeck = .b }
+                            landscapeDeckColumn(deck: mixer.deckA, otherDeck: mixer.deckB, accent: cyanA, platterSize: 120) { pickerDeck = .a }
+                            landscapeDeckColumn(deck: mixer.deckB, otherDeck: mixer.deckA, accent: crimsonB, platterSize: 120) { pickerDeck = .b }
                         }
                     } else if overlayMode == .pads {
                         deckPerformancePadsPanel(deck: mixer.deckA, accent: cyanA)
@@ -647,7 +862,7 @@ struct KongMixRootView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                         deckXYFXPanel(deck: fxTargetDeck == .a ? mixer.deckA : mixer.deckB, accent: fxTargetDeck == .a ? cyanA : crimsonB)
-                            .frame(height: 180)
+                            .frame(height: 195)
                             .padding(10).background(bgDeck).clipShape(RoundedRectangle(cornerRadius: 12))
                     } else {
                         deckHalfSamplerPanel(isDeckA: true)
@@ -723,7 +938,7 @@ struct KongMixRootView: View {
     }
 
     // =========================================================================
-    // MARK: - Shared Performance Sub-Panels (Hot Cues / Loops / XY FX / Sampler)
+    // MARK: - Shared Performance Panels (Hot Cues / Loops / 3-Mode XY FX / Sampler)
     // =========================================================================
 
     private func deckPerformancePadsPanel(deck: KongMixDeck, accent: Color) -> some View {
@@ -783,11 +998,19 @@ struct KongMixRootView: View {
     }
 
     private func deckXYFXPanel(deck: KongMixDeck, accent: Color) -> some View {
-        VStack(spacing: 4) {
-            HStack {
-                Text("XY ECHO FX • DECK \(deck.deckId.rawValue)")
-                    .font(.system(size: 9.5, weight: .black))
-                    .foregroundColor(accent)
+        VStack(spacing: 5) {
+            HStack(spacing: 4) {
+                ForEach(MixFXType.allCases) { t in
+                    let active = (deck.fxType == t)
+                    Button { deck.setFXType(t) } label: {
+                        Text(t.rawValue)
+                            .font(.system(size: 9.5, weight: .black))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(active ? accent : bgPanel)
+                            .foregroundColor(active ? .black : textMuted)
+                            .clipShape(Capsule())
+                    }
+                }
                 Spacer()
                 Button {
                     fxHold.toggle()
@@ -795,7 +1018,7 @@ struct KongMixRootView: View {
                 } label: {
                     Text("HOLD")
                         .font(.system(size: 9, weight: .black))
-                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
                         .background(fxHold ? amber : bgPanel)
                         .foregroundColor(fxHold ? .black : textMuted)
                         .clipShape(Capsule())
@@ -804,16 +1027,33 @@ struct KongMixRootView: View {
             GeometryReader { geo in
                 ZStack {
                     RoundedRectangle(cornerRadius: 10)
-                        .fill(LinearGradient(colors: [bgPanel, accent.opacity(deck.fxEnabled ? 0.28 : 0.08)], startPoint: .bottomLeading, endPoint: .topTrailing))
+                        .fill(LinearGradient(colors: [bgPanel, accent.opacity(deck.fxEnabled ? 0.30 : 0.08)], startPoint: .bottomLeading, endPoint: .topTrailing))
+                    Path { p in
+                        for i in 1..<4 {
+                            let x = geo.size.width * CGFloat(i) / 4
+                            p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: geo.size.height))
+                        }
+                        for j in 1..<3 {
+                            let y = geo.size.height * CGFloat(j) / 3
+                            p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: geo.size.width, y: y))
+                        }
+                    }
+                    .stroke(Color.white.opacity(0.08), lineWidth: 0.7)
+
                     if deck.fxEnabled {
                         let px = CGFloat(deck.fxX) * geo.size.width
                         let py = CGFloat(1.0 - deck.fxY) * geo.size.height
-                        Circle().fill(accent.opacity(0.35)).frame(width: 44, height: 44).position(x: px, y: py)
+                        Circle().fill(accent.opacity(0.35)).frame(width: 46, height: 46).position(x: px, y: py)
                         Circle().fill(accent).frame(width: 16, height: 16).overlay(Circle().stroke(.white, lineWidth: 2)).position(x: px, y: py)
                     } else {
-                        Text("แตะลากใส่ Echo / Delay")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(textMuted)
+                        VStack(spacing: 2) {
+                            Text(deck.fxType.rawValue.uppercased())
+                                .font(.system(size: 11, weight: .black))
+                                .foregroundColor(accent.opacity(0.8))
+                            Text(deck.fxType.subtitle)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(textMuted)
+                        }
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -842,9 +1082,9 @@ struct KongMixRootView: View {
                 Button { mixer.triggerSample(pad) } label: {
                     VStack(spacing: 4) {
                         Image(systemName: pad.icon).font(.system(size: 16, weight: .bold)).foregroundColor(col)
-                        Text(pad.rawValue).font(.system(size: 10.5, weight: .black)).foregroundColor(.white)
+                        Text(pad.rawValue).font(.system(size: 10, weight: .black)).foregroundColor(.white)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .frame(maxWidth: .infinity, minHeight: 52)
                     .background(bgPanel)
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).stroke(col.opacity(0.6), lineWidth: 1))
@@ -860,33 +1100,27 @@ struct KongMixRootView: View {
                 let c: Color = idx >= 11 ? .red : (idx >= 8 ? amber : emerald)
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(lit ? c : Color.white.opacity(0.08))
-                    .frame(width: 8)
+                    .frame(width: 7)
             }
         }
     }
 
     private var accountButton: some View {
         Button {
-            if auth.isSignedIn {
-                showSignOutConfirm = true
-            } else {
-                auth.showLoginSheet = true
-            }
+            if auth.isSignedIn { showSignOutConfirm = true }
+            else { auth.showLoginSheet = true }
         } label: {
             if auth.isSignedIn {
                 Image(systemName: "person.crop.circle.fill.badge.checkmark")
-                    .font(.system(size: 18))
+                    .font(.system(size: 17))
                     .foregroundColor(emerald)
             } else {
                 HStack(spacing: 3) {
-                    Image(systemName: "person.crop.circle.badge.plus").font(.system(size: 11))
-                    Text("Login").font(.system(size: 10.5, weight: .bold))
+                    Image(systemName: "person.crop.circle.badge.plus").font(.system(size: 10.5))
+                    Text("Login").font(.system(size: 10, weight: .bold))
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(bgPanel)
-                .foregroundColor(.white)
-                .clipShape(Capsule())
+                .padding(.horizontal, 7).padding(.vertical, 5)
+                .background(bgPanel).foregroundColor(.white).clipShape(Capsule())
                 .overlay(Capsule().stroke(border, lineWidth: 0.7))
             }
         }
@@ -900,11 +1134,252 @@ struct KongMixRootView: View {
 }
 
 private struct MixPickerItem: Identifiable {
-    let deckId: MixDeckID
-    var id: String { deckId.rawValue }
+    let deckId: MixDeckID?
+    var id: String { deckId?.rawValue ?? "CRATE" }
 }
 
-// MARK: - Interactive Vinyl Platter with Tonearm & Scratching
+// MARK: - Authentic djay Pro Rotary Knob (Vertical Drag to Rotate + Double-Tap Reset + Tap Label Kill)
+
+private struct MixRotaryKnob: View {
+    let label: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let defaultValue: Double
+    let color: Color
+    let isKilled: Bool
+    let onLabelTap: () -> Void
+
+    @State private var dragStartVal: Double? = nil
+
+    private var normalized: Double {
+        (value - range.lowerBound) / max(0.0001, range.upperBound - range.lowerBound)
+    }
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ZStack {
+                // Background track arc (-135° to +135° = 0.75 of circle)
+                Circle()
+                    .trim(from: 0, to: 0.75)
+                    .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                    .frame(width: 34, height: 34)
+
+                // Active value arc
+                Circle()
+                    .trim(from: 0, to: CGFloat(max(0.01, normalized * 0.75)))
+                    .stroke(isKilled ? Color.red : color, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .rotationEffect(.degrees(135))
+                    .frame(width: 34, height: 34)
+
+                // Metallic knob body + indicator notch
+                Circle()
+                    .fill(Color(white: 0.16))
+                    .frame(width: 24, height: 24)
+                    .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.8))
+
+                Rectangle()
+                    .fill(isKilled ? Color.red : .white)
+                    .frame(width: 2.2, height: 9)
+                    .offset(y: -6)
+                    .rotationEffect(.degrees(-135 + normalized * 270))
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { g in
+                        if dragStartVal == nil { dragStartVal = value }
+                        let span = range.upperBound - range.lowerBound
+                        let delta = Double(-g.translation.height / 75.0) * span
+                        value = max(range.lowerBound, min(range.upperBound, (dragStartVal ?? value) + delta))
+                    }
+                    .onEnded { _ in dragStartVal = nil }
+            )
+            .onTapGesture(count: 2) {
+                value = defaultValue
+            }
+
+            Button(action: onLabelTap) {
+                Text(isKilled ? "KILL" : label)
+                    .font(.system(size: 8, weight: .black))
+                    .foregroundColor(isKilled ? .red : color)
+            }
+        }
+    }
+}
+
+// MARK: - Vertical Channel Volume Fader
+
+private struct MixVerticalFader: View {
+    @Binding var value: Double
+    let accent: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let h = max(1, geo.size.height)
+            let thumbY = CGFloat(1.0 - max(0, min(1, value))) * (h - 16) + 8
+            ZStack {
+                Capsule()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(width: 4)
+                VStack {
+                    Spacer(minLength: 0)
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: 4, height: max(4, CGFloat(value) * h))
+                }
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.white)
+                    .frame(width: 20, height: 12)
+                    .overlay(Rectangle().fill(accent).frame(width: 14, height: 2))
+                    .position(x: geo.size.width / 2, y: thumbY)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { val in
+                        let ratio = 1.0 - Double(val.location.y / h)
+                        value = max(0, min(1, ratio))
+                    }
+            )
+        }
+        .frame(width: 22)
+    }
+}
+
+// MARK: - Scrolling Zoomed Dual Waveform (djay Pro Beatgrid Style — 60fps Canvas!)
+
+private struct MixScrollingWaveform: View {
+    @ObservedObject var deckA: KongMixDeck
+    @ObservedObject var deckB: KongMixDeck
+    let accentA: Color
+    let accentB: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let midX = size.width / 2
+            let halfH = size.height / 2
+
+            // Dark track lanes
+            ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.black.opacity(0.82)))
+            ctx.stroke(
+                Path { p in
+                    p.move(to: CGPoint(x: 0, y: halfH))
+                    p.addLine(to: CGPoint(x: size.width, y: halfH))
+                },
+                with: .color(Color.white.opacity(0.12)),
+                lineWidth: 0.7
+            )
+
+            // Draw zoomed scrolling bars for Deck A (top half) and Deck B (bottom half)
+            drawScrollingLane(ctx: &ctx, size: size, yCenter: halfH * 0.5, maxAmp: halfH * 0.44, deck: deckA, color: accentA)
+            drawScrollingLane(ctx: &ctx, size: size, yCenter: halfH * 1.5, maxAmp: halfH * 0.44, deck: deckB, color: accentB)
+
+            // Iconic djay Center Red Playhead Line
+            ctx.stroke(
+                Path { p in
+                    p.move(to: CGPoint(x: midX, y: 0))
+                    p.addLine(to: CGPoint(x: midX, y: size.height))
+                },
+                with: .color(Color(red: 1, green: 0.22, blue: 0.3)),
+                lineWidth: 2
+            )
+        }
+        .frame(height: 36)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.12), lineWidth: 0.7))
+    }
+
+    private func drawScrollingLane(
+        ctx: inout GraphicsContext,
+        size: CGSize,
+        yCenter: CGFloat,
+        maxAmp: CGFloat,
+        deck: KongMixDeck,
+        color: Color
+    ) {
+        let midX = size.width / 2
+        let pxPerSec: CGFloat = 26.0 // Zoomed window (~12-20 seconds visible)
+        let cur = deck.currentTime
+        let dur = max(1.0, deck.duration > 0 ? deck.duration : 180.0)
+        let bars = deck.waveformBars
+        guard !bars.isEmpty else { return }
+
+        // Draw beatgrid vertical ticks synced to effectiveBPM
+        let secPerBeat = 60.0 / max(60.0, deck.effectiveBPM)
+        let visibleSec = Double(size.width / pxPerSec) * 0.55
+        let firstBeat = Int(floor(max(0, cur - visibleSec) / secPerBeat))
+        let lastBeat = Int(ceil((cur + visibleSec) / secPerBeat))
+        for b in firstBeat...max(firstBeat, lastBeat) {
+            let t = Double(b) * secPerBeat
+            let x = midX + CGFloat(t - cur) * pxPerSec
+            if x < 0 || x > size.width { continue }
+            let isDownbeat = (b % 4 == 0)
+            ctx.stroke(
+                Path { p in
+                    p.move(to: CGPoint(x: x, y: yCenter - maxAmp))
+                    p.addLine(to: CGPoint(x: x, y: yCenter + maxAmp))
+                },
+                with: .color(Color.white.opacity(isDownbeat ? 0.22 : 0.08)),
+                lineWidth: isDownbeat ? 1.1 : 0.6
+            )
+        }
+
+        // Draw high-density scrolling frequency bars
+        let stepPx: CGFloat = 4.0
+        var x: CGFloat = 0
+        while x < size.width {
+            let t = cur + Double((x - midX) / pxPerSec)
+            if t >= 0 && t <= dur {
+                let norm = t / dur
+                let idx = min(bars.count - 1, max(0, Int(norm * Double(bars.count))))
+                let micro = 0.75 + 0.25 * abs(sin(t * 7.5))
+                let h = max(2.5, CGFloat(bars[idx] * micro) * maxAmp * 2.0)
+                let rect = CGRect(x: x, y: yCenter - h / 2, width: 2.5, height: h)
+                let opacity: Double = (x <= midX) ? 0.95 : 0.45
+                ctx.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(color.opacity(opacity)))
+            }
+            x += stepPx
+        }
+    }
+}
+
+// MARK: - Overview Scrub Strip (Tap/Drag Anywhere in Track)
+
+private struct MixOverviewStrip: View {
+    @ObservedObject var deck: KongMixDeck
+    let accent: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let progress = deck.duration > 0 ? max(0, min(1, deck.currentTime / deck.duration)) : 0
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3).fill(Color.white.opacity(0.1))
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(accent.opacity(0.75))
+                    .frame(width: max(2, CGFloat(progress) * w))
+                if deck.loopActive && deck.duration > 0 {
+                    let sx = CGFloat(deck.loopStartSec / deck.duration) * w
+                    let ex = CGFloat(deck.loopEndSec / deck.duration) * w
+                    Rectangle().fill(Color.yellow.opacity(0.55)).frame(width: max(3, ex - sx)).offset(x: sx)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { val in
+                        guard deck.duration > 0 else { return }
+                        let ratio = max(0, min(1, Double(val.location.x / w)))
+                        deck.seek(to: ratio * deck.duration)
+                    }
+            )
+        }
+        .frame(height: 8)
+    }
+}
+
+// MARK: - Circular-Touch Interactive Vinyl Platter (atan2 Rotation + 65ms Throttled Scratch)
 
 private struct MixVinylPlatter: View {
     @ObservedObject var deck: KongMixDeck
@@ -913,7 +1388,7 @@ private struct MixVinylPlatter: View {
     let onEmptyTap: () -> Void
 
     @State private var angle: Double = 0
-    @State private var lastDragY: CGFloat? = nil
+    @State private var lastTouchRad: Double? = nil
 
     var body: some View {
         let progress = deck.duration > 0 ? max(0, min(1, deck.currentTime / deck.duration)) : 0
@@ -953,11 +1428,8 @@ private struct MixVinylPlatter: View {
 
                 if let art = deck.track?.thumbnailUrl, let url = URL(string: art), !art.isEmpty {
                     AsyncImage(url: url) { phase in
-                        if case .success(let img) = phase {
-                            img.resizable().scaledToFill()
-                        } else {
-                            Circle().fill(Color(white: 0.15))
-                        }
+                        if case .success(let img) = phase { img.resizable().scaledToFill() }
+                        else { Circle().fill(Color(white: 0.15)) }
                     }
                     .frame(width: labelSize, height: labelSize)
                     .clipShape(Circle())
@@ -969,10 +1441,10 @@ private struct MixVinylPlatter: View {
                         .overlay(
                             VStack(spacing: 1) {
                                 Text("DECK \(deck.deckId.rawValue)")
-                                    .font(.system(size: 10, weight: .black))
+                                    .font(.system(size: 9.5, weight: .black))
                                     .foregroundColor(accent)
                                 Text("แตะโหลด")
-                                    .font(.system(size: 8.5))
+                                    .font(.system(size: 8))
                                     .foregroundColor(.gray)
                             }
                         )
@@ -980,12 +1452,12 @@ private struct MixVinylPlatter: View {
 
                 Circle()
                     .fill(Color.black)
-                    .frame(width: 10, height: 10)
+                    .frame(width: 9, height: 9)
                     .overlay(Circle().stroke(Color.white.opacity(0.55), lineWidth: 1))
             }
             .rotationEffect(.degrees(angle))
             .onChange(of: deck.currentTime) { _ in
-                if deck.isPlaying && lastDragY == nil {
+                if deck.isPlaying && lastTouchRad == nil {
                     withAnimation(.linear(duration: 0.12)) { angle += 14 * deck.tempoRate }
                 }
             }
@@ -993,14 +1465,24 @@ private struct MixVinylPlatter: View {
                 DragGesture(minimumDistance: 3)
                     .onChanged { val in
                         guard deck.track != nil else { return }
-                        if let prev = lastDragY {
-                            let dy = val.location.y - prev
-                            angle += Double(dy) * 1.4
-                            deck.scratch(byDeltaSeconds: Double(dy) * 0.045)
+                        let cx = recordSize / 2
+                        let cy = recordSize / 2
+                        let rad = atan2(Double(val.location.y - cy), Double(val.location.x - cx))
+                        if let prev = lastTouchRad {
+                            var diff = rad - prev
+                            if diff > .pi { diff -= 2 * .pi }
+                            if diff < -.pi { diff += 2 * .pi }
+                            let deg = diff * 180.0 / .pi
+                            angle += deg
+                            // 1 full vinyl rotation = ~1.8 seconds (authentic 33⅓ RPM feel!)
+                            deck.scratchThrottled(byDeltaSeconds: (diff / (2 * .pi)) * 1.8)
                         }
-                        lastDragY = val.location.y
+                        lastTouchRad = rad
                     }
-                    .onEnded { _ in lastDragY = nil }
+                    .onEnded { _ in
+                        lastTouchRad = nil
+                        deck.flushScratchPosition()
+                    }
             )
             .onTapGesture {
                 if deck.track == nil { onEmptyTap() } else { deck.togglePlay() }
@@ -1024,102 +1506,38 @@ private struct MixVinylPlatter: View {
     }
 }
 
-// MARK: - Stacked Parallel Waveform Row
-
-private struct MixWaveformRow: View {
-    @ObservedObject var deck: KongMixDeck
-    let accent: Color
-    let hotCueColors: [Color]
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = max(1, geo.size.width)
-            let h = geo.size.height
-            let progress = deck.duration > 0 ? max(0, min(1, deck.currentTime / deck.duration)) : 0
-            let bars = deck.waveformBars
-
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.75))
-
-                if deck.loopActive && deck.duration > 0 {
-                    let sx = CGFloat(deck.loopStartSec / deck.duration) * w
-                    let ex = CGFloat(deck.loopEndSec / deck.duration) * w
-                    Rectangle().fill(Color.yellow.opacity(0.28)).frame(width: max(4, ex - sx), height: h).offset(x: sx)
-                }
-
-                HStack(alignment: .center, spacing: 1) {
-                    ForEach(Array(bars.enumerated()), id: \.offset) { idx, amp in
-                        let passed = (Double(idx) / Double(max(1, bars.count))) <= progress
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(passed ? accent : accent.opacity(0.3))
-                            .frame(height: max(3, CGFloat(amp) * (h - 4)))
-                    }
-                }
-                .padding(.horizontal, 2)
-
-                if deck.duration > 0 {
-                    ForEach(0..<deck.hotCues.count, id: \.self) { i in
-                        if let cue = deck.hotCues[i] {
-                            let cx = CGFloat(max(0, min(1, cue / deck.duration))) * w
-                            Rectangle().fill(hotCueColors[i % hotCueColors.count]).frame(width: 2, height: h).offset(x: cx)
-                        }
-                    }
-                }
-
-                Rectangle()
-                    .fill(Color.white)
-                    .frame(width: 2, height: h)
-                    .shadow(color: accent, radius: 3)
-                    .offset(x: CGFloat(progress) * (w - 2))
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { val in
-                        guard deck.duration > 0 else { return }
-                        let ratio = max(0, min(1, Double(val.location.x / w)))
-                        deck.seek(to: ratio * deck.duration)
-                    }
-            )
-        }
-        .frame(height: 22)
-    }
-}
-
-// MARK: - Track Picker Sheet (YouTube Search + Personalized Feed + History + Liked + Local Favorites)
+// MARK: - Track Picker Sheet (Load Directly OR "+ ตะกร้า" into Auto-Consume Crate!)
 
 private struct KongMixTrackPickerSheet: View {
-    let deckId: MixDeckID
+    let deckId: MixDeckID? // nil = adding to Crate directly
     @ObservedObject var library: MixLibraryStore
     @ObservedObject var auth: KongMixAuthService
-    let onSelect: (MixTrack) -> Void
+    let onLoadDeck: (MixTrack, MixDeckID) -> Void
+    let onAddCrate: (MixTrack) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var searchText = ""
     @State private var results: [MixTrack] = []
     @State private var isLoading = false
-    @State private var tab = 0 // 0 = ค้นหา/แนะนำ, 1 = ประวัติ YouTube, 2 = ที่ถูกใจ, 3 = เพลงล่าสุดในเครื่อง
+    @State private var tab = 0 // 0=ค้นหา/แนะนำ, 1=ประวัติ YouTube, 2=ที่ถูกใจ, 3=ตะกร้า DJ, 4=ล่าสุด
 
     private let bgDark = Color(red: 11/255, green: 12/255, blue: 16/255)
     private let bgCard = Color(red: 22/255, green: 24/255, blue: 31/255)
     private let bgChip = Color(red: 36/255, green: 39/255, blue: 48/255)
-    private let accent: Color
+    private let cyanA = Color(red: 0/255, green: 212/255, blue: 255/255)
+    private let crimsonB = Color(red: 255/255, green: 45/255, blue: 85/255)
+    private let amber = Color(red: 251/255, green: 191/255, blue: 36/255)
     private let textMuted = Color(red: 155/255, green: 160/255, blue: 172/255)
 
-    init(deckId: MixDeckID, library: MixLibraryStore, auth: KongMixAuthService, onSelect: @escaping (MixTrack) -> Void) {
-        self.deckId = deckId
-        self.library = library
-        self.auth = auth
-        self.onSelect = onSelect
-        self.accent = deckId == .a
-            ? Color(red: 0/255, green: 212/255, blue: 255/255)
-            : Color(red: 255/255, green: 45/255, blue: 85/255)
+    private var accent: Color {
+        guard let d = deckId else { return amber }
+        return d == .a ? cyanA : crimsonB
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("โหลดเพลงเข้า DECK \(deckId.rawValue)")
+                Text(deckId != nil ? "โหลดเพลงเข้า DECK \(deckId!.rawValue)" : "เพิ่มเพลงเข้าตะกร้า DJ (Crate)")
                     .font(.system(size: 16, weight: .heavy))
                     .foregroundColor(accent)
                 Spacer()
@@ -1162,7 +1580,8 @@ private struct KongMixTrackPickerSheet: View {
                         tabBtn("ประวัติ YouTube", idx: 1)
                         tabBtn("ที่ถูกใจ YouTube", idx: 2)
                     }
-                    tabBtn("ล่าสุดในแอป", idx: 3)
+                    tabBtn("ตะกร้า DJ (\(library.crateTracks.count))", idx: 3)
+                    tabBtn("ล่าสุดในแอป", idx: 4)
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 10)
@@ -1171,14 +1590,17 @@ private struct KongMixTrackPickerSheet: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     if tab == 3 {
-                        let list = library.recentTracks
-                        if list.isEmpty {
-                            Text("ยังไม่มีประวัติการโหลดเพลงใน Kong MIX")
-                                .font(.system(size: 13))
-                                .foregroundColor(textMuted)
-                                .padding(.vertical, 40)
+                        if library.crateTracks.isEmpty {
+                            Text("ยังไม่มีเพลงในตะกร้า กดปุ่ม \"+ ตะกร้า\" จากรายการค้นหาเพื่อเตรียมเพลง")
+                                .font(.system(size: 12.5)).foregroundColor(textMuted).padding(.vertical, 40)
                         } else {
-                            ForEach(list) { row($0) }
+                            ForEach(library.crateTracks) { row($0) }
+                        }
+                    } else if tab == 4 {
+                        if library.recentTracks.isEmpty {
+                            Text("ยังไม่มีประวัติใน Kong MIX").font(.system(size: 12.5)).foregroundColor(textMuted).padding(.vertical, 40)
+                        } else {
+                            ForEach(library.recentTracks) { row($0) }
                         }
                     } else if isLoading {
                         ProgressView().tint(accent).padding(.vertical, 40)
@@ -1200,12 +1622,11 @@ private struct KongMixTrackPickerSheet: View {
     private func tabBtn(_ title: String, idx: Int) -> some View {
         Button {
             tab = idx
-            if idx != 3 { loadTab(idx) }
+            if idx <= 2 { loadTab(idx) }
         } label: {
             Text(title)
                 .font(.system(size: 12, weight: .bold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12).padding(.vertical, 7)
                 .background(tab == idx ? accent.opacity(0.24) : bgChip)
                 .foregroundColor(tab == idx ? accent : .white)
                 .clipShape(Capsule())
@@ -1213,45 +1634,74 @@ private struct KongMixTrackPickerSheet: View {
     }
 
     private func row(_ item: MixTrack) -> some View {
-        Button {
-            onSelect(item)
-            dismiss()
-        } label: {
-            HStack(spacing: 10) {
-                AsyncImage(url: URL(string: item.thumbnailUrl)) { phase in
-                    if case .success(let img) = phase {
-                        img.resizable().scaledToFill()
-                    } else {
-                        Rectangle().fill(bgChip)
+        let inCrate = library.isInCrate(item.id)
+        return HStack(spacing: 10) {
+            Button {
+                if let d = deckId {
+                    onLoadDeck(item, d)
+                    dismiss()
+                } else {
+                    onAddCrate(item)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    AsyncImage(url: URL(string: item.thumbnailUrl)) { phase in
+                        if case .success(let img) = phase { img.resizable().scaledToFill() }
+                        else { Rectangle().fill(bgChip) }
                     }
-                }
-                .frame(width: 84, height: 48)
-                .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .frame(width: 78, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Text(item.channel.isEmpty ? "YouTube" : item.channel)
-                        .font(.system(size: 11))
-                        .foregroundColor(textMuted)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        HStack(spacing: 6) {
+                            Text(item.channel.isEmpty ? "YouTube" : item.channel)
+                                .font(.system(size: 10.5))
+                                .foregroundColor(textMuted)
+                                .lineLimit(1)
+                            if let bpm = library.rememberedBPM(for: item.id) {
+                                Text("\(Int(bpm)) BPM")
+                                    .font(.system(size: 9.5, weight: .black))
+                                    .foregroundColor(Color(red: 52/255, green: 211/255, blue: 153/255))
+                            }
+                        }
+                    }
+                    Spacer(minLength: 4)
                 }
-                Spacer()
-                Text("โหลด")
-                    .font(.system(size: 11, weight: .heavy))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(accent.opacity(0.2))
-                    .foregroundColor(accent)
+            }
+
+            Button {
+                onAddCrate(item)
+            } label: {
+                Text(inCrate ? "ในตะกร้า ✓" : "+ ตะกร้า")
+                    .font(.system(size: 10, weight: .heavy))
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .background(inCrate ? amber.opacity(0.28) : bgChip)
+                    .foregroundColor(inCrate ? amber : .white)
                     .clipShape(Capsule())
             }
-            .padding(8)
-            .background(bgCard)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+            if let d = deckId {
+                Button {
+                    onLoadDeck(item, d)
+                    dismiss()
+                } label: {
+                    Text("→ \(d.rawValue)")
+                        .font(.system(size: 11, weight: .black))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(accent.opacity(0.22))
+                        .foregroundColor(accent)
+                        .clipShape(Capsule())
+                }
+            }
         }
+        .padding(8)
+        .background(bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
     private func loadTab(_ idx: Int) {
@@ -1277,8 +1727,13 @@ private struct KongMixTrackPickerSheet: View {
         isLoading = true
         Task {
             if let vid = KongMixSearchService.extractVideoId(from: q) {
-                onSelect(MixTrack(id: vid, title: "YouTube Track", channel: "YouTube"))
-                dismiss()
+                let t = MixTrack(id: vid, title: "YouTube Track", channel: "YouTube")
+                if let d = deckId {
+                    onLoadDeck(t, d)
+                    dismiss()
+                } else {
+                    onAddCrate(t)
+                }
                 return
             }
             results = (try? await KongMixSearchService.search(query: q)) ?? []

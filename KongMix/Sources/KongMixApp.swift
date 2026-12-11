@@ -13,6 +13,7 @@ struct KongMixApp: App {
                 .preferredColorScheme(.dark)
                 .onAppear {
                     UIApplication.shared.isIdleTimerDisabled = true
+                    mixer.wireLibrary(library)
                     Task { await auth.refreshAuthState() }
                 }
         }
