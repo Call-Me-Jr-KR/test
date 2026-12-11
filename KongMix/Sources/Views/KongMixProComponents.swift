@@ -535,16 +535,24 @@ struct MixProJogPlatter: View {
                     .overlay(Circle().stroke(accent.opacity(0.85), lineWidth: 1.5))
                 } else {
                     Circle()
-                        .fill(Color(white: 0.14))
+                        .fill(
+                            RadialGradient(
+                                colors: [accent.opacity(0.22), Color(white: 0.11)],
+                                center: .center,
+                                startRadius: 4,
+                                endRadius: labelSize * 0.55
+                            )
+                        )
                         .frame(width: labelSize, height: labelSize)
+                        .overlay(Circle().stroke(accent.opacity(0.65), style: StrokeStyle(lineWidth: 1.4, dash: [4, 3])))
                         .overlay(
-                            VStack(spacing: 1) {
-                                Text("DECK \(deck.deckId.rawValue)")
-                                    .font(.system(size: 9.5, weight: .black))
+                            VStack(spacing: 2) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.system(size: max(13, labelSize * 0.28), weight: .bold))
                                     .foregroundColor(accent)
-                                Text("แตะโหลด")
-                                    .font(.system(size: 8))
-                                    .foregroundColor(.gray)
+                                Text("เลือกเพลง")
+                                    .font(.system(size: max(7.5, labelSize * 0.14), weight: .heavy))
+                                    .foregroundColor(.white)
                             }
                         )
                 }
@@ -767,4 +775,347 @@ private struct MixActivityShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - 7. Authentic Pro DJ Hardware Crossfader (Anodized Rail + Brushed Metal Cap + Haptic Center Snap!)
+
+struct MixHardwareCrossfader: View {
+    @Binding var value: Double // -1.0 ... 1.0
+    let accentA: Color
+    let accentB: Color
+
+    @State private var isDragging: Bool = false
+    @State private var atCenter: Bool = true
+    @State private var lastTapAt: Date = .distantPast
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(1, geo.size.width)
+            let h = max(1, geo.size.height)
+            let capW: CGFloat = 28
+            let usable = max(1, w - capW)
+            let norm = max(0, min(1, (value + 1.0) / 2.0))
+            let capX = (capW / 2) + CGFloat(norm) * usable
+            let midX = w / 2
+            let trailColor: Color = value < -0.08 ? accentA : (value > 0.08 ? accentB : .white)
+
+            ZStack {
+                // Recessed hardware fader slot
+                Capsule()
+                    .fill(Color.black.opacity(0.85))
+                    .frame(height: 8)
+                    .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+
+                // Tick marks along fader scale (-1, -0.5, 0, +0.5, +1)
+                HStack {
+                    ForEach(0..<9, id: \.self) { idx in
+                        Rectangle()
+                            .fill(idx == 4 ? Color.white.opacity(0.75) : Color.white.opacity(0.20))
+                            .frame(width: idx == 4 ? 2 : 1, height: idx == 4 ? 18 : 10)
+                        if idx < 8 { Spacer() }
+                    }
+                }
+                .padding(.horizontal, capW / 2)
+
+                // Active glow fill from center to fader cap
+                let fillStart = min(midX, capX)
+                let fillW = abs(capX - midX)
+                if fillW > 1 {
+                    Capsule()
+                        .fill(trailColor.opacity(0.75))
+                        .frame(width: fillW, height: 4)
+                        .position(x: fillStart + fillW / 2, y: h / 2)
+                }
+
+                // Brushed Metallic Pro Crossfader Cap
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(white: isDragging ? 0.96 : 0.88), Color(white: 0.62), Color(white: 0.82)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: capW, height: min(26, h - 2))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5)
+                            .stroke(isDragging ? trailColor : Color.black.opacity(0.55), lineWidth: isDragging ? 1.5 : 0.9)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(trailColor == .white ? Color.black : trailColor)
+                            .frame(width: 3, height: min(16, h - 10))
+                    )
+                    .shadow(color: isDragging ? trailColor.opacity(0.65) : .black.opacity(0.65), radius: isDragging ? 6 : 3, y: 1)
+                    .position(x: capX, y: h / 2)
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { val in
+                        isDragging = true
+                        let ratio = max(0, min(1, Double((val.location.x - capW / 2) / usable)))
+                        var next = ratio * 2.0 - 1.0
+                        if abs(next) <= 0.045 {
+                            next = 0
+                            if !atCenter {
+                                atCenter = true
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                        } else {
+                            atCenter = false
+                        }
+                        value = next
+                    }
+                    .onEnded { val in
+                        isDragging = false
+                        if abs(val.translation.width) < 4 && abs(val.translation.height) < 4 {
+                            let now = Date()
+                            if now.timeIntervalSince(lastTapAt) < 0.34 {
+                                value = 0
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                lastTapAt = .distantPast
+                            } else {
+                                lastTapAt = now
+                            }
+                        }
+                    }
+            )
+        }
+        .frame(height: 28)
+    }
+}
+
+// MARK: - 8. Clean Pro Deck Track Header Card (Thumbnail + Readable Title + Key + BPM + Remaining Time!)
+
+struct MixDeckHeaderCard: View {
+    @ObservedObject var deck: KongMixDeck
+    let accent: Color
+    let onPickTrack: () -> Void
+
+    private let bgCardTop = Color(red: 28/255, green: 31/255, blue: 42/255)
+    private let bgCardBot = Color(red: 19/255, green: 21/255, blue: 29/255)
+    private let purple = Color(red: 168/255, green: 85/255, blue: 247/255)
+    private let emerald = Color(red: 52/255, green: 211/255, blue: 153/255)
+
+    private func formatRemain(_ sec: Double) -> String {
+        guard sec.isFinite && sec > 0 else { return "0:00" }
+        let t = Int(sec)
+        return String(format: "-%d:%02d", t / 60, t % 60)
+    }
+
+    var body: some View {
+        Button(action: onPickTrack) {
+            HStack(spacing: 7) {
+                // Album Art Thumbnail or Deck Badge
+                ZStack {
+                    if let art = deck.track?.thumbnailUrl, let url = URL(string: art), !art.isEmpty {
+                        AsyncImage(url: url) { phase in
+                            if case .success(let img) = phase { img.resizable().scaledToFill() }
+                            else { Color(white: 0.16) }
+                        }
+                        .frame(width: 30, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(accent.opacity(0.7), lineWidth: 1))
+                    } else {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(accent.opacity(0.18))
+                            .frame(width: 30, height: 30)
+                            .overlay(
+                                Image(systemName: "music.note.list")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundColor(accent)
+                            )
+                    }
+
+                    // Corner Deck Letter Pill
+                    Text(deck.deckId.rawValue)
+                        .font(.system(size: 7.5, weight: .black))
+                        .frame(width: 12, height: 12)
+                        .background(accent)
+                        .foregroundColor(.black)
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                        .offset(x: -11, y: -11)
+                }
+
+                // Title & Sub-info
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(deck.track?.title ?? "แตะเพื่อเลือกเพลงเข้า Deck \(deck.deckId.rawValue)")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(deck.track == nil ? accent : .white)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        if let ch = deck.track?.channel, !ch.isEmpty {
+                            Text(ch)
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundColor(Color(white: 0.62))
+                                .lineLimit(1)
+                        } else if deck.track == nil {
+                            Text("ค้นหาจาก YouTube / ตะกร้า DJ")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundColor(Color(white: 0.52))
+                                .lineLimit(1)
+                        }
+
+                        if deck.track != nil {
+                            Text(deck.camelotKey)
+                                .font(.system(size: 7.5, weight: .black))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(purple.opacity(0.24))
+                                .foregroundColor(purple)
+                                .clipShape(Capsule())
+
+                            if deck.anyStemModified {
+                                Text("STEM")
+                                    .font(.system(size: 7.5, weight: .black))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(purple)
+                                    .foregroundColor(.white)
+                                    .clipShape(Capsule())
+                            } else if deck.webAudioActive {
+                                Text("PRO")
+                                    .font(.system(size: 7.5, weight: .black))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(emerald.opacity(0.22))
+                                    .foregroundColor(emerald)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                // Right Readout: BPM + Remaining Time
+                if deck.track != nil {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(String(format: "%.1f", deck.effectiveBPM))
+                            .font(.system(size: 11.5, weight: .black))
+                            .monospacedDigit()
+                            .foregroundColor(accent)
+                        Text(formatRemain(deck.remainingTime))
+                            .font(.system(size: 8.5, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundColor(deck.isNearEnd ? .red : Color(white: 0.65))
+                    }
+                } else {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(accent)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(LinearGradient(colors: [bgCardTop, bgCardBot], startPoint: .top, endPoint: .bottom))
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9)
+                    .stroke(
+                        deck.isNearEnd ? Color.red.opacity(0.85)
+                        : (deck.isPlaying ? accent.opacity(0.70) : Color.white.opacity(0.11)),
+                        lineWidth: deck.isPlaying ? 1.1 : 0.8
+                    )
+            )
+        }
+    }
+}
+
+// MARK: - 9. Beginner-Friendly Visual Quick Start Guide Sheet
+
+struct MixQuickGuideSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    private let bgDark = Color(red: 11/255, green: 12/255, blue: 16/255)
+    private let bgCard = Color(red: 22/255, green: 24/255, blue: 33/255)
+    private let cyanA = Color(red: 0/255, green: 212/255, blue: 255/255)
+    private let emerald = Color(red: 52/255, green: 211/255, blue: 153/255)
+    private let purple = Color(red: 168/255, green: 85/255, blue: 247/255)
+    private let amber = Color(red: 251/255, green: 191/255, blue: 36/255)
+    private let crimsonB = Color(red: 255/255, green: 45/255, blue: 85/255)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("คู่มือใช้งาน Kong MIX Pro", systemImage: "sparkles")
+                    .font(.system(size: 16, weight: .black))
+                    .foregroundColor(cyanA)
+                Spacer()
+                Button("เข้าใจแล้ว") { dismiss() }
+                    .font(.system(size: 13.5, weight: .bold))
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(cyanA).foregroundColor(.black).clipShape(Capsule())
+            }
+            .padding(14)
+
+            ScrollView {
+                VStack(spacing: 10) {
+                    guideRow(
+                        num: "1",
+                        title: "เลือกเพลงเข้า Deck A และ B (หรือเตรียมใน Crate)",
+                        desc: "แตะการ์ดชื่อเพลงด้านบนหรือจานแผ่นเสียงเพื่อโหลดเพลงจาก YouTube • กด \"+ ตะกร้า\" จะโหลดไฟล์รอไว้ล่วงหน้า เปิดติดใน <0.1 วิ และลบไฟล์ทิ้งอัตโนมัติเมื่อเล่นจบ",
+                        color: cyanA
+                    )
+                    guideRow(
+                        num: "2",
+                        title: "กด SYNC แล้วมิกซ์ข้ามเพลงแบบโปร",
+                        desc: "กดปุ่ม SYNC เพื่อปรับ BPM ให้เท่ากัน • เลื่อนแท่ง Crossfader ตรงกลาง (เลือกโหมด BASS เพื่อสลับเบสอัตโนมัติ หรือ CUT เพื่อสแครช) หรือกด AI MIX ให้แอปมิกซ์ให้อัตโนมัติ 5 สไตล์",
+                        color: emerald
+                    )
+                    guideRow(
+                        num: "3",
+                        title: "แยกเสียงร้อง Stems • สแครชแผ่นจริง • เอฟเฟกต์สด",
+                        desc: "ใช้แท็บ Stems ปิดเสียงร้อง/กลอง/เบสทำ Mashup สด • วางนิ้วถูจาน Vinyl เพื่อสแครชเสียงจริง หรือกด SPIN ทำ Backspin • แท็บ FX มีทั้งแผ่นลาก XY และปุ่มกดทีเดียว (ECHO OUT / SPACE WASH)",
+                        color: purple
+                    )
+                    guideRow(
+                        num: "4",
+                        title: "อัดมิกซ์สดแล้วแชร์ได้ทันที",
+                        desc: "กดปุ่ม REC สีแดงด้านบนเพื่ออัดเสียงมิกซ์สดทั้ง 2 Deck + Stems + FX + สแครช ลงไฟล์ .m4a แล้วกดไอคอนโฟลเดอร์เพื่อเปิดฟังหรือส่งแชร์ให้เพื่อน",
+                        color: crimsonB
+                    )
+                    guideRow(
+                        num: "TIP",
+                        title: "ทริคปุ่มหมุน EQ และเวฟฟอร์ม RGB",
+                        desc: "ปุ่มหมุน HI/MID/LOW/FLT ลากขึ้น-ลงหรือซ้าย-ขวาได้ แตะ 2 ทีรีเซ็ต 0dB แตะชื่อย่านเพื่อ KILL • เวฟฟอร์มสี RGB: น้ำเงิน=เบส, ส้ม=เสียงร้อง, ฟ้าขาว=ไฮแฮท",
+                        color: amber
+                    )
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 22)
+            }
+        }
+        .background(bgDark.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+    }
+
+    private func guideRow(num: String, title: String, desc: String, color: Color) -> some View {
+        HStack(alignment: .top, spacing: 11) {
+            Text(num)
+                .font(.system(size: 12, weight: .black))
+                .frame(width: 28, height: 28)
+                .background(color.opacity(0.22))
+                .foregroundColor(color)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(color.opacity(0.6), lineWidth: 1))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.white)
+                Text(desc)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Color(white: 0.72))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(bgCard)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(0.22), lineWidth: 0.8))
+    }
 }

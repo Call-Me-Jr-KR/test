@@ -1,5 +1,14 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## Kong MIX v2.0.1 (2026-12-11) — Pro Hardware UI Polish (Custom Crossfader, Clean 2-Tier Header, CDJ Play/Cue & Quick Guide)
+- **ยกระดับหน้าตาทั้งแอปให้ดูเรียบ โปร และใช้ง่ายกว่าเดิมมาก (`KongMixProComponents.swift`, `KongMixRootView.swift`)**:
+  - **Custom DJ Hardware Crossfader (`MixHardwareCrossfader`)**: แทนที่ Slider มาตรฐาน iOS ด้วยราง Crossfader สไตล์ฮาร์ดแวร์ DJ แท้ๆ (รางสีดำพร้อมสเกลขีดวัด • แถบสีเรืองแสงฝั่ง A/B • หัวเลื่อนโลหะปัดเงา • จุด Snap กลาง `50/50` + แรงสั่น Haptic + แตะ 2 ทีรีเซ็ตกลาง)
+  - **แถบควบคุม 2 ชั้นแบบไม่เบียดไม่รก (`2-Tier Pro Header`)**: แยกแถบบนสุดเป็น `Kong MIX + REC` | แถบโหมดรวมกลาง (`Decks • Stems • Pads • FX • Samp • Crate`) | `RGB + ? + Login` แล้ววาง **การ์ดชื่อเพลง Deck A / B (`MixDeckHeaderCard`)** พร้อมปกเพลง, ชื่อเต็มอ่านชัด, คีย์ Camelot, BPM และเวลาที่เหลือไว้เหนือเวฟฟอร์มอย่างเป็นระเบียบ
+  - **ปุ่มควบคุมสไตล์ Pioneer CDJ**: เปลี่ยนปุ่ม **`PLAY/PAUSE`** (วงกลมสีเขียวเรืองแสง) และ **`CUE`** (วงกลมขอบส้ม) ให้โดดเด่นกดง่ายทันที พร้อมจัดกลุ่ม `SYNC` (สว่างเขียวเมื่อตรงจังหวะ) • `TAP` • `BRK` • `SPIN` • `◄ ►` ในรางเครื่องมือสีเข้ม และเพิ่มพื้นผิวโลหะด้าน Gradient ให้ทุกแผง
+  - **มือใหม่เข้าใจใน 5 วินาที**: ปรับจาน Vinyl ตอนยังไม่มีเพลงให้โชว์ปุ่ม `+ เลือกเพลง` ชัดเจน และเพิ่มปุ่ม **`?` คู่มือลัดภาษาไทย (`MixQuickGuideSheet`)** อธิบาย 4 ขั้นตอนมิกซ์เพลงแบบเข้าใจง่าย
+
+---
+
 ## Kong MIX v2.0.0 (2026-12-11) — Ultimate Pro DJ Fusion (djay AI + Pioneer rekordbox + edjing Mix)
 - **รวมจุดเด่นของ 3 แอป DJ ระดับโลกเข้าไว้ในหน้าจอเดียวที่สะอาด ใช้ง่าย และทำงานจริง 100% (`KongMix/Sources/Engine/KongMixEngine.swift`, `KongMixProComponents.swift`, `KongMixRootView.swift`, `KongMixModels.swift`)**:
   - **สไตล์ Algoriddim djay (`Stems` + AI Automix)**:
