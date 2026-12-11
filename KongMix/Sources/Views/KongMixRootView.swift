@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private enum MixOverlayMode: String, CaseIterable, Identifiable {
     case decks = "Decks"
@@ -391,22 +392,16 @@ struct KongMixRootView: View {
                 .monospacedDigit()
                 .foregroundColor(accent)
 
-            GeometryReader { g in
-                Slider(
-                    value: Binding(get: { deck.tempoRate }, set: { deck.setTempoRate($0) }),
-                    in: 0.75...1.25
-                )
-                .tint(accent)
-                .frame(width: max(56, g.size.height))
-                .rotationEffect(.degrees(-90))
-                .position(x: g.size.width / 2, y: g.size.height / 2)
-            }
-            .frame(width: 28)
+            MixVerticalPitchFader(
+                rate: Binding(get: { deck.tempoRate }, set: { deck.setTempoRate($0) }),
+                accent: accent
+            )
+            .frame(maxHeight: .infinity)
 
             Button { deck.setTempoRate(1.0) } label: {
                 Text("0")
                     .font(.system(size: 8.5, weight: .black))
-                    .frame(width: 25, height: 17)
+                    .frame(width: 26, height: 17)
                     .background(bgPanel)
                     .foregroundColor(.white)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
@@ -414,13 +409,13 @@ struct KongMixRootView: View {
             Button { deck.toggleKeyLock() } label: {
                 Text("KEY")
                     .font(.system(size: 7.5, weight: .black))
-                    .frame(width: 25, height: 17)
+                    .frame(width: 26, height: 17)
                     .background(deck.keyLock ? emerald.opacity(0.24) : bgPanel)
                     .foregroundColor(deck.keyLock ? emerald : textMuted)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             }
         }
-        .frame(width: 32)
+        .frame(width: 34)
     }
 
     // =========================================================================
@@ -1138,7 +1133,7 @@ private struct MixPickerItem: Identifiable {
     var id: String { deckId?.rawValue ?? "CRATE" }
 }
 
-// MARK: - Authentic djay Pro Rotary Knob (Vertical Drag to Rotate + Double-Tap Reset + Tap Label Kill)
+// MARK: - Silky-Smooth Hardware Rotary Knob (Global-Space Drag + Center-0 Detent + Haptic + Floating Readout + No Tap-Conflict!)
 
 private struct MixRotaryKnob: View {
     let label: String
@@ -1150,100 +1145,237 @@ private struct MixRotaryKnob: View {
     let onLabelTap: () -> Void
 
     @State private var dragStartVal: Double? = nil
+    @State private var isDragging: Bool = false
+    @State private var lastTapTime: Date = .distantPast
+    @State private var wasAtCenter: Bool = true
 
     private var normalized: Double {
         (value - range.lowerBound) / max(0.0001, range.upperBound - range.lowerBound)
     }
 
+    private var defaultNormalized: Double {
+        (defaultValue - range.lowerBound) / max(0.0001, range.upperBound - range.lowerBound)
+    }
+
+    private var liveReadout: String {
+        if range.upperBound <= 1.1 && range.lowerBound >= -1.1 {
+            if value < -0.05 { return "LPF \(Int(abs(value) * 100))%" }
+            if value > 0.05 { return "HPF \(Int(value * 100))%" }
+            return "OFF"
+        }
+        let r = Int(value.rounded())
+        return r > 0 ? "+\(r)dB" : "\(r)dB"
+    }
+
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 1) {
             ZStack {
                 // Background track arc (-135° to +135° = 0.75 of circle)
                 Circle()
                     .trim(from: 0, to: 0.75)
-                    .stroke(Color.white.opacity(0.12), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .stroke(Color.white.opacity(0.14), style: StrokeStyle(lineWidth: isDragging ? 4.2 : 3.5, lineCap: .round))
                     .rotationEffect(.degrees(135))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
 
-                // Active value arc
+                // Active value arc from defaultValue (center 0) or from bottom
+                let startTrim = min(defaultNormalized, normalized) * 0.75
+                let endTrim = max(defaultNormalized, normalized) * 0.75
                 Circle()
-                    .trim(from: 0, to: CGFloat(max(0.01, normalized * 0.75)))
-                    .stroke(isKilled ? Color.red : color, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                    .trim(from: CGFloat(startTrim), to: CGFloat(max(startTrim + 0.015, endTrim)))
+                    .stroke(isKilled ? Color.red : color, style: StrokeStyle(lineWidth: isDragging ? 4.4 : 3.5, lineCap: .round))
                     .rotationEffect(.degrees(135))
-                    .frame(width: 34, height: 34)
+                    .frame(width: 36, height: 36)
 
-                // Metallic knob body + indicator notch
+                // Metallic brushed knob cap + indicator line
                 Circle()
-                    .fill(Color(white: 0.16))
-                    .frame(width: 24, height: 24)
-                    .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.8))
+                    .fill(
+                        RadialGradient(
+                            colors: [Color(white: isDragging ? 0.28 : 0.21), Color(white: 0.11)],
+                            center: .topLeading,
+                            startRadius: 2,
+                            endRadius: 16
+                        )
+                    )
+                    .frame(width: 26, height: 26)
+                    .overlay(Circle().stroke(isDragging ? color : Color.white.opacity(0.22), lineWidth: isDragging ? 1.4 : 0.8))
 
-                Rectangle()
+                RoundedRectangle(cornerRadius: 1)
                     .fill(isKilled ? Color.red : .white)
-                    .frame(width: 2.2, height: 9)
-                    .offset(y: -6)
+                    .frame(width: 2.5, height: 10)
+                    .offset(y: -6.5)
                     .rotationEffect(.degrees(-135 + normalized * 270))
+
+                // Floating live readout pill while turning
+                if isDragging {
+                    Text(liveReadout)
+                        .font(.system(size: 8.5, weight: .black))
+                        .monospacedDigit()
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.black.opacity(0.92))
+                        .foregroundColor(color)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(color.opacity(0.8), lineWidth: 0.8))
+                        .offset(y: -25)
+                        .allowsHitTesting(false)
+                }
             }
+            .scaleEffect(isDragging ? 1.12 : 1.0)
+            .animation(.easeOut(duration: 0.1), value: isDragging)
+            .frame(minWidth: 46, minHeight: 38)
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { g in
-                        if dragStartVal == nil { dragStartVal = value }
+                        if dragStartVal == nil {
+                            dragStartVal = value
+                            wasAtCenter = abs(value - defaultValue) < (range.upperBound - range.lowerBound) * 0.03
+                        }
+                        let dist = hypot(g.translation.width, g.translation.height)
+                        if dist > 2.5 { isDragging = true }
+
                         let span = range.upperBound - range.lowerBound
-                        let delta = Double(-g.translation.height / 75.0) * span
-                        value = max(range.lowerBound, min(range.upperBound, (dragStartVal ?? value) + delta))
+                        // Respond smoothly to BOTH vertical (up/down) and horizontal (right/left) thumb movement!
+                        let combinedPx = Double(-g.translation.height + g.translation.width * 0.55)
+                        var next = (dragStartVal ?? value) + (combinedPx / 135.0) * span
+                        next = max(range.lowerBound, min(range.upperBound, next))
+
+                        // Subtle magnetic center-zero detent with haptic tick
+                        let snapZone = span * 0.032
+                        if abs(next - defaultValue) <= snapZone {
+                            next = defaultValue
+                            if !wasAtCenter {
+                                wasAtCenter = true
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                        } else {
+                            wasAtCenter = false
+                        }
+                        value = next
                     }
-                    .onEnded { _ in dragStartVal = nil }
+                    .onEnded { g in
+                        let dist = hypot(g.translation.width, g.translation.height)
+                        if dist < 6.0 {
+                            let now = Date()
+                            if now.timeIntervalSince(lastTapTime) < 0.34 {
+                                value = defaultValue
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                lastTapTime = .distantPast
+                            } else {
+                                lastTapTime = now
+                            }
+                        }
+                        dragStartVal = nil
+                        isDragging = false
+                    }
             )
-            .onTapGesture(count: 2) {
-                value = defaultValue
-            }
 
             Button(action: onLabelTap) {
                 Text(isKilled ? "KILL" : label)
                     .font(.system(size: 8, weight: .black))
                     .foregroundColor(isKilled ? .red : color)
+                    .padding(.horizontal, 4)
             }
         }
     }
 }
 
-// MARK: - Vertical Channel Volume Fader
+// MARK: - Silky-Smooth Vertical Channel Volume Fader
 
 private struct MixVerticalFader: View {
     @Binding var value: Double
     let accent: Color
 
+    @State private var isDragging = false
+
     var body: some View {
         GeometryReader { geo in
             let h = max(1, geo.size.height)
-            let thumbY = CGFloat(1.0 - max(0, min(1, value))) * (h - 16) + 8
+            let clamped = max(0, min(1, value))
+            let thumbY = CGFloat(1.0 - clamped) * (h - 18) + 9
             ZStack {
                 Capsule()
-                    .fill(Color.white.opacity(0.12))
-                    .frame(width: 4)
+                    .fill(Color.white.opacity(0.14))
+                    .frame(width: 5)
                 VStack {
                     Spacer(minLength: 0)
                     Capsule()
                         .fill(accent)
-                        .frame(width: 4, height: max(4, CGFloat(value) * h))
+                        .frame(width: 5, height: max(4, CGFloat(clamped) * h))
                 }
-                RoundedRectangle(cornerRadius: 3)
+                RoundedRectangle(cornerRadius: 3.5)
                     .fill(Color.white)
-                    .frame(width: 20, height: 12)
-                    .overlay(Rectangle().fill(accent).frame(width: 14, height: 2))
+                    .frame(width: 24, height: 15)
+                    .overlay(Rectangle().fill(accent).frame(width: 16, height: 2.5))
+                    .shadow(color: isDragging ? accent.opacity(0.7) : .black.opacity(0.5), radius: isDragging ? 5 : 2)
                     .position(x: geo.size.width / 2, y: thumbY)
             }
             .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { val in
-                        let ratio = 1.0 - Double(val.location.y / h)
+                        isDragging = true
+                        let ratio = 1.0 - Double((val.location.y - 9) / max(1, h - 18))
                         value = max(0, min(1, ratio))
                     }
+                    .onEnded { _ in isDragging = false }
             )
         }
-        .frame(width: 22)
+        .frame(width: 26)
+    }
+}
+
+// MARK: - Silky-Smooth Hardware Vertical Pitch / Tempo Fader (With Center 0% Snap + Haptic)
+
+private struct MixVerticalPitchFader: View {
+    @Binding var rate: Double // 0.75 ... 1.25
+    let accent: Color
+
+    @State private var isDragging = false
+    @State private var atCenter = true
+
+    var body: some View {
+        GeometryReader { geo in
+            let h = max(1, geo.size.height)
+            let norm = max(0, min(1, (rate - 0.75) / 0.5))
+            let thumbY = CGFloat(1.0 - norm) * (h - 18) + 9
+            ZStack {
+                Capsule()
+                    .fill(Color.white.opacity(0.14))
+                    .frame(width: 4)
+                // Center 0% tick mark
+                Rectangle()
+                    .fill(Color.white.opacity(0.45))
+                    .frame(width: 14, height: 1.5)
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(Color.white)
+                    .frame(width: 24, height: 14)
+                    .overlay(Rectangle().fill(accent).frame(width: 16, height: 2.5))
+                    .shadow(color: isDragging ? accent.opacity(0.7) : .black.opacity(0.45), radius: isDragging ? 5 : 2)
+                    .position(x: geo.size.width / 2, y: thumbY)
+            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { val in
+                        isDragging = true
+                        let ratio = max(0, min(1, 1.0 - Double((val.location.y - 9) / max(1, h - 18))))
+                        var next = 0.75 + ratio * 0.5
+                        if abs(next - 1.0) <= 0.015 {
+                            next = 1.0
+                            if !atCenter {
+                                atCenter = true
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            }
+                        } else {
+                            atCenter = false
+                        }
+                        rate = next
+                    }
+                    .onEnded { _ in isDragging = false }
+            )
+        }
+        .frame(width: 30)
     }
 }
 

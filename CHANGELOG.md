@@ -1,5 +1,13 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## Kong MIX v1.2.1 (2026-12-11) — Silky-Smooth Rotary Knobs, Vertical Faders & Pitch Sliders
+- **ปรับปุ่ม Knob และ Fader ทุกตัวให้หมุนง่าย สมูทติดนิ้ว 60fps (`KongMixRootView.swift`)**:
+  - เปลี่ยน `MixRotaryKnob` (`HI / MID / LOW / FLT`) เป็น `highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global))` และถอด `.onTapGesture(count: 2)` ที่แย่ง Gesture ออก (ย้ายมาตรวจดับเบิลแท็ปรีเซ็ตใน `onEnded` แทน — หายหน่วง 100%)
+  - ขยายพื้นที่สัมผัสเป็น `46×38pt`, รองรับการลากได้ทั้ง **ขึ้น-ลง และ ซ้าย-ขวา**, เพิ่ม **Center-0 Magnetic Snap + แรงสั่น Haptic** เมื่อหมุนผ่านจุด `0dB`/`OFF`, พร้อม **แถบตัวเลขลอย (Floating Readout)** โชว์ค่า `+6dB`/`LPF 40%` เหนือนิ้วระหว่างหมุน
+  - เปลี่ยนแถบ **Tempo/Pitch** จาก Slider หมุนตะแคงเป็น **`MixVerticalPitchFader`** แท้ๆ พร้อมจุด Snap `0%` + Haptic และอัปเกรด **`MixVerticalFader`** (`VA`/`VB`) ให้จับลากง่ายขึ้น
+
+---
+
 ## Kong MIX v1.2.0 (2026-12-11) — Native AVAudioEngine + AVPlayer Dual-Deck Core (Zero Audio Fighting!)
 - **แก้ปัญหา "เสียงแย่งกันออก" แบบถาวร 100% (`KongMix/Sources/Engine/KongMixEngine.swift`, `KongMixRootView.swift`)**:
   - เปลี่ยนเอนจินเสียงทั้งหมดจาก `WKWebView <video>` (ซึ่ง iOS WebKit บังคับเล่นได้ทีละ 1 ตัว) มาเป็น **Native Swift `AVAudioEngine` + `AVPlayer`** ในโปรเซสเดียว ทำให้ Deck A + Deck B + แป้น Sampler 8 เสียง **เล่นซ้อนกันพร้อมกัน 100% ไม่มีวันตัดเสียงกันเอง**
