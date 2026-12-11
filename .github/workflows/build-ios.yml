@@ -6,7 +6,9 @@ on:
     paths-ignore:
       - 'ota/**'
       - 'KongMusicPlus/**'
+      - 'KongMix/**'
       - '.github/workflows/build-kong-dylib.yml'
+      - '.github/workflows/build-kong-mix.yml'
       - '*.md'
   workflow_dispatch:
 

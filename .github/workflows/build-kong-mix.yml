@@ -1,0 +1,86 @@
+name: Build & Release Kong MIX iOS (.ipa)
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'KongMix/**'
+      - '.github/workflows/build-kong-mix.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: kong-mix-release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-kong-mix:
+    runs-on: macos-latest
+    env:
+      APP_VER: 1.0.${{ github.run_number }}
+      BUILD_NUM: ${{ github.run_number }}
+      REPO: ${{ github.repository }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+
+      - name: Generate KongMix Xcode project
+        working-directory: KongMix
+        run: xcodegen generate
+
+      - name: Build unsigned Kong MIX iOS app (ARM64)
+        working-directory: KongMix
+        run: |
+          xcodebuild \
+            -project KongMix.xcodeproj \
+            -scheme KongMix \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            MARKETING_VERSION="$APP_VER" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package Kong_MIX.ipa
+        working-directory: KongMix
+        run: |
+          rm -rf Payload Kong_MIX.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/KongMix.app Payload/KongMix.app
+          zip -qry Kong_MIX.ipa Payload
+          ls -lh Kong_MIX.ipa
+
+      - name: Publish Kong MIX GitHub Release
+        working-directory: KongMix
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="kong-mix-v${APP_VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Kong_MIX.ipa --clobber
+          else
+            gh release create "$TAG" Kong_MIX.ipa \
+              --target "${{ github.sha }}" \
+              --title "Kong MIX iOS v${APP_VER}" \
+              --notes "Kong MIX iOS v${APP_VER} — Standalone 2-Deck Pro DJ Controller (Algoriddim djay Landscape + Portrait, simultaneous dual-track playback, Web Audio 3-Band EQ / LPF-HPF Filter / XY FX / 8-Pad Sampler)"
+          fi
+
+      - name: Upload Kong_MIX.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kong_MIX-iOS-IPA
+          path: KongMix/Kong_MIX.ipa
+          if-no-files-found: error

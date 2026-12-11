@@ -1,4 +1,14 @@
-# บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
+# บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
+
+## v3.3.0 / Kong MIX v1.0.0 (2026-12-11) — Split Standalone `Kong MIX` App + Clean 4-Tab `KONG_TUBE`
+- **แยกแอป DJ ออกเป็นแอปอิสระชื่อ `Kong MIX` (`KongMix/`, Bundle ID `com.kongmix.dj`, Workflow `.github/workflows/build-kong-mix.yml`)**:
+  - ออกแบบ **โหมดแนวนอน (Landscape) แบบ Algoriddim djay Pro เต็มจอ** (3 คอลัมน์: Deck A ซ้ายพร้อมจาน Vinyl/Tonearm/Vertical Pitch Fader • Pro Hardware Mixer กลางพร้อม Dual 3-Band EQ + Color Filter LPF/HPF + Stereo Vertical LED VU Meter + Channel Faders + Crossfader + Automix • Deck B ขวา) ควบคู่กับโหมดแนวตั้ง (Portrait)
+  - ใช้เอนจิน **Single Same-Origin `WKWebView` Dual-Iframe Host** + `AVAudioSession` (`.playback` + `.mixWithOthers`) เพื่อให้ Deck A และ Deck B เล่นพร้อมกัน 2 แทร็กได้จริง พร้อมโหมด `Cues / Loop`, `Touch FX` (XY Echo/Delay), `Sampler` (8 แป้นเสียง DJ สด), และล็อกอินบัญชี Google/YouTube ดึงเพลงส่วนตัวได้ครบ
+  - สร้างไอคอนแอป **Kong MIX** แบบแผ่นเสียง Neon Cyan/Crimson 1024×1024 และแยกไฟล์ `.ipa` (`Kong_MIX.ipa`) ออกต่างหาก (ลงคู่กับ `KONG_TUBE` บนเครื่องเดียวกันได้)
+- **คืนความสะอาดให้ `KONG_TUBE` (`Sources/Views/MainTabView.swift`)**:
+  - นำแท็บ `DJ Mix` และไฟล์ DJ ออกจาก `KONG_TUBE` กลับสู่ 4 แท็บหลัก (`หน้าแรก`, `เพลย์ลิสต์`, `คิวเพลง`, `ตั้งค่า`)
+
+---
 
 ## v3.2.2 (2026-12-11) — True Simultaneous Dual-Track DJ Playback (Deck A + Deck B Together!)
 - **แก้ให้ Deck A และ Deck B เล่นเพลงพร้อมกัน 2 แทร็กได้จริงบน iOS (แก้เฉพาะ `DJMixerController.swift` ไม่แตะส่วนอื่นของแอป)**:
