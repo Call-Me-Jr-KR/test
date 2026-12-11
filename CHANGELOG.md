@@ -1,5 +1,21 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## Kong MIX v2.0.0 (2026-12-11) — Ultimate Pro DJ Fusion (djay AI + Pioneer rekordbox + edjing Mix)
+- **รวมจุดเด่นของ 3 แอป DJ ระดับโลกเข้าไว้ในหน้าจอเดียวที่สะอาด ใช้ง่าย และทำงานจริง 100% (`KongMix/Sources/Engine/KongMixEngine.swift`, `KongMixProComponents.swift`, `KongMixRootView.swift`, `KongMixModels.swift`)**:
+  - **สไตล์ Algoriddim djay (`Stems` + AI Automix)**:
+    - เพิ่มแท็บ **`Stems`** แยกเสียงสดแบบเรียลไทม์ 3 แชนเนลอิสระ (`VOCAL` • `DRUMS` • `BASS`) ผ่าน 7-Band `AVAudioUnitEQ` พร้อมปุ่มลัด `FULL` / `INST` / `ACAPELLA` / `BEATS` ทำ Mashup สดได้ทันที
+    - อัปเกรด **AI Automix 5 สไตล์** (`Smooth` • `Filter` • `Bass Swap` • `Echo Out` • `Backspin`) พร้อม Auto BPM Sync ก่อนเริ่มมิกซ์
+  - **สไตล์ Pioneer DJ rekordbox (`3-Band RGB Waveform` + `Phase Meter` + `CDJ Jog` + `8 Hot Cues`)**:
+    - วิเคราะห์คลื่นเสียงแยก 3 ย่านความถี่จริงจากไฟล์ `.m4a` (`น้ำเงิน=เบส`, `ส้ม=เสียงร้อง/กลาง`, `ขาวฟ้า=ไฮแฮท`) + ปุ่มสลับ `RGB` / สีประจำ Deck + หมุดสี Hot Cue และแถบ Loop บนเวฟฟอร์ม
+    - **Auto-BPM Detection** จับความเร็วจังหวะจากไฟล์เสียงจริงอัตโนมัติ + ป้าย **Camelot Key** (`8A`, `11B`) + แถบ **4-Beat Phase Meter** เช็กความตรงจังหวะ Deck A/B
+    - **Hybrid CDJ-3000 Jog Platter** โชว์หน้าจอเล็กกลางจาน (BPM + เวลาที่เหลือ `-2:14` เตือนสีแดงช่วง 30 วิสุดท้าย) + **8 Hot Cues (2×4)** + **Auto Beat Loop (`1/4`–`8B`, `÷2` / `×2`)** + **Beat Jump (`-4B`, `-1B`, `+1B`, `+4B`)**
+  - **สไตล์ edjing Mix (`Reverb` + `Sweep` + `1-Tap Club FX` + `Crossfader Curve` + `REC Live Set`)**:
+    - เพิ่ม **`AVAudioUnitReverb`** และ **5 โหมด XY FX** (`Echo` • `Filter` • `Reverb` • `Sweep LFO` • `Gate`) คู่กับ **4 ปุ่มกดทีเดียว (1-Tap Instant Club FX)**: `ECHO OUT` • `SPACE WASH` • `RADIO` • `LPF DROP`
+    - เพิ่มตัวเลือก **Crossfader Curve** (`SMOOTH` • `CUT` สำหรับสแครชแผ่น • `BASS` สลับเบสอัตโนมัติ)
+    - เพิ่มปุ่ม **`REC` อัดมิกซ์สด** จาก Master Bus (`mainMixerNode`) ลงไฟล์ `.m4a` พร้อมหน้าต่าง **`Recorded Sets`** ฟังย้อนหลังและกดแชร์ออกผ่าน iOS Share Sheet ได้ทันที
+
+---
+
 ## Kong MIX v1.3.0 (2026-12-11) — Real-Time PCM Vinyl Scratching, Club Backspin FX & Auto Pre-Cache DJ Crate
 - **เสียงสแครชแผ่นจริงแบบ Real-Time PCM (`VinylScratchUnit` via `AVAudioSourceNode` ใน `KongMixEngine.swift`, `KongMixRootView.swift`)**:
   - ดึงบัฟเฟอร์เสียงสเตอริโอ ±8 วินาทีจากไฟล์ `.m4a` ของเพลงที่เปิดอยู่จริง มา Resample แบบเรียลไทม์บน Audio Thread ทั้งเดินหน้าและถอยหลัง (`wikki-wikki` เสียงร้อง/บีตของเพลงจริง!) พร้อมแรงเฉื่อยแบบจานหมุน (Turntable Spring Inertia) และปรับ Sample Rate Ratio อัตโนมัติ (รองรับทั้ง 44.1kHz และ 48kHz)

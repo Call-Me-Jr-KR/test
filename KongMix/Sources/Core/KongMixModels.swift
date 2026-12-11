@@ -1,6 +1,26 @@
 import Foundation
 import SwiftUI
 
+struct MixWaveformSlice: Equatable {
+    let low: Double   // Sub & Bass (<250Hz) -> Deep Blue (rekordbox)
+    let mid: Double   // Vocals & Synths -> Amber / Orange
+    let high: Double  // Hi-hats & Air (>2.5kHz) -> Crisp White / Cyan
+    var peak: Double { max(low, max(mid, high)) }
+}
+
+struct MixRecordingItem: Identifiable, Equatable {
+    let id: String
+    let url: URL
+    let name: String
+    let createdAt: Date
+    let fileSizeBytes: Int64
+
+    var formattedSize: String {
+        let mb = Double(fileSizeBytes) / (1024.0 * 1024.0)
+        return mb >= 1.0 ? String(format: "%.1f MB", mb) : String(format: "%.0f KB", Double(fileSizeBytes) / 1024.0)
+    }
+}
+
 struct MixTrack: Identifiable, Codable, Equatable {
     let id: String
     let title: String
@@ -50,12 +70,17 @@ final class MixLibraryStore: ObservableObject {
     @Published var autoMatchBPM: Bool = true {
         didSet { UserDefaults.standard.set(autoMatchBPM, forKey: autoBPMKey) }
     }
+    /// Pioneer rekordbox 3-Band RGB Colored Waveform (true) vs Classic Deck Color (false)
+    @Published var rgbWaveformMode: Bool = true {
+        didSet { UserDefaults.standard.set(rgbWaveformMode, forKey: rgbWaveKey) }
+    }
 
     private let recentKey = "kongmix_recent_v1"
     private let crateKey = "kongmix_crate_v1"
     private let bpmKey = "kongmix_bpm_map_v1"
     private let autoRemoveKey = "kongmix_autoremove_v1"
     private let autoBPMKey = "kongmix_autobpm_v1"
+    private let rgbWaveKey = "kongmix_rgbwave_v1"
 
     init() {
         if let d = UserDefaults.standard.data(forKey: recentKey),
@@ -75,6 +100,9 @@ final class MixLibraryStore: ObservableObject {
         }
         if UserDefaults.standard.object(forKey: autoBPMKey) != nil {
             autoMatchBPM = UserDefaults.standard.bool(forKey: autoBPMKey)
+        }
+        if UserDefaults.standard.object(forKey: rgbWaveKey) != nil {
+            rgbWaveformMode = UserDefaults.standard.bool(forKey: rgbWaveKey)
         }
     }
 

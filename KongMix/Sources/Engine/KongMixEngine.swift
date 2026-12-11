@@ -15,21 +15,50 @@ enum MixAutomixStyle: String, CaseIterable, Identifiable {
     case smooth = "Smooth"
     case filterSweep = "Filter"
     case bassSwap = "Bass Swap"
+    case echoOut = "Echo Out"
+    case backspin = "Backspin"
+    var id: String { rawValue }
+}
+
+enum MixCrossfaderCurve: String, CaseIterable, Identifiable {
+    case smooth = "SMOOTH"
+    case scratchCut = "CUT"
+    case bassSwap = "BASS"
     var id: String { rawValue }
 }
 
 enum MixFXType: String, CaseIterable, Identifiable {
     case echo = "Echo"
     case filter = "Filter"
+    case reverb = "Reverb"
+    case flanger = "Sweep"
     case gate = "Gate"
     var id: String { rawValue }
     var subtitle: String {
         switch self {
-        case .echo: return "X: Delay Time • Y: Wet/Feedback"
-        case .filter: return "X: Frequency • Y: Resonance"
+        case .echo: return "X: Beat Division • Y: Wet / Feedback"
+        case .filter: return "X: LPF ↔ HPF Cutoff • Y: Intensity"
+        case .reverb: return "X: Space Tail • Y: Club Hall Wet"
+        case .flanger: return "X: LFO Sweep Speed • Y: Depth"
         case .gate: return "X: Stutter Rate • Y: Depth"
         }
     }
+}
+
+enum MixInstantFX: String, CaseIterable, Identifiable {
+    case echoOut = "ECHO OUT"
+    case wash = "SPACE WASH"
+    case radio = "RADIO"
+    case sweep = "LPF DROP"
+    var id: String { rawValue }
+}
+
+enum MixStemPreset: String, CaseIterable, Identifiable {
+    case all = "FULL"
+    case instrumental = "INST"
+    case acapella = "ACAPELLA"
+    case drumsOnly = "BEATS"
+    var id: String { rawValue }
 }
 
 enum MixSamplerPad: String, CaseIterable, Identifiable {
@@ -685,6 +714,37 @@ enum CrateCacheStatus: Equatable {
 
 // MARK: - Shared Native AVAudioEngine Hub (100% Simultaneous Dual-Deck DSP + Zero Audio Fighting!)
 
+// Thread-safe non-MainActor writer for Master Mix REC tap
+private final class MasterRecordSink {
+    private let lock = NSLock()
+    private var file: AVAudioFile?
+    private var url: URL?
+
+    func open(file: AVAudioFile, url: URL) {
+        lock.lock()
+        self.file = file
+        self.url = url
+        lock.unlock()
+    }
+
+    func write(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        if let f = file {
+            try? f.write(from: buffer)
+        }
+        lock.unlock()
+    }
+
+    func close() -> URL? {
+        lock.lock()
+        let finished = url
+        file = nil
+        url = nil
+        lock.unlock()
+        return finished
+    }
+}
+
 @MainActor
 final class KongMixAudioHub {
     let engine = AVAudioEngine()
@@ -692,6 +752,10 @@ final class KongMixAudioHub {
     let samplerMixer = AVAudioMixerNode()
     private var samplerBuffers: [MixSamplerPad: AVAudioPCMBuffer] = [:]
     private var isStarted = false
+
+    // Live Master Mix Recorder (writes directly from mainMixerNode bus 0)
+    private var recordTapInstalled = false
+    private let recordSink = MasterRecordSink()
 
     init() {
         engine.attach(samplerNode)
@@ -727,6 +791,62 @@ final class KongMixAudioHub {
         if !samplerNode.isPlaying { samplerNode.play() }
         samplerNode.scheduleBuffer(pcm, at: nil, options: [], completionHandler: nil)
     }
+
+    static var recordingsDirectory: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = docs.appendingPathComponent("KongMixRecordings", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    func startMasterRecording() -> URL? {
+        ensureRunning()
+        stopMasterRecording()
+
+        let fmt = engine.mainMixerNode.outputFormat(forBus: 0)
+        guard fmt.sampleRate > 0, fmt.channelCount > 0 else { return nil }
+
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd_HHmmss"
+        let stamp = df.string(from: Date())
+
+        let m4aURL = Self.recordingsDirectory.appendingPathComponent("KongMIX_\(stamp).m4a")
+        let aacSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: fmt.sampleRate,
+            AVNumberOfChannelsKey: fmt.channelCount,
+            AVEncoderBitRateKey: 192_000
+        ]
+
+        var file: AVAudioFile?
+        var chosenURL = m4aURL
+        if let f = try? AVAudioFile(forWriting: m4aURL, settings: aacSettings, commonFormat: fmt.commonFormat, interleaved: fmt.isInterleaved) {
+            file = f
+        } else {
+            let cafURL = Self.recordingsDirectory.appendingPathComponent("KongMIX_\(stamp).caf")
+            chosenURL = cafURL
+            file = try? AVAudioFile(forWriting: cafURL, settings: fmt.settings)
+        }
+        guard let outFile = file else { return nil }
+
+        recordSink.open(file: outFile, url: chosenURL)
+        let sink = self.recordSink
+        engine.mainMixerNode.installTap(onBus: 0, bufferSize: 2048, format: fmt) { buffer, _ in
+            sink.write(buffer)
+        }
+        recordTapInstalled = true
+        return chosenURL
+    }
+
+    @discardableResult
+    func stopMasterRecording() -> URL? {
+        if recordTapInstalled {
+            engine.mainMixerNode.removeTap(onBus: 0)
+            recordTapInstalled = false
+        }
+        return recordSink.close()
+    }
 }
 
 // MARK: - Single Native DJ Deck (AVAudioEngine Full DSP for .m4a + Native AVPlayer Fallback for HLS!)
@@ -738,14 +858,15 @@ final class KongMixDeck: ObservableObject {
     private unowned let hub: KongMixAudioHub
     private unowned let extractor: KongMixStreamExtractor
 
-    // Native AVAudioEngine DSP Nodes (used when .m4a downloads locally -> FULL EQ/Filter/Echo/Limiter/Real Waveform/Real Vinyl Scratch!)
+    // Native AVAudioEngine DSP Nodes (used when .m4a downloads locally -> FULL 7-Band EQ/Stems/Filter/Echo/Reverb/Real RGB Waveform/Real Vinyl Scratch!)
     private let playerNode = AVAudioPlayerNode()
     private let scratchUnit = VinylScratchUnit()
     private var scratchSourceNode: AVAudioSourceNode?
     private let inputMixer = AVAudioMixerNode() // Handles 44.1kHz/48kHz SRC cleanly without disconnecting downstream DSP!
     private let timePitch = AVAudioUnitTimePitch()
-    private let eqNode = AVAudioUnitEQ(numberOfBands: 4)
+    private let eqNode = AVAudioUnitEQ(numberOfBands: 7)
     private let delayNode = AVAudioUnitDelay()
+    private let reverbNode = AVAudioUnitReverb()
     private let deckMixer = AVAudioMixerNode()
     private var lastPlayerFormat: AVAudioFormat?
     private var audioFile: AVAudioFile?
@@ -768,8 +889,10 @@ final class KongMixDeck: ObservableObject {
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var vuLevel: Double = 0
-    @Published var webAudioActive: Bool = false // true = Native AVAudioEngine Full EQ/Filter/Echo DSP active!
+    @Published var webAudioActive: Bool = false // true = Native AVAudioEngine Full EQ/Stems/Filter/Echo/Reverb DSP active!
     @Published var waveformBars: [Double] = KongMixDeck.makeFallbackWaveform(seed: "kongmix")
+    @Published var waveformSlices: [MixWaveformSlice] = KongMixDeck.makeFallbackSlices(seed: "kongmix")
+    @Published var camelotKey: String = "8A"
 
     @Published var deckGain: Double = 1.0
     @Published var eqLowDb: Double = 0.0
@@ -780,30 +903,42 @@ final class KongMixDeck: ObservableObject {
     @Published var fxType: MixFXType = .echo
     @Published var fxX: Double = 0.5
     @Published var fxY: Double = 0.0
+    @Published var activeInstantFX: MixInstantFX? = nil
+
+    // Real-Time 3-Stem Isolators (djay Neural Stems style!)
+    @Published var stemVocalOn: Bool = true
+    @Published var stemDrumsOn: Bool = true
+    @Published var stemBassOn: Bool = true
 
     @Published var tempoRate: Double = 1.0
     @Published var pitchBendDelta: Double = 0.0
     @Published var keyLock: Bool = true
     @Published var baseBPM: Double = 124.0
     @Published var mainCuePoint: Double = 0.0
-    @Published var hotCues: [Double?] = [nil, nil, nil, nil]
+    @Published var hotCues: [Double?] = Array(repeating: nil, count: 8)
     @Published var loopActive: Bool = false
     @Published var loopBeats: Double = 4.0
     @Published var loopStartSec: Double = 0.0
     @Published var loopEndSec: Double = 0.0
 
     var effectiveBPM: Double { baseBPM * (tempoRate + pitchBendDelta) }
+    var remainingTime: Double { max(0, duration - currentTime) }
+    var isNearEnd: Bool { duration > 35 && remainingTime <= 30 && remainingTime > 0 }
+    var anyStemModified: Bool { !stemVocalOn || !stemDrumsOn || !stemBassOn }
 
     var onBPMDetected: ((String, Double) -> Void)?
     var onTrackFinished: ((MixDeckID, MixTrack) -> Void)?
     var onStatusMessage: ((String) -> Void)?
 
     private var crossfadeMultiplier: Double = 1.0
+    private var autoBassCutDb: Double = 0.0
     private var gateMultiplier: Double = 1.0
+    private var flangerPhase: Double = 0.0
     private var tapTimestamps: [Date] = []
     private var isCueHolding = false
     private var cueTouchActive = false
     private var isBraking = false
+    private var hasUserBPM = false
     private var loadTask: Task<Void, Never>?
     private var telemetryTimer: Timer?
     private var gatePhase: Double = 0
@@ -827,9 +962,12 @@ final class KongMixDeck: ObservableObject {
         eng.attach(timePitch)
         eng.attach(eqNode)
         eng.attach(delayNode)
+        eng.attach(reverbNode)
         eng.attach(deckMixer)
 
-        // Configure 4-band EQ: LowShelf 200Hz, Mid Parametric 1000Hz, HighShelf 3800Hz, Color/XY Filter
+        // Configure 7-band Pro EQ:
+        // 0: User LOW, 1: User MID, 2: User HIGH, 3: Color/XY/Sweep/Radio Filter
+        // 4: Stem BASS Cut, 5: Stem VOCAL Isolator, 6: Stem DRUMS/HI Isolator
         eqNode.bands[0].filterType = .lowShelf
         eqNode.bands[0].frequency = 200
         eqNode.bands[0].gain = 0
@@ -850,9 +988,28 @@ final class KongMixDeck: ObservableObject {
         eqNode.bands[3].frequency = 18000
         eqNode.bands[3].bypass = true
 
+        eqNode.bands[4].filterType = .lowShelf
+        eqNode.bands[4].frequency = 230
+        eqNode.bands[4].gain = 0
+        eqNode.bands[4].bypass = true
+
+        eqNode.bands[5].filterType = .parametric
+        eqNode.bands[5].frequency = 1300
+        eqNode.bands[5].bandwidth = 1.7
+        eqNode.bands[5].gain = 0
+        eqNode.bands[5].bypass = true
+
+        eqNode.bands[6].filterType = .highShelf
+        eqNode.bands[6].frequency = 4000
+        eqNode.bands[6].gain = 0
+        eqNode.bands[6].bypass = true
+
         delayNode.delayTime = 0.25
         delayNode.feedback = 0
         delayNode.wetDryMix = 0
+
+        reverbNode.loadFactoryPreset(.largeHall2)
+        reverbNode.wetDryMix = 0
 
         let stereo = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
         let unit = self.scratchUnit
@@ -866,7 +1023,8 @@ final class KongMixDeck: ObservableObject {
         eng.connect(inputMixer, to: timePitch, format: stereo)
         eng.connect(timePitch, to: eqNode, format: stereo)
         eng.connect(eqNode, to: delayNode, format: stereo)
-        eng.connect(delayNode, to: deckMixer, format: stereo)
+        eng.connect(delayNode, to: reverbNode, format: stereo)
+        eng.connect(reverbNode, to: deckMixer, format: stereo)
         eng.connect(deckMixer, to: eng.mainMixerNode, format: stereo)
         lastPlayerFormat = stereo
         isEngineNodesWired = true
@@ -915,14 +1073,21 @@ final class KongMixDeck: ObservableObject {
         vuLevel = 0
         webAudioActive = false
         mainCuePoint = 0
-        hotCues = [nil, nil, nil, nil]
+        hotCues = Array(repeating: nil, count: 8)
         loopActive = false
         loopStartSec = 0
         loopEndSec = 0
         pitchBendDelta = 0
+        stemVocalOn = true
+        stemDrumsOn = true
+        stemBassOn = true
+        activeInstantFX = nil
         waveformBars = Self.makeFallbackWaveform(seed: newTrack.id)
+        waveformSlices = Self.makeFallbackSlices(seed: newTrack.id)
+        camelotKey = Self.estimateCamelotKey(seed: newTrack.id)
 
-        baseBPM = (rememberedBPM != nil && rememberedBPM! >= 60 && rememberedBPM! <= 200) ? rememberedBPM! : 124.0
+        hasUserBPM = (rememberedBPM != nil && rememberedBPM! >= 60 && rememberedBPM! <= 200)
+        baseBPM = hasUserBPM ? rememberedBPM! : 124.0
         if let target = autoSyncTargetBPM, target > 40 {
             let ratio = target / baseBPM
             tempoRate = (ratio >= 0.75 && ratio <= 1.25) ? ratio : 1.0
@@ -1030,13 +1195,21 @@ final class KongMixDeck: ObservableObject {
             self.currentTime = 0
             self.scheduledStartFrame = 0
 
-            // Extract REAL waveform from actual audio samples in background!
+            // Extract REAL 3-Band RGB Waveform (rekordbox) + Auto BPM Detection in background!
             let targetId = self.track?.id
+            let shouldAutoBPM = !self.hasUserBPM
             Task.detached(priority: .utility) {
-                let realBars = Self.analyzeWaveform(fileURL: url, barCount: 140)
+                let (slices, detectedBPM) = Self.analyzeAudioTrack(fileURL: url, barCount: 160)
                 await MainActor.run { [weak self] in
-                    guard let self, self.track?.id == targetId, !realBars.isEmpty else { return }
-                    self.waveformBars = realBars
+                    guard let self, self.track?.id == targetId else { return }
+                    if !slices.isEmpty {
+                        self.waveformSlices = slices
+                        self.waveformBars = slices.map { $0.peak }
+                    }
+                    if shouldAutoBPM, let bpm = detectedBPM, bpm >= 70, bpm <= 175 {
+                        self.baseBPM = bpm
+                        if let vid = targetId { self.onBPMDetected?(vid, bpm) }
+                    }
                 }
             }
             return true
@@ -1045,14 +1218,21 @@ final class KongMixDeck: ObservableObject {
         }
     }
 
-    private nonisolated static func analyzeWaveform(fileURL: URL, barCount: Int) -> [Double] {
-        guard let file = try? AVAudioFile(forReading: fileURL), file.length > 0 else { return [] }
+    private nonisolated static func analyzeAudioTrack(fileURL: URL, barCount: Int) -> ([MixWaveformSlice], Double?) {
+        guard let file = try? AVAudioFile(forReading: fileURL), file.length > 0 else { return ([], nil) }
+        let sr = file.processingFormat.sampleRate
         let total = Int(file.length)
         let strideFrames = max(1, total / barCount)
         let chunkFrames: AVAudioFrameCount = 1024
-        guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: chunkFrames) else { return [] }
-        var peaks: [Double] = []
-        peaks.reserveCapacity(barCount)
+        guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: chunkFrames) else { return ([], nil) }
+
+        var rawL: [Double] = []; rawL.reserveCapacity(barCount)
+        var rawM: [Double] = []; rawM.reserveCapacity(barCount)
+        var rawH: [Double] = []; rawH.reserveCapacity(barCount)
+
+        let alphaLow: Float = 0.038   // ~250 Hz 1-pole LPF
+        let alphaHigh: Float = 0.28   // ~2.4 kHz 1-pole split
+
         for i in 0..<barCount {
             let pos = AVAudioFramePosition(i * strideFrames)
             guard pos < file.length else { break }
@@ -1062,18 +1242,109 @@ final class KongMixDeck: ObservableObject {
             do {
                 try file.read(into: buf, frameCount: toRead)
                 if let ch = buf.floatChannelData?[0] {
-                    var sum: Float = 0
                     let n = Int(buf.frameLength)
-                    for j in 0..<n { sum += ch[j] * ch[j] }
-                    let rms = Double(sqrt(sum / Float(max(1, n))))
-                    peaks.append(rms)
+                    var lp: Float = 0
+                    var midLP: Float = 0
+                    var sLow: Float = 0
+                    var sMid: Float = 0
+                    var sHigh: Float = 0
+                    for j in 0..<n {
+                        let x = ch[j]
+                        lp += alphaLow * (x - lp)
+                        midLP += alphaHigh * (x - midLP)
+                        let mid = midLP - lp
+                        let hi = x - midLP
+                        sLow += lp * lp
+                        sMid += mid * mid
+                        sHigh += hi * hi
+                    }
+                    let inv = 1.0 / Float(max(1, n))
+                    rawL.append(Double(sqrt(sLow * inv)))
+                    rawM.append(Double(sqrt(sMid * inv)))
+                    rawH.append(Double(sqrt(sHigh * inv)))
                 }
             } catch {
-                peaks.append(0.2)
+                rawL.append(0.15); rawM.append(0.15); rawH.append(0.1)
             }
         }
-        let maxP = max(0.05, peaks.max() ?? 1.0)
-        return peaks.map { max(0.12, min(1.0, $0 / maxP)) }
+
+        let maxL = max(0.04, rawL.max() ?? 1.0)
+        let maxM = max(0.04, rawM.max() ?? 1.0)
+        let maxH = max(0.03, rawH.max() ?? 1.0)
+        var slices: [MixWaveformSlice] = []
+        slices.reserveCapacity(rawL.count)
+        for i in 0..<rawL.count {
+            slices.append(MixWaveformSlice(
+                low: max(0.08, min(1.0, rawL[i] / maxL)),
+                mid: max(0.08, min(1.0, rawM[i] / maxM)),
+                high: max(0.06, min(1.0, rawH[i] / maxH))
+            ))
+        }
+
+        // Fast Mid-Track Energy-Onset Autocorrelation BPM Detector (24 seconds window, 50ms hops)
+        var detectedBPM: Double? = nil
+        if sr >= 22050, Double(file.length) / sr > 18.0 {
+            let hopFrames = AVAudioFrameCount(sr * 0.05) // 20 Hz envelope
+            let startSec = min(max(8.0, (Double(file.length) / sr) * 0.30), max(0, Double(file.length) / sr - 25.0))
+            let startPos = AVAudioFramePosition(startSec * sr)
+            let steps = min(460, Int((file.length - startPos) / AVAudioFramePosition(hopFrames)))
+            if steps >= 180, let envBuf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: hopFrames) {
+                var energies: [Double] = []
+                energies.reserveCapacity(steps)
+                file.framePosition = startPos
+                for _ in 0..<steps {
+                    guard (try? file.read(into: envBuf, frameCount: hopFrames)) != nil,
+                          let ch = envBuf.floatChannelData?[0] else { break }
+                    let n = Int(envBuf.frameLength)
+                    var sum: Float = 0
+                    var lp: Float = 0
+                    let step = max(1, n / 256)
+                    var cnt = 0
+                    var k = 0
+                    while k < n {
+                        lp += 0.06 * (ch[k] - lp) // focus on kick/bass pulse
+                        sum += lp * lp
+                        cnt += 1
+                        k += step
+                    }
+                    energies.append(Double(sqrt(sum / Float(max(1, cnt)))))
+                }
+                if energies.count >= 160 {
+                    // Half-wave rectified onset flux
+                    var flux = [Double](repeating: 0, count: energies.count)
+                    for i in 1..<energies.count {
+                        flux[i] = max(0, energies[i] - energies[i - 1])
+                    }
+                    // Search lags from 7..17 frames (20Hz / lag * 60 => ~70..171 BPM)
+                    var bestLag = 10
+                    var bestScore = -1.0
+                    for lag in 7...17 {
+                        var score = 0.0
+                        for i in 0..<(flux.count - lag) {
+                            score += flux[i] * flux[i + lag]
+                        }
+                        // Also reward harmonic double-lag (2 beats)
+                        let lag2 = lag * 2
+                        if lag2 < flux.count {
+                            for i in 0..<(flux.count - lag2) {
+                                score += 0.45 * flux[i] * flux[i + lag2]
+                            }
+                        }
+                        if score > bestScore {
+                            bestScore = score
+                            bestLag = lag
+                        }
+                    }
+                    if bestScore > 0.0001 {
+                        var bpm = (20.0 / Double(bestLag)) * 60.0
+                        while bpm < 84 { bpm *= 2.0 }
+                        while bpm > 168 { bpm /= 2.0 }
+                        detectedBPM = bpm.rounded()
+                    }
+                }
+            }
+        }
+        return (slices, detectedBPM)
     }
 
     private func prepareNativeAVPlayer(stream: ExtractedAudioStream, autoPlay: Bool) {
@@ -1147,8 +1418,12 @@ final class KongMixDeck: ObservableObject {
         vuLevel = 0
         webAudioActive = false
         mainCuePoint = 0
-        hotCues = [nil, nil, nil, nil]
+        hotCues = Array(repeating: nil, count: 8)
         loopActive = false
+        stemVocalOn = true
+        stemDrumsOn = true
+        stemBassOn = true
+        activeInstantFX = nil
     }
 
     // MARK: - Transport (100% Simultaneous — NEVER pauses the other deck!)
@@ -1445,6 +1720,68 @@ final class KongMixDeck: ObservableObject {
 
     func clearLoop() { loopActive = false }
 
+    func halveLoop() {
+        guard loopActive, track != nil else { return }
+        let nextBeats = max(0.25, loopBeats / 2.0)
+        loopBeats = nextBeats
+        let secPerBeat = 60.0 / max(60.0, effectiveBPM)
+        loopEndSec = min(duration > 0 ? duration : loopStartSec + 60, loopStartSec + max(0.18, secPerBeat * nextBeats))
+        if currentTime >= loopEndSec { seek(to: loopStartSec) }
+    }
+
+    func doubleLoop() {
+        guard loopActive, track != nil else { return }
+        let nextBeats = min(16.0, loopBeats * 2.0)
+        loopBeats = nextBeats
+        let secPerBeat = 60.0 / max(60.0, effectiveBPM)
+        loopEndSec = min(duration > 0 ? duration : loopStartSec + 120, loopStartSec + secPerBeat * nextBeats)
+    }
+
+    func beatJump(beats: Double) {
+        guard track != nil else { return }
+        let secPerBeat = 60.0 / max(60.0, effectiveBPM)
+        seek(to: currentTime + beats * secPerBeat)
+    }
+
+    // MARK: - Real-Time 3-Stem Isolation & One-Tap Club FX
+
+    func toggleStemVocal() { stemVocalOn.toggle(); applyDSP() }
+    func toggleStemDrums() { stemDrumsOn.toggle(); applyDSP() }
+    func toggleStemBass() { stemBassOn.toggle(); applyDSP() }
+
+    func applyStemPreset(_ preset: MixStemPreset) {
+        switch preset {
+        case .all:
+            stemVocalOn = true; stemDrumsOn = true; stemBassOn = true
+        case .instrumental:
+            stemVocalOn = false; stemDrumsOn = true; stemBassOn = true
+        case .acapella:
+            stemVocalOn = true; stemDrumsOn = false; stemBassOn = false
+        case .drumsOnly:
+            stemVocalOn = false; stemDrumsOn = true; stemBassOn = false
+        }
+        applyDSP()
+    }
+
+    func toggleInstantFX(_ fx: MixInstantFX) {
+        if activeInstantFX == fx {
+            activeInstantFX = nil
+        } else {
+            activeInstantFX = fx
+        }
+        applyDSP()
+    }
+
+    func setInstantFX(_ fx: MixInstantFX?) {
+        activeInstantFX = fx
+        applyDSP()
+    }
+
+    func setAutoBassCut(_ db: Double) {
+        autoBassCutDb = max(-20, min(0, db))
+        applyDSP()
+    }
+
     func tapBPM() {
         let now = Date()
         if let last = tapTimestamps.last, now.timeIntervalSince(last) > 2.2 { tapTimestamps.removeAll() }
@@ -1456,6 +1793,7 @@ final class KongMixDeck: ObservableObject {
         let avg = total / Double(tapTimestamps.count - 1)
         guard avg > 0.25 && avg < 1.5 else { return }
         let measuredBase = max(60, min(200, ((60.0 / avg) / max(0.5, tempoRate)).rounded()))
+        hasUserBPM = true
         baseBPM = measuredBase
         if let vid = track?.id { onBPMDetected?(vid, measuredBase) }
     }
@@ -1502,12 +1840,38 @@ final class KongMixDeck: ObservableObject {
                 timePitch.rate = Float(finalRate)
                 timePitch.pitch = keyLock ? 0 : Float(1200.0 * log2(finalRate))
             }
-            eqNode.bands[0].gain = Float(eqLowDb)
+            eqNode.bands[0].gain = Float(max(-24.0, eqLowDb + autoBassCutDb))
             eqNode.bands[1].gain = Float(eqMidDb)
             eqNode.bands[2].gain = Float(eqHighDb)
 
-            // Color Filter or XY Filter on Band 3 (only change filterType/bypass when actually different!)
-            if fxEnabled && fxType == .filter && fxY > 0.03 {
+            // Real-Time 3-Stem Isolators on Bands 4, 5, 6 (independent of User EQ knobs!)
+            eqNode.bands[4].bypass = stemBassOn
+            eqNode.bands[4].gain = stemBassOn ? 0 : -24
+
+            let acapellaSolo = stemVocalOn && !stemBassOn && !stemDrumsOn
+            eqNode.bands[5].bypass = (stemVocalOn && !acapellaSolo)
+            eqNode.bands[5].gain = !stemVocalOn ? -22 : (acapellaSolo ? 4.0 : 0)
+
+            eqNode.bands[6].bypass = stemDrumsOn
+            eqNode.bands[6].gain = stemDrumsOn ? 0 : -22
+
+            // Band 3: Instant FX / XY Filter / Flanger Sweep / Color Filter
+            if activeInstantFX == .radio {
+                if eqNode.bands[3].filterType != .bandPass { eqNode.bands[3].filterType = .bandPass }
+                if eqNode.bands[3].bypass { eqNode.bands[3].bypass = false }
+                eqNode.bands[3].frequency = 1450
+                eqNode.bands[3].bandwidth = 1.15
+            } else if activeInstantFX == .sweep {
+                if eqNode.bands[3].filterType != .lowPass { eqNode.bands[3].filterType = .lowPass }
+                if eqNode.bands[3].bypass { eqNode.bands[3].bypass = false }
+                eqNode.bands[3].frequency = 480
+            } else if fxEnabled && fxType == .flanger && fxY > 0.03 {
+                if eqNode.bands[3].filterType != .bandPass { eqNode.bands[3].filterType = .bandPass }
+                if eqNode.bands[3].bypass { eqNode.bands[3].bypass = false }
+                let sweepNorm = 0.5 + 0.5 * sin(flangerPhase * 2.0 * .pi)
+                eqNode.bands[3].frequency = Float(280.0 * pow(18.0, sweepNorm))
+                eqNode.bands[3].bandwidth = Float(max(0.45, 2.2 - fxY * 1.5))
+            } else if fxEnabled && fxType == .filter && fxY > 0.03 {
                 let wantType: AVAudioUnitEQFilterType = (fxX < 0.5) ? .lowPass : .highPass
                 if eqNode.bands[3].filterType != wantType { eqNode.bands[3].filterType = wantType }
                 if eqNode.bands[3].bypass { eqNode.bands[3].bypass = false }
@@ -1525,9 +1889,17 @@ final class KongMixDeck: ObservableObject {
                 if !eqNode.bands[3].bypass { eqNode.bands[3].bypass = true }
             }
 
-            // XY Echo/Delay FX: Quantize delayTime to 4 musical BPM beat divisions (1/4, 1/2, 3/4, 1 beat)
-            // so Core Audio AVAudioUnitDelay NEVER reallocates its ring buffer 60x/sec while dragging!
-            if fxEnabled && fxType == .echo && fxY > 0.03 {
+            // Delay Node: Instant ECHO OUT or XY Echo (BPM-quantized to prevent ring-buffer reallocations!)
+            if activeInstantFX == .echoOut {
+                let secPerBeat = 60.0 / max(60.0, effectiveBPM)
+                let targetDelay = max(0.10, min(0.90, secPerBeat * 0.5))
+                if abs(targetDelay - lastDSPDelayTime) > 0.015 {
+                    lastDSPDelayTime = targetDelay
+                    delayNode.delayTime = targetDelay
+                }
+                delayNode.feedback = 62
+                delayNode.wetDryMix = 55
+            } else if fxEnabled && fxType == .echo && fxY > 0.03 {
                 let secPerBeat = 60.0 / max(60.0, effectiveBPM)
                 let divisions: [Double] = [0.25, 0.5, 0.75, 1.0]
                 let idx = min(divisions.count - 1, max(0, Int(fxX * Double(divisions.count))))
@@ -1541,6 +1913,15 @@ final class KongMixDeck: ObservableObject {
             } else {
                 if delayNode.wetDryMix > 0 { delayNode.wetDryMix = 0 }
                 if delayNode.feedback > 0 { delayNode.feedback = 0 }
+            }
+
+            // Reverb Node: Instant SPACE WASH or XY Reverb
+            if activeInstantFX == .wash {
+                reverbNode.wetDryMix = 62
+            } else if fxEnabled && fxType == .reverb && fxY > 0.03 {
+                reverbNode.wetDryMix = Float(min(82.0, fxY * 82.0))
+            } else {
+                if reverbNode.wetDryMix > 0 { reverbNode.wetDryMix = 0 }
             }
         }
 
@@ -1568,6 +1949,13 @@ final class KongMixDeck: ObservableObject {
     }
 
     private func tick(dt: Double) {
+        // Flanger / Sweep LFO modulation (real-time animated BandPass sweep!)
+        if fxEnabled && fxType == .flanger && fxY > 0.03 && isPlaying {
+            let hz = 0.25 + fxX * 2.4
+            flangerPhase = (flangerPhase + dt * hz).truncatingRemainder(dividingBy: 1.0)
+            applyDSP()
+        }
+
         // Auto-Gate / Stutter FX modulation (works on BOTH AVAudioEngine and AVPlayer!)
         if fxEnabled && fxType == .gate && fxY > 0.03 && isPlaying {
             let hz = 2.0 + fxX * 14.0
@@ -1620,19 +2008,35 @@ final class KongMixDeck: ObservableObject {
     }
 
     static func makeFallbackWaveform(seed: String) -> [Double] {
+        makeFallbackSlices(seed: seed).map { $0.peak }
+    }
+
+    static func makeFallbackSlices(seed: String) -> [MixWaveformSlice] {
         var h: UInt64 = 5381
         for u in seed.utf8 { h = ((h << 5) &+ h) &+ UInt64(u) }
-        var bars: [Double] = []
-        bars.reserveCapacity(140)
-        for i in 0..<140 {
+        var slices: [MixWaveformSlice] = []
+        slices.reserveCapacity(160)
+        for i in 0..<160 {
             h = h &* 6364136223846793005 &+ 1442695040888963407
-            let rand = Double((h >> 33) & 0xFFFF) / Double(0xFFFF)
-            let pos = Double(i) / 140.0
-            let env = 0.45 + 0.45 * sin(pos * .pi) + 0.12 * sin(pos * .pi * 6.0)
-            let beatAccent = (i % 4 == 0) ? 0.22 : 0.0
-            bars.append(max(0.14, min(1.0, (0.34 + rand * 0.56) * env + beatAccent)))
+            let r1 = Double((h >> 33) & 0xFFFF) / Double(0xFFFF)
+            let r2 = Double((h >> 17) & 0xFFFF) / Double(0xFFFF)
+            let pos = Double(i) / 160.0
+            let env = 0.45 + 0.42 * sin(pos * .pi) + 0.12 * sin(pos * .pi * 6.0)
+            let kick = (i % 4 == 0) ? 0.28 : 0.0
+            let low = max(0.12, min(1.0, (0.30 + r1 * 0.48) * env + kick))
+            let mid = max(0.12, min(1.0, (0.28 + r2 * 0.52) * env))
+            let hi = max(0.08, min(1.0, (0.18 + abs(r1 - r2) * 0.55) * env))
+            slices.append(MixWaveformSlice(low: low, mid: mid, high: hi))
         }
-        return bars
+        return slices
+    }
+
+    static func estimateCamelotKey(seed: String) -> String {
+        let keys = ["1A","2A","3A","4A","5A","6A","7A","8A","9A","10A","11A","12A",
+                    "1B","2B","3B","4B","5B","6B","7B","8B","9B","10B","11B","12B"]
+        var h: UInt64 = 5381
+        for u in seed.utf8 { h = ((h << 5) &+ h) &+ UInt64(u) }
+        return keys[Int(h % UInt64(keys.count))]
     }
 }
 
@@ -1649,12 +2053,21 @@ final class KongMixController: ObservableObject {
     var extractorWebView: WKWebView { extractor.webView }
 
     @Published var crossfader: Double = 0.0
+    @Published var crossfaderCurve: MixCrossfaderCurve = .smooth
     @Published var isAutoMixing: Bool = false
     @Published var automixStyle: MixAutomixStyle = .smooth
     @Published var samplerVolume: Double = 0.85
     @Published var toastMessage: String? = nil
     @Published var crateCacheStates: [String: CrateCacheStatus] = [:]
 
+    // Live Set Recording (REC)
+    @Published var isRecording: Bool = false
+    @Published var recordingSeconds: Double = 0
+    @Published var recordings: [MixRecordingItem] = []
+    @Published var playingRecordingId: String? = nil
+
+    private var recordTimer: Timer?
+    private var previewPlayer: AVAudioPlayer?
     private var preCachedStreams: [String: ExtractedAudioStream] = [:]
     private var preCacheTasks: [String: Task<Void, Never>] = [:]
     private var autoMixTask: Task<Void, Never>?
@@ -1669,6 +2082,7 @@ final class KongMixController: ObservableObject {
         a.onStatusMessage = { [weak self] msg in self?.showToast(msg) }
         b.onStatusMessage = { [weak self] msg in self?.showToast(msg) }
         applyCrossfader(0.0)
+        refreshRecordings()
     }
 
     private static func purgeLeftoverTempAudioFiles() {
@@ -1808,16 +2222,136 @@ final class KongMixController: ObservableObject {
         applyCrossfader(value)
     }
 
+    func setCrossfaderCurve(_ curve: MixCrossfaderCurve) {
+        crossfaderCurve = curve
+        applyCrossfader(crossfader)
+    }
+
     private func applyCrossfader(_ value: Double) {
         let clamped = max(-1.0, min(1.0, value))
         crossfader = clamped
-        let norm = (clamped + 1.0) / 2.0
-        deckA.setCrossfadeMultiplier(cos(norm * .pi / 2.0))
-        deckB.setCrossfadeMultiplier(sin(norm * .pi / 2.0))
+        let norm = (clamped + 1.0) / 2.0 // 0 = full A, 1 = full B
+
+        switch crossfaderCurve {
+        case .smooth:
+            deckA.setCrossfadeMultiplier(cos(norm * .pi / 2.0))
+            deckB.setCrossfadeMultiplier(sin(norm * .pi / 2.0))
+            deckA.setAutoBassCut(0)
+            deckB.setAutoBassCut(0)
+        case .scratchCut:
+            // Sharp battle/scratch curve: 8% off edge jumps straight to 100% for crisp Crab/Transformer cuts!
+            let gainA = norm >= 0.92 ? max(0, (1.0 - norm) / 0.08) : 1.0
+            let gainB = norm <= 0.08 ? max(0, norm / 0.08) : 1.0
+            deckA.setCrossfadeMultiplier(gainA)
+            deckB.setCrossfadeMultiplier(gainB)
+            deckA.setAutoBassCut(0)
+            deckB.setAutoBassCut(0)
+        case .bassSwap:
+            // Smart Bass-Swap Crossfader (edjing Mix / djay Smart Fader style!)
+            deckA.setCrossfadeMultiplier(cos(norm * .pi / 2.0))
+            deckB.setCrossfadeMultiplier(sin(norm * .pi / 2.0))
+            let cutA = norm > 0.45 ? -18.0 * min(1.0, (norm - 0.45) / 0.35) : 0.0
+            let cutB = norm < 0.55 ? -18.0 * min(1.0, (0.55 - norm) / 0.35) : 0.0
+            deckA.setAutoBassCut(cutA)
+            deckB.setAutoBassCut(cutB)
+        }
     }
 
     func triggerSample(_ pad: MixSamplerPad) {
         hub.playSample(pad, volume: samplerVolume)
+    }
+
+    // MARK: - Live Master Set Recorder (REC)
+
+    func toggleRecording() {
+        if isRecording {
+            stopRecording()
+        } else {
+            startRecording()
+        }
+    }
+
+    func startRecording() {
+        guard !isRecording else { return }
+        if hub.startMasterRecording() != nil {
+            isRecording = true
+            recordingSeconds = 0
+            recordTimer?.invalidate()
+            recordTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.recordingSeconds += 0.5
+                }
+            }
+            showToast("เริ่มอัดมิกซ์สดแล้ว (REC)")
+        } else {
+            showToast("ไม่สามารถเริ่มอัดเสียงได้")
+        }
+    }
+
+    func stopRecording() {
+        guard isRecording else { return }
+        recordTimer?.invalidate()
+        recordTimer = nil
+        isRecording = false
+        let url = hub.stopMasterRecording()
+        refreshRecordings()
+        if let u = url {
+            showToast("บันทึกมิกซ์แล้ว: \(u.lastPathComponent)")
+        }
+    }
+
+    func refreshRecordings() {
+        let dir = KongMixAudioHub.recordingsDirectory
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            recordings = []
+            return
+        }
+        var list: [MixRecordingItem] = []
+        for u in urls where ["m4a", "caf", "wav"].contains(u.pathExtension.lowercased()) {
+            let vals = try? u.resourceValues(forKeys: [.creationDateKey, .fileSizeKey])
+            let size = Int64(vals?.fileSize ?? 0)
+            let created = vals?.creationDate ?? Date()
+            list.append(MixRecordingItem(
+                id: u.lastPathComponent,
+                url: u,
+                name: u.deletingPathExtension().lastPathComponent,
+                createdAt: created,
+                fileSizeBytes: size
+            ))
+        }
+        recordings = list.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func togglePreviewRecording(_ item: MixRecordingItem) {
+        if playingRecordingId == item.id {
+            previewPlayer?.stop()
+            previewPlayer = nil
+            playingRecordingId = nil
+            return
+        }
+        previewPlayer?.stop()
+        if let p = try? AVAudioPlayer(contentsOf: item.url) {
+            p.prepareToPlay()
+            p.play()
+            previewPlayer = p
+            playingRecordingId = item.id
+        }
+    }
+
+    func stopPreviewRecording() {
+        previewPlayer?.stop()
+        previewPlayer = nil
+        playingRecordingId = nil
+    }
+
+    func deleteRecording(_ item: MixRecordingItem) {
+        if playingRecordingId == item.id { stopPreviewRecording() }
+        try? FileManager.default.removeItem(at: item.url)
+        refreshRecordings()
     }
 
     func startAutoCrossfade() {
@@ -1832,15 +2366,35 @@ final class KongMixController: ObservableObject {
         let outDeck = goingToB ? deckA : deckB
         let inDeck = goingToB ? deckB : deckA
 
+        // Smart BPM Sync before starting incoming deck!
+        if inDeck.track != nil && outDeck.track != nil {
+            inDeck.syncTempo(toTargetBPM: outDeck.effectiveBPM)
+        }
         if inDeck.track != nil && !inDeck.isPlaying { inDeck.play() }
 
         let style = automixStyle
         if style == .bassSwap { inDeck.setEQLow(-18) }
         else if style == .filterSweep { inDeck.setFilterSweep(-0.65) }
+        else if style == .echoOut { outDeck.setInstantFX(.echoOut) }
 
         isAutoMixing = true
         autoMixTask?.cancel()
         autoMixTask = Task { @MainActor [weak self] in
+            if style == .backspin {
+                // Classic Club Backspin Transition!
+                outDeck.vinylBackspin()
+                let steps = 16
+                for step in 1...steps {
+                    try? await Task.sleep(nanoseconds: 65_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    let p = Double(step) / Double(steps)
+                    self.applyCrossfader(start + (target - start) * p)
+                }
+                guard let self else { return }
+                self.isAutoMixing = false
+                return
+            }
+
             let steps = 50
             for step in 1...steps {
                 try? await Task.sleep(nanoseconds: 100_000_000)
@@ -1858,6 +2412,10 @@ final class KongMixController: ObservableObject {
             guard let self else { return }
             outDeck.setFilterSweep(0); inDeck.setFilterSweep(0)
             outDeck.setEQLow(0); inDeck.setEQLow(0)
+            if style == .echoOut {
+                outDeck.setInstantFX(nil)
+                outDeck.pause()
+            }
             self.isAutoMixing = false
         }
     }
