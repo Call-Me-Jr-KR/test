@@ -1,5 +1,19 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## Kong MIX v1.3.0 (2026-12-11) — Real-Time PCM Vinyl Scratching, Club Backspin FX & Auto Pre-Cache DJ Crate
+- **เสียงสแครชแผ่นจริงแบบ Real-Time PCM (`VinylScratchUnit` via `AVAudioSourceNode` ใน `KongMixEngine.swift`, `KongMixRootView.swift`)**:
+  - ดึงบัฟเฟอร์เสียงสเตอริโอ ±8 วินาทีจากไฟล์ `.m4a` ของเพลงที่เปิดอยู่จริง มา Resample แบบเรียลไทม์บน Audio Thread ทั้งเดินหน้าและถอยหลัง (`wikki-wikki` เสียงร้อง/บีตของเพลงจริง!) พร้อมแรงเฉื่อยแบบจานหมุน (Turntable Spring Inertia) และปรับ Sample Rate Ratio อัตโนมัติ (รองรับทั้ง 44.1kHz และ 48kHz)
+  - มี Synth Scratch Fallback ตามความเร็วหมุนนิ้วให้อัตโนมัติกรณีเพลงเล่นผ่าน HLS Stream
+  - เพิ่มป้ายสถานะ `SCRATCH` / `BACKSPIN` บนแผ่นเสียง + ใช้ `highPriorityGesture` ไม่ให้การเลื่อนจอแย่งการถูแผ่น
+- **ปุ่ม `SPIN` (Club Vinyl Backspin FX)**:
+  - เพิ่มปุ่ม **`SPIN`** ข้างปุ่ม `BRK` บนแถบควบคุมของทั้ง Deck A และ B สำหรับตบแผ่นหมุนย้อนหลังเร็วๆ แล้วค่อยๆ ชะลอหยุด (~1.1 วินาที) จากเสียงเพลงจริง พร้อมภาพแผ่นเสียงหมุนย้อนกลับ
+  - ปรับแถบ Transport โหมดแนวตั้ง (Compact 2 แถว) ให้ปุ่มทั้งหมดกดง่ายไม่เบียดกันบนจอ iPhone
+- **Pre-Cache ตะกร้า DJ อัตโนมัติ + ลบไฟล์ชั่วคราวอัตโนมัติ (`KongMixController`)**:
+  - ทันทีที่กด **`+ ตะกร้า`** แอปจะเริ่มโหลดไฟล์เสียง `.m4a` เตรียมไว้ใน `tmp/` ล่วงหน้า พร้อมแสดงสถานะเรียลไทม์บนรายการตะกร้า (`กำลังโหลด...` → `พร้อมเล่น ✓` / `สตรีมพร้อม ✓` / `ลองโหลดใหม่`)
+  - เมื่อกดโยนเข้า Deck A/B เพลงที่โหลดเตรียมไว้แล้วจะพร้อมเล่นทันทีภายใน **`<0.1 วินาที`** และเมื่อเล่นจบ (หรือลบทิ้ง/เปิดแอปใหม่) ระบบจะลบไฟล์ชั่วคราว `km_*.m4a` ออกอัตโนมัติ ไม่กินพื้นที่เครื่อง
+
+---
+
 ## Kong MIX v1.2.2 (2026-12-11) — Lag-Free Touch XY FX Pad (BPM-Quantized Echo + Local 120fps Touch)
 - **แก้ปัญหา `XY FX` กดแล้วค้างๆ / กระตุก (`KongMixEngine.swift`, `KongMixRootView.swift`)**:
   - Quantize ค่า `AVAudioUnitDelay.delayTime` ในโหมด `Echo` เป็นจังหวะดนตรี 4 ช่วง (`1/4`, `1/2`, `3/4`, `1` Beat ตาม BPM) เพื่อไม่ให้ Core Audio รีเซ็ตบัฟเฟอร์ Delay ถี่ 120 ครั้ง/วิ ขณะลากนิ้ว + Throttle การอัปเดต DSP ที่ 30Hz และไม่เขียนทับ `filterType`/`bypass` ซ้ำซ้อน

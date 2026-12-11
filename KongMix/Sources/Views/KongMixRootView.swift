@@ -98,7 +98,8 @@ struct KongMixRootView: View {
                 },
                 onAddCrate: { track in
                     if library.addToCrate(track) {
-                        mixer.showToast("เพิ่มเข้าตะกร้าเตรียมเล่นแล้ว (\(library.crateTracks.count) เพลง)")
+                        mixer.preCacheTrackForCrate(track)
+                        mixer.showToast("เพิ่มเข้าตะกร้า & กำลังโหลดเตรียมเล่น (\(library.crateTracks.count) เพลง)")
                     } else {
                         mixer.showToast("เพลงนี้อยู่ในตะกร้าแล้ว")
                     }
@@ -261,6 +262,7 @@ struct KongMixRootView: View {
         otherDeck: KongMixDeck,
         accent: Color,
         platterSize: CGFloat,
+        isCompact: Bool = false,
         onPick: @escaping () -> Void
     ) -> some View {
         VStack(spacing: 5) {
@@ -293,85 +295,31 @@ struct KongMixRootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Bottom Transport Strip: PLAY | HOLD CUE | BRAKE | SYNC | TAP | Pitch Bend ◄ ►
-            HStack(spacing: 4) {
-                Button { deck.togglePlay() } label: {
-                    Image(systemName: deck.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 14, weight: .bold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 32)
-                        .background(deck.isPlaying ? accent : bgPanel)
-                        .foregroundColor(deck.isPlaying ? .black : .white)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(accent.opacity(0.7), lineWidth: 1))
+            // Bottom Transport Strip: PLAY | HOLD CUE | BRK | SPIN | SYNC | TAP | Pitch Bend ◄ ►
+            if isCompact {
+                VStack(spacing: 4) {
+                    HStack(spacing: 3) {
+                        transportPlayButton(deck: deck, accent: accent)
+                        transportCueButton(deck: deck, width: 38)
+                        transportBrakeButton(deck: deck, width: 32)
+                        transportSpinButton(deck: deck, width: 34)
+                    }
+                    HStack(spacing: 3) {
+                        transportSyncButton(deck: deck, otherDeck: otherDeck, flexible: true)
+                        transportTapButton(deck: deck, flexible: true)
+                        transportPitchBendButtons(deck: deck, accent: accent, width: 26)
+                    }
                 }
-
-                // True Hold-to-Preview CUE button
-                Text("CUE")
-                    .font(.system(size: 10.5, weight: .black))
-                    .frame(width: 40, height: 32)
-                    .background(bgPanel)
-                    .foregroundColor(amber)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(amber.opacity(0.65), lineWidth: 0.9))
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { _ in deck.cuePressDown() }
-                            .onEnded { _ in deck.cueRelease() }
-                    )
-
-                // Vinyl Brake Stop FX
-                Button { deck.vinylBrake() } label: {
-                    Text("BRK")
-                        .font(.system(size: 9.5, weight: .black))
-                        .frame(width: 34, height: 32)
-                        .background(bgPanel)
-                        .foregroundColor(crimsonB)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
+            } else {
+                HStack(spacing: 3) {
+                    transportPlayButton(deck: deck, accent: accent)
+                    transportCueButton(deck: deck, width: 34)
+                    transportBrakeButton(deck: deck, width: 30)
+                    transportSpinButton(deck: deck, width: 32)
+                    transportSyncButton(deck: deck, otherDeck: otherDeck, flexible: false)
+                    transportTapButton(deck: deck, flexible: false)
+                    transportPitchBendButtons(deck: deck, accent: accent, width: 20)
                 }
-
-                Button { deck.syncTempo(toTargetBPM: otherDeck.effectiveBPM) } label: {
-                    Text("SYNC")
-                        .font(.system(size: 9.5, weight: .black))
-                        .frame(width: 38, height: 32)
-                        .background(emerald.opacity(0.18))
-                        .foregroundColor(emerald)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                }
-
-                Button { deck.tapBPM() } label: {
-                    Text("TAP")
-                        .font(.system(size: 9.5, weight: .black))
-                        .frame(width: 32, height: 32)
-                        .background(bgPanel)
-                        .foregroundColor(amber)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                }
-
-                // Momentary Smooth Pitch Bend (-6% / +6%)
-                Text("◄")
-                    .font(.system(size: 10, weight: .black))
-                    .frame(width: 22, height: 32)
-                    .background(deck.pitchBendDelta < 0 ? accent.opacity(0.35) : bgPanel)
-                    .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { _ in if deck.pitchBendDelta >= 0 { deck.setPitchBend(-0.06) } }
-                            .onEnded { _ in deck.setPitchBend(0) }
-                    )
-
-                Text("►")
-                    .font(.system(size: 10, weight: .black))
-                    .frame(width: 22, height: 32)
-                    .background(deck.pitchBendDelta > 0 ? accent.opacity(0.35) : bgPanel)
-                    .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { _ in if deck.pitchBendDelta <= 0 { deck.setPitchBend(0.06) } }
-                            .onEnded { _ in deck.setPitchBend(0) }
-                    )
             }
         }
         .padding(6)
@@ -381,6 +329,109 @@ struct KongMixRootView: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(deck.isPlaying ? accent.opacity(0.65) : border, lineWidth: deck.isPlaying ? 1.2 : 0.8)
         )
+    }
+
+    private func transportPlayButton(deck: KongMixDeck, accent: Color) -> some View {
+        Button { deck.togglePlay() } label: {
+            Image(systemName: deck.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 13.5, weight: .bold))
+                .frame(maxWidth: .infinity)
+                .frame(height: 32)
+                .background(deck.isPlaying ? accent : bgPanel)
+                .foregroundColor(deck.isPlaying ? .black : .white)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(accent.opacity(0.7), lineWidth: 1))
+        }
+    }
+
+    private func transportCueButton(deck: KongMixDeck, width: CGFloat) -> some View {
+        Text("CUE")
+            .font(.system(size: 10, weight: .black))
+            .frame(width: width, height: 32)
+            .background(bgPanel)
+            .foregroundColor(amber)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(amber.opacity(0.65), lineWidth: 0.9))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in deck.cuePressDown() }
+                    .onEnded { _ in deck.cueRelease() }
+            )
+    }
+
+    private func transportBrakeButton(deck: KongMixDeck, width: CGFloat) -> some View {
+        Button { deck.vinylBrake() } label: {
+            Text("BRK")
+                .font(.system(size: 9, weight: .black))
+                .frame(width: width, height: 32)
+                .background(bgPanel)
+                .foregroundColor(crimsonB)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+        }
+    }
+
+    private func transportSpinButton(deck: KongMixDeck, width: CGFloat) -> some View {
+        Button { deck.vinylBackspin() } label: {
+            Text("SPIN")
+                .font(.system(size: 9, weight: .black))
+                .frame(width: width, height: 32)
+                .background(deck.isBackspinning ? purple : purple.opacity(0.2))
+                .foregroundColor(deck.isBackspinning ? .black : purple)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(purple.opacity(0.55), lineWidth: 0.8))
+        }
+    }
+
+    private func transportSyncButton(deck: KongMixDeck, otherDeck: KongMixDeck, flexible: Bool) -> some View {
+        Button { deck.syncTempo(toTargetBPM: otherDeck.effectiveBPM) } label: {
+            Text("SYNC")
+                .font(.system(size: 9, weight: .black))
+                .frame(maxWidth: flexible ? .infinity : nil)
+                .frame(width: flexible ? nil : 34, height: flexible ? 26 : 32)
+                .background(emerald.opacity(0.18))
+                .foregroundColor(emerald)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+        }
+    }
+
+    private func transportTapButton(deck: KongMixDeck, flexible: Bool) -> some View {
+        Button { deck.tapBPM() } label: {
+            Text("TAP")
+                .font(.system(size: 9, weight: .black))
+                .frame(maxWidth: flexible ? .infinity : nil)
+                .frame(width: flexible ? nil : 28, height: flexible ? 26 : 32)
+                .background(bgPanel)
+                .foregroundColor(amber)
+                .clipShape(RoundedRectangle(cornerRadius: 7))
+        }
+    }
+
+    @ViewBuilder
+    private func transportPitchBendButtons(deck: KongMixDeck, accent: Color, width: CGFloat) -> some View {
+        let h: CGFloat = (width > 22) ? 26 : 32
+        Text("◄")
+            .font(.system(size: 9.5, weight: .black))
+            .frame(width: width, height: h)
+            .background(deck.pitchBendDelta < 0 ? accent.opacity(0.35) : bgPanel)
+            .foregroundColor(.white)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in if deck.pitchBendDelta >= 0 { deck.setPitchBend(-0.06) } }
+                    .onEnded { _ in deck.setPitchBend(0) }
+            )
+
+        Text("►")
+            .font(.system(size: 9.5, weight: .black))
+            .frame(width: width, height: h)
+            .background(deck.pitchBendDelta > 0 ? accent.opacity(0.35) : bgPanel)
+            .foregroundColor(.white)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in if deck.pitchBendDelta <= 0 { deck.setPitchBend(0.06) } }
+                    .onEnded { _ in deck.setPitchBend(0) }
+            )
     }
 
     private func verticalPitchRail(deck: KongMixDeck, accent: Color) -> some View {
@@ -629,9 +680,12 @@ struct KongMixRootView: View {
                 }
 
                 if !library.crateTracks.isEmpty {
-                    Button("ล้างทั้งหมด") { library.clearCrate() }
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundColor(crimsonB)
+                    Button("ล้างทั้งหมด") {
+                        library.clearCrate()
+                        mixer.clearAllCrateCaches()
+                    }
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(crimsonB)
                 }
             }
 
@@ -643,7 +697,7 @@ struct KongMixRootView: View {
                     Text("ยังไม่มีเพลงในตะกร้า DJ")
                         .font(.system(size: 13.5, weight: .bold))
                         .foregroundColor(.white)
-                    Text("กด \"เพิ่มเพลง\" เพื่อเตรียมเพลงล่วงหน้า พอเปิดเล่นจบ ระบบจะลบออกและเตรียมเพลงถัดไปให้อัตโนมัติ")
+                    Text("กด \"เพิ่มเพลง\" เพื่อโหลดไฟล์เสียงเตรียมไว้ล่วงหน้าในเครื่อง (เปิดติดทันที <0.1วิ) พอเล่นจบระบบจะลบไฟล์ทิ้งอัตโนมัติ")
                         .font(.system(size: 11.5))
                         .foregroundColor(textMuted)
                         .multilineTextAlignment(.center)
@@ -661,6 +715,7 @@ struct KongMixRootView: View {
                         ForEach(library.crateTracks) { item in
                             let onA = mixer.deckA.track?.id == item.id
                             let onB = mixer.deckB.track?.id == item.id
+                            let cacheState = mixer.crateCacheStates[item.id] ?? .idle
                             HStack(spacing: 10) {
                                 AsyncImage(url: URL(string: item.thumbnailUrl)) { phase in
                                     if case .success(let img) = phase { img.resizable().scaledToFill() }
@@ -686,9 +741,10 @@ struct KongMixRootView: View {
                                         }
                                         if onA {
                                             Text("ON DECK A").font(.system(size: 8.5, weight: .black)).foregroundColor(cyanA)
-                                        }
-                                        if onB {
+                                        } else if onB {
                                             Text("ON DECK B").font(.system(size: 8.5, weight: .black)).foregroundColor(crimsonB)
+                                        } else {
+                                            crateCacheStatusBadge(status: cacheState, track: item)
                                         }
                                     }
                                 }
@@ -719,6 +775,7 @@ struct KongMixRootView: View {
 
                                 Button {
                                     library.removeFromCrate(videoId: item.id)
+                                    mixer.removeCrateCache(videoId: item.id)
                                 } label: {
                                     Image(systemName: "trash")
                                         .font(.system(size: 12))
@@ -738,6 +795,56 @@ struct KongMixRootView: View {
         .background(bgDeck)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(amber.opacity(0.4), lineWidth: 0.9))
+    }
+
+    @ViewBuilder
+    private func crateCacheStatusBadge(status: CrateCacheStatus, track: MixTrack) -> some View {
+        switch status {
+        case .loading:
+            HStack(spacing: 3) {
+                ProgressView().scaleEffect(0.55).tint(amber)
+                Text("กำลังโหลด...").font(.system(size: 8.5, weight: .bold)).foregroundColor(amber)
+            }
+            .padding(.horizontal, 5).padding(.vertical, 1.5)
+            .background(amber.opacity(0.14))
+            .clipShape(Capsule())
+        case .readyLocal:
+            Text("พร้อมเล่น ✓")
+                .font(.system(size: 8.5, weight: .black))
+                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .background(emerald.opacity(0.22))
+                .foregroundColor(emerald)
+                .clipShape(Capsule())
+        case .readyStream:
+            Text("สตรีมพร้อม ✓")
+                .font(.system(size: 8.5, weight: .black))
+                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .background(cyanA.opacity(0.22))
+                .foregroundColor(cyanA)
+                .clipShape(Capsule())
+        case .failed:
+            Button {
+                mixer.preCacheTrackForCrate(track)
+            } label: {
+                Text("ลองโหลดใหม่")
+                    .font(.system(size: 8.5, weight: .black))
+                    .padding(.horizontal, 6).padding(.vertical, 1.5)
+                    .background(crimsonB.opacity(0.22))
+                    .foregroundColor(crimsonB)
+                    .clipShape(Capsule())
+            }
+        case .idle:
+            Button {
+                mixer.preCacheTrackForCrate(track)
+            } label: {
+                Text("เตรียมไฟล์")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .padding(.horizontal, 6).padding(.vertical, 1.5)
+                    .background(Color.white.opacity(0.08))
+                    .foregroundColor(textMuted)
+                    .clipShape(Capsule())
+            }
+        }
     }
 
     // =========================================================================
@@ -832,8 +939,8 @@ struct KongMixRootView: View {
                         djCrateFullPanel.frame(minHeight: 300)
                     } else if overlayMode == .decks {
                         HStack(spacing: 8) {
-                            landscapeDeckColumn(deck: mixer.deckA, otherDeck: mixer.deckB, accent: cyanA, platterSize: 120) { pickerDeck = .a }
-                            landscapeDeckColumn(deck: mixer.deckB, otherDeck: mixer.deckA, accent: crimsonB, platterSize: 120) { pickerDeck = .b }
+                            landscapeDeckColumn(deck: mixer.deckA, otherDeck: mixer.deckB, accent: cyanA, platterSize: 120, isCompact: true) { pickerDeck = .a }
+                            landscapeDeckColumn(deck: mixer.deckB, otherDeck: mixer.deckA, accent: crimsonB, platterSize: 120, isCompact: true) { pickerDeck = .b }
                         }
                     } else if overlayMode == .pads {
                         deckPerformancePadsPanel(deck: mixer.deckA, accent: cyanA)
@@ -1588,7 +1695,7 @@ private struct MixOverviewStrip: View {
     }
 }
 
-// MARK: - Circular-Touch Interactive Vinyl Platter (atan2 Rotation + 65ms Throttled Scratch)
+// MARK: - Circular-Touch Real-Time PCM Vinyl Platter (atan2 Rotation + Forward/Reverse Scratch + Backspin!)
 
 private struct MixVinylPlatter: View {
     @ObservedObject var deck: KongMixDeck
@@ -1598,6 +1705,7 @@ private struct MixVinylPlatter: View {
 
     @State private var angle: Double = 0
     @State private var lastTouchRad: Double? = nil
+    @State private var isScratchGestureActive: Bool = false
 
     var body: some View {
         let progress = deck.duration > 0 ? max(0, min(1, deck.currentTime / deck.duration)) : 0
@@ -1666,14 +1774,20 @@ private struct MixVinylPlatter: View {
             }
             .rotationEffect(.degrees(angle))
             .onChange(of: deck.currentTime) { _ in
-                if deck.isPlaying && lastTouchRad == nil {
+                if deck.isBackspinning {
+                    withAnimation(.linear(duration: 0.05)) { angle -= 44 }
+                } else if deck.isPlaying && !isScratchGestureActive {
                     withAnimation(.linear(duration: 0.12)) { angle += 14 * deck.tempoRate }
                 }
             }
-            .gesture(
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 3)
                     .onChanged { val in
                         guard deck.track != nil else { return }
+                        if !isScratchGestureActive {
+                            isScratchGestureActive = true
+                            deck.beginScratch()
+                        }
                         let cx = recordSize / 2
                         let cy = recordSize / 2
                         let rad = atan2(Double(val.location.y - cy), Double(val.location.x - cx))
@@ -1684,17 +1798,32 @@ private struct MixVinylPlatter: View {
                             let deg = diff * 180.0 / .pi
                             angle += deg
                             // 1 full vinyl rotation = ~1.8 seconds (authentic 33⅓ RPM feel!)
-                            deck.scratchThrottled(byDeltaSeconds: (diff / (2 * .pi)) * 1.8)
+                            deck.updateScratch(deltaSeconds: (diff / (2 * .pi)) * 1.8)
                         }
                         lastTouchRad = rad
                     }
                     .onEnded { _ in
                         lastTouchRad = nil
-                        deck.flushScratchPosition()
+                        if isScratchGestureActive {
+                            isScratchGestureActive = false
+                            deck.endScratch()
+                        }
                     }
             )
             .onTapGesture {
                 if deck.track == nil { onEmptyTap() } else { deck.togglePlay() }
+            }
+
+            if isScratchGestureActive || deck.isBackspinning {
+                Text(deck.isBackspinning ? "BACKSPIN" : "SCRATCH")
+                    .font(.system(size: 8.5, weight: .black))
+                    .padding(.horizontal, 7).padding(.vertical, 2.5)
+                    .background(Color.black.opacity(0.82))
+                    .foregroundColor(deck.isBackspinning ? Color(red: 168/255, green: 85/255, blue: 247/255) : accent)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(accent.opacity(0.8), lineWidth: 0.8))
+                    .offset(y: -size * 0.42)
+                    .allowsHitTesting(false)
             }
 
             // Tonearm

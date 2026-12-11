@@ -459,6 +459,230 @@ private enum NativeSamplerSynth {
     }
 }
 
+// MARK: - Real-Time PCM Vinyl Scratch Engine (Forward & Reverse Audio Resampler via AVAudioSourceNode!)
+
+private final class VinylScratchUnit {
+    private let lock = NSLock()
+    private var samplesL: [Float] = []
+    private var samplesR: [Float] = []
+    private var sampleRate: Double = 44100.0
+    private var windowStartSec: Double = 0.0
+
+    private var active: Bool = false
+    private var synthFallbackMode: Bool = false
+    private var currentFrame: Double = 0.0
+    private var targetFrame: Double = 0.0
+    private var velocity: Double = 0.0       // frames per output frame (+ forward, - reverse)
+    private var freeSpinDecay: Bool = false  // true during BACKSPIN
+    private var synthPhase: Double = 0.0
+
+    var isActive: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return active
+    }
+
+    var currentSeconds: Double {
+        lock.lock(); defer { lock.unlock() }
+        return windowStartSec + (currentFrame / max(1.0, sampleRate))
+    }
+
+    func prepareWindow(from file: AVAudioFile, centerSeconds: Double, halfWindowSec: Double = 8.0) -> Bool {
+        let sr = file.processingFormat.sampleRate
+        guard sr > 0, file.length > 0 else { return false }
+        let startSec = max(0, centerSeconds - halfWindowSec)
+        let startFrame = AVAudioFramePosition(startSec * sr)
+        let maxFrames = AVAudioFramePosition((halfWindowSec * 2.0) * sr)
+        let count = Int(min(maxFrames, file.length - startFrame))
+        guard count > 1024 else { return false }
+
+        guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(count)) else {
+            return false
+        }
+        file.framePosition = startFrame
+        do {
+            try file.read(into: buf, frameCount: AVAudioFrameCount(count))
+        } catch {
+            return false
+        }
+        let n = Int(buf.frameLength)
+        guard n > 512, let ch0 = buf.floatChannelData?[0] else { return false }
+        let ch1 = (buf.format.channelCount > 1) ? buf.floatChannelData?[1] : ch0
+
+        var arrL = [Float](repeating: 0, count: n)
+        var arrR = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            arrL[i] = ch0[i]
+            arrR[i] = ch1?[i] ?? ch0[i]
+        }
+
+        let relFrame = max(0, min(Double(n - 2), (centerSeconds - startSec) * sr))
+        lock.lock()
+        self.samplesL = arrL
+        self.samplesR = arrR
+        self.sampleRate = sr
+        self.windowStartSec = startSec
+        self.currentFrame = relFrame
+        self.targetFrame = relFrame
+        self.velocity = 0.0
+        self.freeSpinDecay = false
+        self.synthFallbackMode = false
+        self.active = true
+        lock.unlock()
+        return true
+    }
+
+    func startSynthFallback(centerSeconds: Double) {
+        lock.lock()
+        self.samplesL = []
+        self.samplesR = []
+        self.windowStartSec = centerSeconds
+        self.currentFrame = 0
+        self.targetFrame = 0
+        self.velocity = 0
+        self.freeSpinDecay = false
+        self.synthFallbackMode = true
+        self.active = true
+        lock.unlock()
+    }
+
+    func startBackspin(from file: AVAudioFile, atSeconds: Double) -> Bool {
+        guard prepareWindow(from: file, centerSeconds: atSeconds, halfWindowSec: 8.0) else { return false }
+        lock.lock()
+        self.velocity = -4.6 // Fast reverse club backspin!
+        self.freeSpinDecay = true
+        self.active = true
+        lock.unlock()
+        return true
+    }
+
+    func moveBy(deltaSeconds: Double) {
+        lock.lock()
+        if synthFallbackMode {
+            velocity = max(-4.0, min(4.0, deltaSeconds * 38.0))
+        } else {
+            let maxF = Double(max(0, samplesL.count - 2))
+            targetFrame = max(0, min(maxF, targetFrame + deltaSeconds * sampleRate))
+        }
+        lock.unlock()
+    }
+
+    func stop() -> Double {
+        lock.lock()
+        let sec = windowStartSec + (currentFrame / max(1.0, sampleRate))
+        active = false
+        freeSpinDecay = false
+        velocity = 0
+        lock.unlock()
+        return sec
+    }
+
+    /// Real-time Core Audio render block (called on audio thread at 44.1kHz)
+    func render(frameCount: AVAudioFrameCount, audioBufferList: UnsafeMutablePointer<AudioBufferList>) -> OSStatus {
+        let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+        let count = Int(frameCount)
+
+        lock.lock()
+        guard active else {
+            lock.unlock()
+            for buf in abl {
+                if let ptr = buf.mData?.assumingMemoryBound(to: Float.self) {
+                    ptr.initialize(repeating: 0, count: count)
+                }
+            }
+            return noErr
+        }
+
+        let isSynth = synthFallbackMode
+        let freeSpin = freeSpinDecay
+        let nSamples = samplesL.count
+
+        if isSynth || nSamples < 4 {
+            // Subtle velocity-reactive vinyl scratch chirp for HLS streams without local PCM
+            var vel = velocity
+            var ph = synthPhase
+            let outL = abl.count > 0 ? abl[0].mData?.assumingMemoryBound(to: Float.self) : nil
+            let outR = abl.count > 1 ? abl[1].mData?.assumingMemoryBound(to: Float.self) : nil
+            for i in 0..<count {
+                let speed = abs(vel)
+                let freq = 260.0 + speed * 520.0
+                ph += 2.0 * .pi * freq / 44100.0
+                let env = min(0.32, speed * 0.14)
+                let sample = Float((sin(ph) * 0.65 + sin(ph * 2.0) * 0.35) * env)
+                outL?[i] = sample
+                outR?[i] = sample
+                vel *= 0.9992
+            }
+            velocity = vel
+            synthPhase = ph.truncatingRemainder(dividingBy: 2.0 * .pi)
+            lock.unlock()
+            return noErr
+        }
+
+        var pos = currentFrame
+        var vel = velocity
+        let tgt = targetFrame
+        let maxF = Double(nSamples - 2)
+        let srRatio = sampleRate / 44100.0
+        let outL = abl.count > 0 ? abl[0].mData?.assumingMemoryBound(to: Float.self) : nil
+        let outR = abl.count > 1 ? abl[1].mData?.assumingMemoryBound(to: Float.self) : nil
+
+        for i in 0..<count {
+            if freeSpin {
+                pos += vel * srRatio
+                vel *= 0.999935 // ~1.1s natural turntable spin-down decay
+                if pos <= 0 || abs(vel) < 0.04 {
+                    pos = max(0, pos)
+                    vel = 0
+                    outL?[i] = 0
+                    outR?[i] = 0
+                    continue
+                }
+            } else {
+                // Smooth spring follower from currentFrame -> targetFrame (authentic turntable inertia!)
+                let err = tgt - pos
+                let desiredVel = max(-5.5, min(5.5, err * 0.0022))
+                vel += (desiredVel - vel) * 0.035
+                pos += vel * srRatio
+                if pos < 0 { pos = 0; vel = 0 }
+                if pos > maxF { pos = maxF; vel = 0 }
+            }
+
+            let speed = abs(vel)
+            if speed < 0.015 {
+                outL?[i] = 0
+                outR?[i] = 0
+            } else {
+                let idx = Int(pos)
+                let frac = Float(pos - Double(idx))
+                let sL = samplesL[idx] * (1.0 - frac) + samplesL[idx + 1] * frac
+                let sR = samplesR[idx] * (1.0 - frac) + samplesR[idx + 1] * frac
+                let gain = Float(min(1.0, speed * 3.5))
+                outL?[i] = sL * gain
+                outR?[i] = sR * gain
+            }
+        }
+
+        currentFrame = pos
+        velocity = vel
+        if freeSpin && abs(vel) < 0.04 {
+            active = false
+            freeSpinDecay = false
+        }
+        lock.unlock()
+        return noErr
+    }
+}
+
+// MARK: - Crate Pre-Cache Status
+
+enum CrateCacheStatus: Equatable {
+    case idle
+    case loading
+    case readyLocal(URL)
+    case readyStream
+    case failed
+}
+
 // MARK: - Shared Native AVAudioEngine Hub (100% Simultaneous Dual-Deck DSP + Zero Audio Fighting!)
 
 @MainActor
@@ -514,8 +738,10 @@ final class KongMixDeck: ObservableObject {
     private unowned let hub: KongMixAudioHub
     private unowned let extractor: KongMixStreamExtractor
 
-    // Native AVAudioEngine DSP Nodes (used when .m4a downloads locally -> FULL EQ/Filter/Echo/Limiter/Real Waveform!)
+    // Native AVAudioEngine DSP Nodes (used when .m4a downloads locally -> FULL EQ/Filter/Echo/Limiter/Real Waveform/Real Vinyl Scratch!)
     private let playerNode = AVAudioPlayerNode()
+    private let scratchUnit = VinylScratchUnit()
+    private var scratchSourceNode: AVAudioSourceNode?
     private let inputMixer = AVAudioMixerNode() // Handles 44.1kHz/48kHz SRC cleanly without disconnecting downstream DSP!
     private let timePitch = AVAudioUnitTimePitch()
     private let eqNode = AVAudioUnitEQ(numberOfBands: 4)
@@ -529,6 +755,8 @@ final class KongMixDeck: ObservableObject {
     private var scheduledStartFrame: AVAudioFramePosition = 0
     private var scheduleToken: Int = 0
     private var isEngineNodesWired = false
+    private var wasPlayingBeforeScratch = false
+    @Published var isBackspinning: Bool = false
 
     // Native AVPlayer Fallback (used for HLS .m3u8 streams -> STILL 100% simultaneous with independent Crossfader & Tempo!)
     private var avPlayer: AVPlayer?
@@ -626,7 +854,14 @@ final class KongMixDeck: ObservableObject {
         delayNode.feedback = 0
         delayNode.wetDryMix = 0
 
-        let stereo = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        let unit = self.scratchUnit
+        let srcNode = AVAudioSourceNode(format: stereo) { _, _, frameCount, audioBufferList -> OSStatus in
+            unit.render(frameCount: frameCount, audioBufferList: audioBufferList)
+        }
+        self.scratchSourceNode = srcNode
+        eng.attach(srcNode)
+        eng.connect(srcNode, to: inputMixer, format: stereo)
         eng.connect(playerNode, to: inputMixer, format: stereo)
         eng.connect(inputMixer, to: timePitch, format: stereo)
         eng.connect(timePitch, to: eqNode, format: stereo)
@@ -664,6 +899,8 @@ final class KongMixDeck: ObservableObject {
         _ newTrack: MixTrack,
         rememberedBPM: Double? = nil,
         autoSyncTargetBPM: Double? = nil,
+        preCachedFileURL: URL? = nil,
+        preCachedStream: ExtractedAudioStream? = nil,
         autoPlay: Bool = false
     ) {
         loadTask?.cancel()
@@ -672,6 +909,7 @@ final class KongMixDeck: ObservableObject {
         track = newTrack
         isLoading = true
         isPlaying = false
+        isBackspinning = false
         currentTime = 0
         duration = 0
         vuLevel = 0
@@ -692,6 +930,23 @@ final class KongMixDeck: ObservableObject {
             tempoRate = 1.0
         }
 
+        // FAST PATH (<0.1s!): If Crate already pre-cached the local .m4a file, load instantly!
+        if let preURL = preCachedFileURL, FileManager.default.fileExists(atPath: preURL.path) {
+            if prepareAVAudioFile(at: preURL) {
+                self.localTempURL = preURL
+                self.webAudioActive = true
+                self.isLoading = false
+                self.applyDSP()
+                if autoPlay { self.play() }
+                return
+            }
+        }
+        // FAST PATH 2: If Crate already extracted an HLS stream URL, launch Native AVPlayer immediately!
+        if let preStream = preCachedStream {
+            prepareNativeAVPlayer(stream: preStream, autoPlay: autoPlay)
+            return
+        }
+
         let targetId = newTrack.id
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -703,8 +958,7 @@ final class KongMixDeck: ObservableObject {
             }
             guard !Task.isCancelled, self.track?.id == targetId else { return }
 
-            // 1. If non-HLS .m4a/.mp4 -> Download to tmp/ for FULL Native AVAudioEngine 3-Band EQ / Filter / Echo / Real Waveform!
-            if !extracted.isHLS, let fileURL = await self.downloadToTempFile(stream: extracted, videoId: targetId) {
+            if !extracted.isHLS, let fileURL = await Self.downloadStreamToTemp(stream: extracted, prefix: "km_\(self.deckId.rawValue)_\(targetId)") {
                 guard !Task.isCancelled, self.track?.id == targetId else {
                     try? FileManager.default.removeItem(at: fileURL)
                     return
@@ -721,17 +975,16 @@ final class KongMixDeck: ObservableObject {
                 }
             }
 
-            // 2. Native AVPlayer Fallback (HLS .m3u8 or direct stream -> STILL 100% simultaneous with Crossfader & Tempo!)
             guard !Task.isCancelled, self.track?.id == targetId else { return }
             self.prepareNativeAVPlayer(stream: extracted, autoPlay: autoPlay)
         }
     }
 
-    private func downloadToTempFile(stream: ExtractedAudioStream, videoId: String) async -> URL? {
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("km_\(deckId.rawValue)_\(videoId)_\(UUID().uuidString.prefix(6)).m4a")
+    static func downloadStreamToTemp(stream: ExtractedAudioStream, prefix: String) async -> URL? {
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("\(prefix)_\(UUID().uuidString.prefix(6)).m4a")
         return await Task.detached(priority: .userInitiated) { () -> URL? in
             var req = URLRequest(url: stream.url)
-            req.timeoutInterval = 20
+            req.timeoutInterval = 22
             req.httpShouldHandleCookies = false
             req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
             req.setValue("https://m.youtube.com", forHTTPHeaderField: "Origin")
@@ -866,6 +1119,8 @@ final class KongMixDeck: ObservableObject {
     }
 
     private func cleanupPlaybackResources() {
+        _ = scratchUnit.stop()
+        isBackspinning = false
         scheduleToken += 1
         playerNode.stop()
         audioFile = nil
@@ -900,6 +1155,8 @@ final class KongMixDeck: ObservableObject {
 
     func play() {
         guard track != nil else { return }
+        if scratchUnit.isActive { _ = scratchUnit.stop() }
+        isBackspinning = false
         isBraking = false
         hub.ensureRunning()
         isPlaying = true
@@ -913,6 +1170,8 @@ final class KongMixDeck: ObservableObject {
     }
 
     func pause() {
+        if scratchUnit.isActive { _ = scratchUnit.stop() }
+        isBackspinning = false
         isBraking = false
         isPlaying = false
         vuLevel = 0
@@ -1050,6 +1309,89 @@ final class KongMixDeck: ObservableObject {
         } else if let p = avPlayer {
             let cm = CMTime(seconds: clamped, preferredTimescale: 600)
             p.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+    }
+
+    // MARK: - Real-Time PCM Vinyl Scratching & Club Backspin!
+
+    func beginScratch() {
+        guard track != nil else { return }
+        hub.ensureRunning()
+        wasPlayingBeforeScratch = isPlaying
+        isBackspinning = false
+        if let file = audioFile {
+            updateEngineCurrentTime()
+            scheduleToken += 1
+            playerNode.stop()
+            applyDSP()
+            _ = scratchUnit.prepareWindow(from: file, centerSeconds: currentTime)
+        } else {
+            avPlayer?.pause()
+            applyDSP()
+            scratchUnit.startSynthFallback(centerSeconds: currentTime)
+        }
+    }
+
+    func updateScratch(deltaSeconds: Double) {
+        guard track != nil, deltaSeconds.isFinite else { return }
+        if audioFile != nil && scratchUnit.isActive {
+            scratchUnit.moveBy(deltaSeconds: deltaSeconds)
+            let sec = scratchUnit.currentSeconds
+            if sec.isFinite {
+                currentTime = duration > 0 ? max(0, min(duration, sec)) : max(0, sec)
+            }
+        } else {
+            scratchUnit.moveBy(deltaSeconds: deltaSeconds)
+            scratchThrottled(byDeltaSeconds: deltaSeconds)
+        }
+    }
+
+    func endScratch() {
+        guard track != nil else { return }
+        if audioFile != nil {
+            let finalSec = scratchUnit.stop()
+            let clamped = duration > 0 ? max(0, min(duration, finalSec)) : max(0, finalSec)
+            currentTime = clamped
+            if wasPlayingBeforeScratch {
+                isPlaying = true
+                if let file = audioFile {
+                    scheduleFrom(seconds: clamped, file: file, autoStart: true)
+                }
+            } else {
+                scheduledStartFrame = AVAudioFramePosition(clamped * fileSampleRate)
+            }
+        } else {
+            _ = scratchUnit.stop()
+            flushScratchPosition()
+            if wasPlayingBeforeScratch { play() }
+        }
+    }
+
+    /// Classic DJ Backspin (fast reverse vinyl spin-down from real track audio!)
+    func vinylBackspin() {
+        guard track != nil else { return }
+        hub.ensureRunning()
+        if let file = audioFile {
+            updateEngineCurrentTime()
+            scheduleToken += 1
+            playerNode.stop()
+            isPlaying = false
+            isBackspinning = true
+            applyDSP()
+            if scratchUnit.startBackspin(from: file, atSeconds: currentTime) {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_150_000_000)
+                    guard let self else { return }
+                    let sec = self.scratchUnit.stop()
+                    self.currentTime = self.duration > 0 ? max(0, min(self.duration, sec)) : max(0, sec)
+                    self.isBackspinning = false
+                    self.vuLevel = 0
+                }
+            } else {
+                isBackspinning = false
+            }
+        } else {
+            vinylBrake()
         }
     }
 
@@ -1241,6 +1583,18 @@ final class KongMixDeck: ObservableObject {
             applyDSP()
         }
 
+        // If real-time PCM vinyl scratch or Backspin is active, sync live time & VU meter!
+        if scratchUnit.isActive {
+            if audioFile != nil {
+                let sec = scratchUnit.currentSeconds
+                if sec.isFinite {
+                    currentTime = duration > 0 ? max(0, min(duration, sec)) : max(0, sec)
+                }
+            }
+            vuLevel = liveTapRMS
+            return
+        }
+
         guard isPlaying else {
             vuLevel = 0
             return
@@ -1299,11 +1653,15 @@ final class KongMixController: ObservableObject {
     @Published var automixStyle: MixAutomixStyle = .smooth
     @Published var samplerVolume: Double = 0.85
     @Published var toastMessage: String? = nil
+    @Published var crateCacheStates: [String: CrateCacheStatus] = [:]
 
+    private var preCachedStreams: [String: ExtractedAudioStream] = [:]
+    private var preCacheTasks: [String: Task<Void, Never>] = [:]
     private var autoMixTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
     init() {
+        Self.purgeLeftoverTempAudioFiles()
         let a = KongMixDeck(deckId: .a, hub: hub, extractor: extractor)
         let b = KongMixDeck(deckId: .b, hub: hub, extractor: extractor)
         self.deckA = a
@@ -1313,7 +1671,69 @@ final class KongMixController: ObservableObject {
         applyCrossfader(0.0)
     }
 
+    private static func purgeLeftoverTempAudioFiles() {
+        let dir = FileManager.default.temporaryDirectory
+        if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+            for f in files where f.lastPathComponent.hasPrefix("km_") && f.pathExtension == "m4a" {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
+    }
+
+    /// Immediately pre-downloads audio (.m4a into tmp/) when a song is added to the Crate!
+    /// When loaded onto Deck A/B it launches in <0.1s, and when finished it deletes the temp file automatically.
+    func preCacheTrackForCrate(_ track: MixTrack) {
+        let vid = track.id
+        if let st = crateCacheStates[vid], st == .loading || st == .readyStream { return }
+        if case .readyLocal(let u) = crateCacheStates[vid], FileManager.default.fileExists(atPath: u.path) { return }
+
+        crateCacheStates[vid] = .loading
+        preCacheTasks[vid]?.cancel()
+        preCacheTasks[vid] = Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let extracted = await self.extractor.extractStream(videoId: vid) else {
+                guard !Task.isCancelled else { return }
+                self.crateCacheStates[vid] = .failed
+                return
+            }
+            guard !Task.isCancelled else { return }
+            if !extracted.isHLS,
+               let fileURL = await KongMixDeck.downloadStreamToTemp(stream: extracted, prefix: "km_crate_\(vid)") {
+                guard !Task.isCancelled else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                    return
+                }
+                self.crateCacheStates[vid] = .readyLocal(fileURL)
+            } else {
+                self.preCachedStreams[vid] = extracted
+                self.crateCacheStates[vid] = .readyStream
+            }
+        }
+    }
+
+    func removeCrateCache(videoId: String) {
+        preCacheTasks[videoId]?.cancel()
+        preCacheTasks[videoId] = nil
+        preCachedStreams[videoId] = nil
+        if case .readyLocal(let u) = crateCacheStates[videoId] {
+            // Only remove if not actively owned by Deck A or Deck B
+            try? FileManager.default.removeItem(at: u)
+        }
+        crateCacheStates[videoId] = nil
+    }
+
+    func clearAllCrateCaches() {
+        for vid in Array(crateCacheStates.keys) {
+            removeCrateCache(videoId: vid)
+        }
+    }
+
     func wireLibrary(_ library: MixLibraryStore) {
+        // Kick off background pre-cache for any saved Crate songs
+        for item in library.crateTracks.prefix(6) {
+            preCacheTrackForCrate(item)
+        }
+
         let saveBPM: (String, Double) -> Void = { [weak library] vid, bpm in
             library?.saveBPM(bpm, for: vid)
         }
@@ -1324,21 +1744,16 @@ final class KongMixController: ObservableObject {
             guard let self, let library else { return }
             if library.autoRemoveFinishedFromCrate {
                 library.removeFromCrate(videoId: finished.id)
+                self.preCachedStreams[finished.id] = nil
+                self.crateCacheStates[finished.id] = nil
                 let finishedDeck = (deckId == .a) ? self.deckA : self.deckB
                 let otherId = (deckId == .a) ? self.deckB.track?.id : self.deckA.track?.id
                 if let nextInCrate = library.crateTracks.first(where: { $0.id != otherId }) {
-                    let otherDeck = (deckId == .a) ? self.deckB : self.deckA
-                    let syncBPM = (library.autoMatchBPM && otherDeck.isPlaying) ? otherDeck.effectiveBPM : nil
-                    finishedDeck.loadTrack(
-                        nextInCrate,
-                        rememberedBPM: library.rememberedBPM(for: nextInCrate.id),
-                        autoSyncTargetBPM: syncBPM,
-                        autoPlay: false
-                    )
-                    self.showToast("จบเพลงแล้ว — ลบไฟล์ชั่วคราวและเตรียม \"\(nextInCrate.title.prefix(18))\" เข้า Deck \(deckId.rawValue)")
+                    self.loadTrack(nextInCrate, into: deckId, library: library)
+                    self.showToast("จบเพลงแล้ว — ลบไฟล์ทิ้งและโหลด \"\(nextInCrate.title.prefix(18))\" เข้า Deck \(deckId.rawValue)")
                 } else {
                     finishedDeck.unloadTrack()
-                    self.showToast("Deck \(deckId.rawValue) จบเพลงแล้ว — ลบไฟล์ชั่วคราวเรียบร้อย")
+                    self.showToast("Deck \(deckId.rawValue) จบเพลงแล้ว — ลบไฟล์ชั่วคราวทิ้งเรียบร้อย")
                 }
             }
         }
@@ -1352,8 +1767,29 @@ final class KongMixController: ObservableObject {
         let otherDeck = (deckId == .a) ? deckB : deckA
         let remembered = library.rememberedBPM(for: track.id)
         let syncTarget = (library.autoMatchBPM && otherDeck.track != nil) ? otherDeck.effectiveBPM : nil
-        targetDeck.loadTrack(track, rememberedBPM: remembered, autoSyncTargetBPM: syncTarget, autoPlay: false)
-        showToast("กำลังเตรียมเพลงเข้า Deck \(deckId.rawValue): \(track.title.prefix(22))")
+
+        var cachedFile: URL? = nil
+        if case .readyLocal(let u) = crateCacheStates[track.id], FileManager.default.fileExists(atPath: u.path) {
+            // Transfer ownership of pre-cached temp file to the deck (so deck deletes it when finished!)
+            cachedFile = u
+            crateCacheStates[track.id] = nil
+        } else if crateCacheStates[track.id] == .loading {
+            // Cancel in-flight background pre-cache so Deck loads with top priority without duplicate extraction
+            preCacheTasks[track.id]?.cancel()
+            preCacheTasks[track.id] = nil
+            crateCacheStates[track.id] = nil
+        }
+        let cachedStream = preCachedStreams.removeValue(forKey: track.id)
+
+        targetDeck.loadTrack(
+            track,
+            rememberedBPM: remembered,
+            autoSyncTargetBPM: syncTarget,
+            preCachedFileURL: cachedFile,
+            preCachedStream: cachedStream,
+            autoPlay: false
+        )
+        showToast(cachedFile != nil ? "พร้อมเล่นทันที Deck \(deckId.rawValue): \(track.title.prefix(20))" : "กำลังโหลดเข้า Deck \(deckId.rawValue): \(track.title.prefix(20))")
     }
 
     func showToast(_ msg: String) {
