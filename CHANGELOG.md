@@ -1,5 +1,12 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE iOS
 
+## v3.2.2 (2026-12-11) — True Simultaneous Dual-Track DJ Playback (Deck A + Deck B Together!)
+- **แก้ให้ Deck A และ Deck B เล่นเพลงพร้อมกัน 2 แทร็กได้จริงบน iOS (แก้เฉพาะ `DJMixerController.swift` ไม่แตะส่วนอื่นของแอป)**:
+  - รวม Deck A และ Deck B เข้าไปอยู่ใน **Single Same-Origin `WKWebView` Host (`https://m.youtube.com/robots.txt`)** แบบ 2 `<iframe>` ข้างกัน เพื่อให้อยู่ใน `WebContent` process และ `AudioSession` เดียวกัน (ไม่ตัดเสียง/ไม่สั่ง Pause ข้าม Deck เหมือนตอนแยก 2 `WKWebView`)
+  - เปิด `AVAudioSession` โหมด `.playback` + `.mixWithOthers` ระหว่างมิกซ์ DJ (และคืนโหมดปกติอัตโนมัติเมื่อกดหยุดคู่) พร้อมตัวกัน Pause อัตโนมัติเมื่อเปิด Deck ที่สอง และปิดไม่ให้ iframe ลูกแย่ง `navigator.mediaSession` กัน
+
+---
+
 ## v3.2.1 (2026-12-10) — Algoriddim djay-Style Pro DJ Console Overhaul (DJ-Only Isolated Update)
 - **ยกเครื่องหน้า `DJ Mix` ให้ใกล้เคียงแอป Algoriddim djay ที่สุด (แก้เฉพาะไฟล์ `DJMixerController.swift` และ `DJMixerView.swift` โดยไม่แตะโค้ดส่วนอื่นของแอปแม้แต่บรรทัดเดียว)**:
   - **Dual Stacked Parallel Waveforms** ด้านบนสุด (Deck A ซ้อน Deck B) พร้อมเส้น Playhead, มาร์กเกอร์ Hot Cue, ไฮไลต์ช่วง Loop และลากนิ้วสครับข้ามจุดบนเวฟฟอร์มได้ทันที
