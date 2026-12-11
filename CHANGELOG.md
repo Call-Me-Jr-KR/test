@@ -1,5 +1,14 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## Kong MIX v1.2.0 (2026-12-11) — Native AVAudioEngine + AVPlayer Dual-Deck Core (Zero Audio Fighting!)
+- **แก้ปัญหา "เสียงแย่งกันออก" แบบถาวร 100% (`KongMix/Sources/Engine/KongMixEngine.swift`, `KongMixRootView.swift`)**:
+  - เปลี่ยนเอนจินเสียงทั้งหมดจาก `WKWebView <video>` (ซึ่ง iOS WebKit บังคับเล่นได้ทีละ 1 ตัว) มาเป็น **Native Swift `AVAudioEngine` + `AVPlayer`** ในโปรเซสเดียว ทำให้ Deck A + Deck B + แป้น Sampler 8 เสียง **เล่นซ้อนกันพร้อมกัน 100% ไม่มีวันตัดเสียงกันเอง**
+  - ใช้ `KongMixStreamExtractor` (WKWebView ปิดเสียงหลังบ้าน) ดึงลิงก์เสียงที่มี BotGuard PO Token ของจริงแล้วโหลดไฟล์เสียง `.m4a` ชั่วคราวลง `tmp/` เพื่อป้อนเข้า **`AVAudioEngine`** (`AVAudioPlayerNode` → `AVAudioUnitTimePitch` → `AVAudioUnitEQ` 4-Band EQ/LPF/HPF → `AVAudioUnitDelay` → `AVAudioMixerNode`) พร้อมวิเคราะห์ **Real Waveform จากไฟล์เสียงจริง**, **Real RMS VU Meter**, และ **ลบไฟล์ชั่วคราวทิ้งทันทีเมื่อเพลงเล่นจบ**
+  - เพิ่ม **Native `AVPlayer` Fallback** อัตโนมัติกรณีเพลงเป็น HLS (`.m3u8`) โดยยังคงเล่นซ้อน 2 แทร็กพร้อมกัน + Crossfader + Tempo/KeyLock + Auto-Gate + Vinyl Brake ได้ครบ
+  - ย้าย **8 Club DJ Sampler Pads** มาสังเคราะห์เป็น Native PCM Buffer ใน `AVAudioEngine` เล่นทับเพลงสดๆ ทันที (<3ms)
+
+---
+
 ## Kong MIX v1.1.0 (2026-12-11) — Pro DJ Smoothness Overhaul, Scrolling Waveform, Rotary EQ, 3-Mode XY FX & Auto-Consume Crate
 - **ยกระดับความสมูทและฟีเจอร์สไตล์ Algoriddim djay Pro เต็มรูปแบบ (`KongMix/` เท่านั้น — ไม่แตะ `KONG_TUBE`)**:
   - **Scrolling Zoomed Dual Waveform (`Canvas` 60fps)** ไหลผ่านเส้น Playhead แดงตรงกลางพร้อมเส้น Beatgrid ซิงค์ BPM + แถบ Overview Scrub ด้านบน

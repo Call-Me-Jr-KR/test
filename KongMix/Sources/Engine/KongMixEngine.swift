@@ -43,18 +43,6 @@ enum MixSamplerPad: String, CaseIterable, Identifiable {
     case crash = "CRASH"
 
     var id: String { rawValue }
-    var jsKey: String {
-        switch self {
-        case .airhorn: return "airhorn"
-        case .laser: return "laser"
-        case .siren: return "siren"
-        case .riser: return "riser"
-        case .kick: return "kick"
-        case .clap: return "clap"
-        case .hihat: return "hihat"
-        case .crash: return "crash"
-        }
-    }
     var icon: String {
         switch self {
         case .airhorn: return "megaphone.fill"
@@ -69,17 +57,31 @@ enum MixSamplerPad: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Single Same-Origin WKWebView Dual-Iframe Host (Simultaneous Deck A + Deck B + Web Audio Limiter/EQ/Filter/FX/Gate/Sampler)
+// MARK: - Extracted Stream Descriptor
+
+struct ExtractedAudioStream {
+    let url: URL
+    let isHLS: Bool
+    let userAgent: String
+    let cookieHeader: String
+}
+
+// MARK: - Silent Hidden WKWebView Stream Extractor
+// Runs Google's real base.js + BotGuard PO Token SILENTLY (always muted, never outputs audio!)
+// Captures the signed audio-only .m4a URL (or HLS .m3u8 fallback) and hands it to Native AVAudioEngine / AVPlayer
+// so Deck A + Deck B + 8 Sampler Pads play 100% SIMULTANEOUSLY with ZERO audio fighting!
 
 @MainActor
-final class KongMixWebHost: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class KongMixStreamExtractor: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
-    weak var deckA: KongMixDeck?
-    weak var deckB: KongMixDeck?
 
-    private var isHostReady = false
-    private var pendingJSQueue: [String] = []
-    private var weakHandler: KongMixScriptHandler?
+    private var weakHandler: ExtractorScriptProxy?
+    private var activeContinuation: CheckedContinuation<ExtractedAudioStream?, Never>?
+    private var activeVideoId: String = ""
+    private var disableMSEPass: Bool = false
+    private var timeoutTask: Task<Void, Never>?
+    private var isBusy: Bool = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     private static let mobileSafariUA =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
@@ -94,7 +96,7 @@ final class KongMixWebHost: NSObject, WKNavigationDelegate, WKUIDelegate {
 
         let ucc = WKUserContentController()
         let script = WKUserScript(
-            source: Self.dualDeckInjectedJS,
+            source: Self.extractorJS,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
@@ -110,56 +112,120 @@ final class KongMixWebHost: NSObject, WKNavigationDelegate, WKUIDelegate {
 
         super.init()
 
-        let proxy = KongMixScriptHandler(target: self)
+        let proxy = ExtractorScriptProxy(target: self)
         self.weakHandler = proxy
-        ucc.add(proxy, name: "kongMix")
+        ucc.add(proxy, name: "kmExtract")
         wv.navigationDelegate = self
         wv.uiDelegate = self
-
-        activateMixAudioSession()
-        installContentBlocker()
-        bootSameOriginHost()
     }
 
-    func activateMixAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-        try? session.setActive(true)
+    func extractStream(videoId: String) async -> ExtractedAudioStream? {
+        // Serialize concurrent extractions cleanly
+        if isBusy {
+            await withCheckedContinuation { cont in
+                waiters.append(cont)
+            }
+        }
+        isBusy = true
+        defer {
+            isBusy = false
+            if !waiters.isEmpty {
+                let next = waiters.removeFirst()
+                next.resume()
+            }
+        }
+
+        // Pass 1: Normal m.youtube.com -> captures signed audio/mp4 (itag=140) GET videoplayback URL (for full AVAudioEngine DSP!)
+        if let first = await runPass(videoId: videoId, forceHLSNoMSE: false, timeoutSec: 4.5) {
+            return first
+        }
+        // Pass 2: Fallback with ManagedMediaSource/MediaSource disabled -> forces Apple HLS .m3u8 / progressive .mp4 on <video>.currentSrc
+        return await runPass(videoId: videoId, forceHLSNoMSE: true, timeoutSec: 6.0)
     }
 
-    func bootSameOriginHost() {
-        isHostReady = false
-        if let url = URL(string: "https://m.youtube.com/robots.txt") {
-            webView.load(URLRequest(url: url))
+    private func runPass(videoId: String, forceHLSNoMSE: Bool, timeoutSec: Double) async -> ExtractedAudioStream? {
+        activeVideoId = videoId
+        disableMSEPass = forceHLSNoMSE
+
+        let result: ExtractedAudioStream? = await withCheckedContinuation { cont in
+            self.activeContinuation = cont
+            let suffix = forceHLSNoMSE ? "&km_nomse=1" : ""
+            guard let url = URL(string: "https://m.youtube.com/watch?v=\(videoId)\(suffix)") else {
+                self.finishPass(with: nil)
+                return
+            }
+            var req = URLRequest(url: url)
+            req.setValue("https://m.youtube.com/", forHTTPHeaderField: "Referer")
+            self.webView.load(req)
+
+            self.timeoutTask?.cancel()
+            self.timeoutTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSec * 1_000_000_000))
+                guard let self, !Task.isCancelled else { return }
+                self.finishPass(with: nil)
+            }
+        }
+
+        // Immediately stop silent extractor page so it uses 0 CPU and 0 audio!
+        webView.stopLoading()
+        webView.loadHTMLString("<html><body style='background:#000'></body></html>", baseURL: nil)
+        return result
+    }
+
+    private func finishPass(with stream: ExtractedAudioStream?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        guard let cont = activeContinuation else { return }
+        activeContinuation = nil
+        cont.resume(returning: stream)
+    }
+
+    fileprivate func handleExtractedMessage(_ body: Any) {
+        guard activeContinuation != nil,
+              let dict = body as? [String: Any],
+              let rawUrl = dict["url"] as? String,
+              let url = URL(string: rawUrl) else { return }
+
+        let isHLS = (dict["isHLS"] as? Bool) ?? rawUrl.contains(".m3u8") || rawUrl.contains("manifest.googlevideo.com")
+        let cleaned = isHLS ? url : Self.stripRangeParams(from: url)
+
+        Task { @MainActor [weak self] in
+            guard let self, self.activeContinuation != nil else { return }
+            let cookieHeader = await self.collectCookiesHeader()
+            self.finishPass(with: ExtractedAudioStream(
+                url: cleaned,
+                isHLS: isHLS,
+                userAgent: Self.mobileSafariUA,
+                cookieHeader: cookieHeader
+            ))
         }
     }
 
-    func eval(_ js: String) {
-        if isHostReady {
-            webView.evaluateJavaScript(js, completionHandler: nil)
-        } else {
-            pendingJSQueue.append(js)
-        }
-    }
-
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard webView.url?.host?.lowercased().contains("youtube.com") == true else { return }
-        webView.evaluateJavaScript("window.__kmMountHost && window.__kmMountHost();") { [weak self] _, _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.isHostReady = true
-                let queued = self.pendingJSQueue
-                self.pendingJSQueue.removeAll()
-                for js in queued {
-                    self.webView.evaluateJavaScript(js, completionHandler: nil)
+    private func collectCookiesHeader() async -> String {
+        await withCheckedContinuation { cont in
+            WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+                var map: [String: String] = [:]
+                for c in cookies {
+                    let dom = c.domain.lowercased()
+                    if (dom.contains("youtube.com") || dom.contains("googlevideo.com")) && !c.value.isEmpty {
+                        map[c.name] = c.value
+                    }
                 }
+                cont.resume(returning: map.map { "\($0.key)=\($0.value)" }.joined(separator: "; "))
             }
         }
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        bootSameOriginHost()
+    private static func stripRangeParams(from url: URL) -> URL {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let items = comps.queryItems else { return url }
+        let drop: Set<String> = ["range", "rn", "rbuf", "ump", "srfvp"]
+        comps.queryItems = items.filter { !drop.contains($0.name.lowercased()) }
+        return comps.url ?? url
     }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {}
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {}
 
     func webView(
         _ webView: WKWebView,
@@ -170,829 +236,303 @@ final class KongMixWebHost: NSObject, WKNavigationDelegate, WKUIDelegate {
         nil
     }
 
-    fileprivate func handleScriptMessage(_ body: Any) {
-        guard let dict = body as? [String: Any],
-              let deckKey = dict["deck"] as? String else { return }
-        if deckKey == "A" {
-            deckA?.handleScriptMessage(dict)
-        } else if deckKey == "B" {
-            deckB?.handleScriptMessage(dict)
-        }
-    }
-
-    private func installContentBlocker() {
-        let rules: [[String: Any]] = [
-            ["trigger": ["url-filter": "^https?://.*doubleclick\\.net/"], "action": ["type": "block"]],
-            ["trigger": ["url-filter": "^https?://.*googlesyndication\\.com/"], "action": ["type": "block"]],
-            ["trigger": ["url-filter": "^https?://.*googleadservices\\.com/"], "action": ["type": "block"]],
-            ["trigger": ["url-filter": "^https?://.*imasdk\\.googleapis\\.com/"], "action": ["type": "block"]],
-            ["trigger": ["url-filter": "^https?://.*youtube\\.com/pagead/"], "action": ["type": "block"]],
-            ["trigger": ["url-filter": "^https?://.*youtube\\.com/api/stats/ads"], "action": ["type": "block"]],
-            ["trigger": ["url-filter": "^https?://.*youtube\\.com/get_midroll_info"], "action": ["type": "block"]]
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: rules),
-              let jsonStr = String(data: data, encoding: .utf8) else { return }
-        WKContentRuleListStore.default().compileContentRuleList(
-            forIdentifier: "kong_mix_adblock",
-            encodedContentRuleList: jsonStr
-        ) { [weak self] ruleList, _ in
-            guard let self, let ruleList else { return }
-            Task { @MainActor in
-                self.webView.configuration.userContentController.add(ruleList)
-            }
-        }
-    }
-
-    private static let dualDeckInjectedJS = #"""
+    private static let extractorJS = #"""
 (function() {
-  var isTop = (window.self === window.top);
+  if (window.__kmExtractorInstalled) return;
+  window.__kmExtractorInstalled = true;
 
-  function postToSwift(payload) {
+  var sent = false;
+  var noMSE = (location.href.indexOf('km_nomse=1') !== -1);
+
+  function report(url, isHLS) {
+    if (sent || !url || typeof url !== 'string') return;
+    if (url.indexOf('http') !== 0) return;
+    sent = true;
     try {
-      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.kongMix) {
-        window.webkit.messageHandlers.kongMix.postMessage(payload);
+      var v = document.querySelector('video');
+      if (v) { v.muted = true; v.pause(); }
+    } catch (e) {}
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.kmExtract) {
+        window.webkit.messageHandlers.kmExtract.postMessage({ url: url, isHLS: !!isHLS });
       }
     } catch (e) {}
   }
 
-  // =========================================================================
-  // PART 1: TOP HOST WINDOW
-  // =========================================================================
-  if (isTop) {
-    if (window.__kmHostInstalled) return;
-    window.__kmHostInstalled = true;
+  // On Pass 2 (km_nomse=1), disable ManagedMediaSource/MediaSource so YouTube gives direct Apple HLS .m3u8 / MP4!
+  if (noMSE) {
+    try { Object.defineProperty(window, 'ManagedMediaSource', { get: function() { return undefined; }, configurable: true }); } catch (e) {}
+    try { Object.defineProperty(window, 'MediaSource', { get: function() { return undefined; }, configurable: true }); } catch (e) {}
+  }
 
-    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
-
-    var hostMounted = false;
-    var deckLoaded = { A: false, B: false };
-    var deckReady = { A: false, B: false };
-    var deckPending = { A: [], B: [] };
-    var samplerCtx = null;
-
-    function getSamplerCtx() {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      if (!samplerCtx) samplerCtx = new AC();
-      if (samplerCtx.state === 'suspended') { try { samplerCtx.resume(); } catch (e) {} }
-      return samplerCtx;
+  function inspectURL(url, method) {
+    if (sent || !url || typeof url !== 'string') return;
+    var m = (method || 'GET').toUpperCase();
+    if (url.indexOf('manifest.googlevideo.com') !== -1 || url.indexOf('.m3u8') !== -1) {
+      report(url, true);
+      return;
     }
-
-    function getFrame(deckId) {
-      return document.getElementById('km_deck_' + deckId);
-    }
-
-    function sendToDeckNow(deckId, msg) {
-      var f = getFrame(deckId);
-      if (!f || !f.contentWindow) return;
-      try {
-        f.contentWindow.postMessage({ __kmDeckMsg: true, payload: msg }, '*');
-      } catch (e) {}
-    }
-
-    function flushDeckPending(deckId) {
-      var list = deckPending[deckId] || [];
-      deckPending[deckId] = [];
-      for (var i = 0; i < list.length; i++) {
-        sendToDeckNow(deckId, list[i]);
-      }
-    }
-
-    function sendToDeck(deckId, msg) {
-      if (deckReady[deckId]) {
-        sendToDeckNow(deckId, msg);
-      } else {
-        if (msg.action === 'dsp') {
-          deckPending[deckId] = (deckPending[deckId] || []).filter(function(m) { return m.action !== 'dsp'; });
-        }
-        deckPending[deckId].push(msg);
-      }
-    }
-
-    window.addEventListener('message', function(ev) {
-      var d = ev.data;
-      if (d && d.__kmReady && (d.__kmReady === 'A' || d.__kmReady === 'B')) {
-        deckReady[d.__kmReady] = true;
-        flushDeckPending(d.__kmReady);
-      }
-    });
-
-    window.__kmMountHost = function() {
-      if (hostMounted && document.getElementById('km_deck_A') && document.getElementById('km_deck_B')) {
-        return true;
-      }
-      hostMounted = true;
-      try {
-        document.documentElement.style.cssText = 'margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;';
-        document.body.innerHTML = '';
-        document.body.style.cssText = 'margin:0;padding:0;width:100%;height:100%;background:#000;display:flex;flex-direction:row;overflow:hidden;';
-        ['A', 'B'].forEach(function(id) {
-          var f = document.createElement('iframe');
-          f.id = 'km_deck_' + id;
-          f.name = 'km_deck_' + id;
-          f.setAttribute('allow', 'autoplay; encrypted-media; fullscreen');
-          f.setAttribute('playsinline', '');
-          f.style.cssText = 'width:50%;height:100%;border:0;background:#000;display:block;';
-          f.src = 'about:blank';
-          document.body.appendChild(f);
-        });
-      } catch (e) {}
-      return true;
-    };
-
-    window.__kmHostLoad = function(deckId, vid, autoPlay, rate, keyLock) {
-      window.__kmMountHost();
-      var f = getFrame(deckId);
-      if (!f) return;
-      if (deckLoaded[deckId] && deckReady[deckId]) {
-        sendToDeckNow(deckId, { action: 'load', vid: vid, autoPlay: !!autoPlay, rate: rate, keyLock: !!keyLock });
+    if (m === 'GET' && url.indexOf('googlevideo.com/videoplayback') !== -1) {
+      var low = url.toLowerCase();
+      // Prefer audio/mp4 (itag=140 / mime=audio%2Fmp4) for native AVAudioFile/AVAudioEngine!
+      if (low.indexOf('mime=audio%2fmp4') !== -1 || low.indexOf('mime=audio/mp4') !== -1 || low.indexOf('itag=140') !== -1) {
+        report(url, false);
         return;
       }
-      deckLoaded[deckId] = true;
-      deckReady[deckId] = false;
-      var savedDsp = (deckPending[deckId] || []).filter(function(m) { return m.action === 'dsp'; });
-      deckPending[deckId] = [{ action: 'init', vid: vid, autoPlay: !!autoPlay, rate: rate, keyLock: !!keyLock }].concat(savedDsp);
-      f.onload = function() {
-        deckReady[deckId] = true;
-        flushDeckPending(deckId);
-      };
-      f.src = 'https://m.youtube.com/watch?v=' + encodeURIComponent(vid);
-    };
-
-    window.__kmHostCmd = function(deckId, cmd) {
-      if (!deckLoaded[deckId]) return;
-      sendToDeck(deckId, { action: 'cmd', cmd: cmd });
-    };
-
-    window.__kmHostSeek = function(deckId, sec) {
-      if (!deckLoaded[deckId]) return;
-      sendToDeck(deckId, { action: 'seek', sec: sec });
-    };
-
-    window.__kmHostLoop = function(deckId, on, start, end) {
-      if (!deckLoaded[deckId]) return;
-      sendToDeck(deckId, { action: 'loop', on: !!on, start: start, end: end });
-    };
-
-    window.__kmHostBrake = function(deckId) {
-      if (!deckLoaded[deckId]) return;
-      sendToDeck(deckId, { action: 'brake' });
-    };
-
-    window.__kmHostDSP = function(deckId, gain, low, mid, high, flt, fxOn, fxType, fxX, fxY, rate, keyLock) {
-      sendToDeck(deckId, {
-        action: 'dsp',
-        gain: gain, low: low, mid: mid, high: high, flt: flt,
-        fxOn: !!fxOn, fxType: fxType || 'Echo', fxX: fxX, fxY: fxY,
-        rate: rate, keyLock: !!keyLock
-      });
-    };
-
-    // 8 Club DJ Web Audio Synthesized Sampler Pads
-    window.__kmSample = function(kind, vol) {
-      try {
-        var ctx = getSamplerCtx();
-        if (!ctx) return;
-        var t = ctx.currentTime;
-        var g = ctx.createGain();
-        g.gain.setValueAtTime(vol || 0.8, t);
-        g.connect(ctx.destination);
-
-        if (kind === 'airhorn') {
-          var freqs = [392, 493.88, 587.33];
-          for (var i = 0; i < freqs.length; i++) {
-            var o = ctx.createOscillator();
-            o.type = 'sawtooth';
-            o.frequency.setValueAtTime(freqs[i] * 0.94, t);
-            o.frequency.exponentialRampToValueAtTime(freqs[i], t + 0.05);
-            o.frequency.setValueAtTime(freqs[i], t + 0.65);
-            var flt = ctx.createBiquadFilter();
-            flt.type = 'bandpass';
-            flt.frequency.value = 1400;
-            var og = ctx.createGain();
-            og.gain.setValueAtTime(0.001, t);
-            og.gain.linearRampToValueAtTime(0.32, t + 0.02);
-            og.gain.setValueAtTime(0.28, t + 0.55);
-            og.gain.exponentialRampToValueAtTime(0.001, t + 0.85);
-            o.connect(flt); flt.connect(og); og.connect(g);
-            o.start(t); o.stop(t + 0.88);
-          }
-        } else if (kind === 'laser') {
-          var o = ctx.createOscillator();
-          o.type = 'sawtooth';
-          o.frequency.setValueAtTime(1900, t);
-          o.frequency.exponentialRampToValueAtTime(140, t + 0.38);
-          var og = ctx.createGain();
-          og.gain.setValueAtTime(0.6, t);
-          og.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
-          o.connect(og); og.connect(g);
-          o.start(t); o.stop(t + 0.42);
-        } else if (kind === 'siren') {
-          var o = ctx.createOscillator();
-          o.type = 'triangle';
-          o.frequency.setValueAtTime(520, t);
-          o.frequency.linearRampToValueAtTime(1180, t + 0.35);
-          o.frequency.linearRampToValueAtTime(520, t + 0.7);
-          o.frequency.linearRampToValueAtTime(1180, t + 1.05);
-          var og = ctx.createGain();
-          og.gain.setValueAtTime(0.55, t);
-          og.gain.exponentialRampToValueAtTime(0.001, t + 1.15);
-          o.connect(og); og.connect(g);
-          o.start(t); o.stop(t + 1.18);
-        } else if (kind === 'riser') {
-          var buf = ctx.createBuffer(1, ctx.sampleRate * 1.4, ctx.sampleRate);
-          var d = buf.getChannelData(0);
-          for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-          var ns = ctx.createBufferSource();
-          ns.buffer = buf;
-          var flt = ctx.createBiquadFilter();
-          flt.type = 'bandpass';
-          flt.Q.value = 4.0;
-          flt.frequency.setValueAtTime(220, t);
-          flt.frequency.exponentialRampToValueAtTime(5200, t + 1.35);
-          var og = ctx.createGain();
-          og.gain.setValueAtTime(0.04, t);
-          og.gain.exponentialRampToValueAtTime(0.85, t + 1.3);
-          og.gain.exponentialRampToValueAtTime(0.001, t + 1.4);
-          ns.connect(flt); flt.connect(og); og.connect(g);
-          ns.start(t);
-        } else if (kind === 'kick') {
-          var o = ctx.createOscillator();
-          o.type = 'sine';
-          o.frequency.setValueAtTime(155, t);
-          o.frequency.exponentialRampToValueAtTime(42, t + 0.14);
-          var og = ctx.createGain();
-          og.gain.setValueAtTime(1.0, t);
-          og.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
-          o.connect(og); og.connect(g);
-          o.start(t); o.stop(t + 0.4);
-        } else if (kind === 'clap' || kind === 'hihat' || kind === 'crash') {
-          var dur = kind === 'crash' ? 1.1 : (kind === 'clap' ? 0.18 : 0.07);
-          var buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
-          var d = buf.getChannelData(0);
-          for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-          var ns = ctx.createBufferSource();
-          ns.buffer = buf;
-          var flt = ctx.createBiquadFilter();
-          flt.type = kind === 'clap' ? 'bandpass' : 'highpass';
-          flt.frequency.value = kind === 'clap' ? 1350 : (kind === 'hihat' ? 7500 : 4200);
-          var og = ctx.createGain();
-          og.gain.setValueAtTime(kind === 'clap' ? 0.85 : 0.55, t);
-          og.gain.exponentialRampToValueAtTime(0.001, t + dur);
-          ns.connect(flt); flt.connect(og); og.connect(g);
-          ns.start(t);
-        }
-      } catch (e) {}
-    };
-
-    return;
-  }
-
-  // =========================================================================
-  // PART 2: CHILD DECK IFRAME (km_deck_A / km_deck_B)
-  // =========================================================================
-  var deckName = window.name || '';
-  if (deckName !== 'km_deck_A' && deckName !== 'km_deck_B') return;
-  var myDeck = (deckName === 'km_deck_A') ? 'A' : 'B';
-
-  if (window.__kmDeckInstalled) return;
-  window.__kmDeckInstalled = true;
-
-  var targetVid = '';
-  var endedSentFor = '';
-  var wantPlay = false;
-  var isBraking = false;
-  var dspGain = 1.0;
-  var dspLow = 0.0;
-  var dspMid = 0.0;
-  var dspHigh = 0.0;
-  var dspFilter = 0.0;
-  var dspFxOn = false;
-  var dspFxType = 'Echo';
-  var dspFxX = 0.5;
-  var dspFxY = 0.0;
-  var dspRate = 1.0;
-  var dspKeyLock = true;
-  var loopOn = false;
-  var loopStart = 0;
-  var loopEnd = 0;
-
-  // Web Audio DSP Graph:
-  // src -> low -> mid -> high -> colorFilter -> xyFilter -> gateGain -> (dry + delay/echo) -> masterGain -> limiter -> analyser -> destination
-  var audioCtx = null;
-  var srcNode = null;
-  var srcVideo = null;
-  var lowNode = null;
-  var midNode = null;
-  var highNode = null;
-  var colorFilter = null;
-  var xyFilter = null;
-  var gateGain = null;
-  var gateOsc = null;
-  var gateDepth = null;
-  var dryGain = null;
-  var delayNode = null;
-  var fbGain = null;
-  var wetGain = null;
-  var masterGain = null;
-  var limiter = null;
-  var analyser = null;
-  var vuBuf = null;
-  var dspWired = false;
-
-  try {
-    if ('mediaSession' in navigator && navigator.mediaSession) {
-      navigator.mediaSession.setActionHandler = function() {};
+      if (noMSE && (low.indexOf('mime=video%2fmp4') !== -1 || low.indexOf('itag=18') !== -1)) {
+        report(url, false);
+        return;
+      }
     }
-  } catch (e) {}
-  try {
-    Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
-    Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
-  } catch (e) {}
-
-  function stripAds(o) {
-    if (!o || typeof o !== 'object') return o;
-    try { delete o.adPlacements; delete o.playerAds; delete o.adSlots; delete o.adBreakParams; } catch (e) {}
-    return o;
   }
+
+  // Hook fetch
   try {
     var origFetch = window.fetch;
     if (origFetch) {
       window.fetch = function(input, init) {
         var url = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+        var method = (init && init.method) ? init.method : (input && input.method ? input.method : 'GET');
+        inspectURL(url, method);
         var p = origFetch.apply(this, arguments);
-        if (url && (url.indexOf('/youtubei/v1/player') !== -1 || url.indexOf('/youtubei/v1/next') !== -1)) {
-          return p.then(function(resp) {
+        if (url && url.indexOf('/youtubei/v1/player') !== -1) {
+          p.then(function(resp) {
             try {
-              if (!resp || !resp.ok || resp.status === 204) return resp;
-              return resp.clone().json().then(function(j) {
-                stripAds(j);
-                var h = new Headers(resp.headers);
-                h.delete('content-encoding');
-                h.delete('content-length');
-                return new Response(JSON.stringify(j), { status: resp.status, statusText: resp.statusText, headers: h });
-              }).catch(function() { return resp; });
-            } catch (e) { return resp; }
-          });
+              resp.clone().json().then(function(j) {
+                if (j && j.streamingData && j.streamingData.hlsManifestUrl && noMSE) {
+                  report(j.streamingData.hlsManifestUrl, true);
+                }
+              }).catch(function() {});
+            } catch (e) {}
+          }).catch(function() {});
         }
         return p;
       };
     }
   } catch (e) {}
+
+  // Hook XHR
   try {
-    var origParse = JSON.parse;
-    JSON.parse = function(t, r) {
-      var res = origParse.apply(this, arguments);
-      if (res && typeof res === 'object' && (res.adPlacements || res.playerAds || res.adSlots)) stripAds(res);
-      return res;
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      inspectURL(url, method);
+      return origOpen.apply(this, arguments);
     };
   } catch (e) {}
 
-  function getVideo() {
-    return document.querySelector('video.html5-main-video') || document.querySelector('video');
-  }
-  function getPlayer() {
-    return document.getElementById('movie_player');
-  }
-  function forceLowVideoQuality() {
-    // Save bandwidth & GPU decoding while preserving full-quality audio when mixing 2 decks!
-    try {
-      var mp = getPlayer();
-      if (mp) {
-        if (typeof mp.setPlaybackQualityRange === 'function') mp.setPlaybackQualityRange('tiny', 'small');
-        if (typeof mp.setPlaybackQuality === 'function') mp.setPlaybackQuality('small');
-      }
-    } catch (e) {}
-  }
-  function currentVid() {
-    try {
-      var mp = getPlayer();
-      if (mp && typeof mp.getVideoData === 'function') {
-        var vd = mp.getVideoData();
-        if (vd && vd.video_id && vd.video_id.length === 11) return vd.video_id;
-      }
-    } catch (e) {}
-    if (targetVid) return targetVid;
-    try {
-      var m = location.href.match(/[?&]v=([A-Za-z0-9_-]{11})/);
-      if (m) return m[1];
-    } catch (e) {}
-    return '';
-  }
-  function isAd() {
-    var mp = getPlayer();
-    return !!(mp && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting')));
-  }
-
-  function bindSimultaneousGuard(v) {
-    if (!v || v.__kmGuard) return;
-    v.__kmGuard = true;
-    v.setAttribute('playsinline', '');
-    v.setAttribute('webkit-playsinline', '');
-    v.addEventListener('pause', function() {
-      if (wantPlay && !isBraking && !v.ended && !isAd()) {
-        setTimeout(function() { if (wantPlay && !isBraking && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 40);
-        setTimeout(function() { if (wantPlay && !isBraking && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 180);
-        setTimeout(function() { if (wantPlay && !isBraking && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 450);
-      }
-    });
-    v.addEventListener('ended', function() {
-      if (isAd()) return;
-      var vid = currentVid();
-      if (vid && endedSentFor !== vid) {
-        endedSentFor = vid;
-        wantPlay = false;
-        postToSwift({ deck: myDeck, type: 'ended', videoId: vid });
-      }
-    });
-  }
-
-  function ensureWebAudio(v) {
-    if (!v) return;
-    var src = v.currentSrc || v.src || '';
-    if (src.indexOf('blob:') !== 0) return;
-    if (dspWired && srcVideo === v) {
-      if (audioCtx && audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch (e) {} }
-      return;
-    }
-    try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      if (!audioCtx) audioCtx = new AC();
-      if (audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch (e) {} }
-      if (srcNode) { try { srcNode.disconnect(); } catch (e) {} }
-      srcNode = audioCtx.createMediaElementSource(v);
-      srcVideo = v;
-
-      lowNode = audioCtx.createBiquadFilter();
-      lowNode.type = 'lowshelf';
-      lowNode.frequency.value = 200;
-
-      midNode = audioCtx.createBiquadFilter();
-      midNode.type = 'peaking';
-      midNode.frequency.value = 1000;
-      midNode.Q.value = 1.0;
-
-      highNode = audioCtx.createBiquadFilter();
-      highNode.type = 'highshelf';
-      highNode.frequency.value = 3800;
-
-      colorFilter = audioCtx.createBiquadFilter();
-      colorFilter.type = 'allpass';
-      colorFilter.frequency.value = 1000;
-      colorFilter.Q.value = 2.8;
-
-      xyFilter = audioCtx.createBiquadFilter();
-      xyFilter.type = 'allpass';
-      xyFilter.frequency.value = 1000;
-      xyFilter.Q.value = 1.0;
-
-      // Auto-Gate / Stutter LFO chain
-      gateGain = audioCtx.createGain();
-      gateGain.gain.value = 1.0;
-      gateOsc = audioCtx.createOscillator();
-      gateOsc.type = 'square';
-      gateOsc.frequency.value = 8.0;
-      gateDepth = audioCtx.createGain();
-      gateDepth.gain.value = 0.0;
-      gateOsc.connect(gateDepth);
-      gateDepth.connect(gateGain.gain);
-      gateOsc.start();
-
-      dryGain = audioCtx.createGain();
-      delayNode = audioCtx.createDelay(1.0);
-      delayNode.delayTime.value = 0.25;
-      fbGain = audioCtx.createGain();
-      fbGain.gain.value = 0.0;
-      wetGain = audioCtx.createGain();
-      wetGain.gain.value = 0.0;
-
-      masterGain = audioCtx.createGain();
-
-      // Club Master Limiter (prevents clipping when mixing 2 decks + boosted bass!)
-      limiter = audioCtx.createDynamicsCompressor();
-      limiter.threshold.value = -4.0;
-      limiter.knee.value = 6.0;
-      limiter.ratio.value = 12.0;
-      limiter.attack.value = 0.003;
-      limiter.release.value = 0.12;
-
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      vuBuf = new Uint8Array(analyser.frequencyBinCount);
-
-      srcNode.connect(lowNode);
-      lowNode.connect(midNode);
-      midNode.connect(highNode);
-      highNode.connect(colorFilter);
-      colorFilter.connect(xyFilter);
-      xyFilter.connect(gateGain);
-
-      gateGain.connect(dryGain);
-      dryGain.connect(masterGain);
-
-      gateGain.connect(delayNode);
-      delayNode.connect(fbGain);
-      fbGain.connect(delayNode);
-      delayNode.connect(wetGain);
-      wetGain.connect(masterGain);
-
-      masterGain.connect(limiter);
-      limiter.connect(analyser);
-      analyser.connect(audioCtx.destination);
-      dspWired = true;
-      applyDSPToNodes(v);
-    } catch (e) {}
-  }
-
-  function applyDSPToNodes(v) {
-    if (dspWired && audioCtx) {
-      var t = audioCtx.currentTime;
-      try { lowNode.gain.setTargetAtTime(dspLow, t, 0.02); } catch (e) {}
-      try { midNode.gain.setTargetAtTime(dspMid, t, 0.02); } catch (e) {}
-      try { highNode.gain.setTargetAtTime(dspHigh, t, 0.02); } catch (e) {}
-      try { masterGain.gain.setTargetAtTime(dspGain, t, 0.02); } catch (e) {}
-
-      // Color Filter Knob (LPF / OFF / HPF)
-      try {
-        if (dspFilter < -0.04) {
-          colorFilter.type = 'lowpass';
-          var normL = 1.0 + dspFilter;
-          colorFilter.frequency.setTargetAtTime(180 * Math.pow(80, normL), t, 0.025);
-          colorFilter.Q.setTargetAtTime(3.0, t, 0.025);
-        } else if (dspFilter > 0.04) {
-          colorFilter.type = 'highpass';
-          colorFilter.frequency.setTargetAtTime(70 * Math.pow(100, dspFilter), t, 0.025);
-          colorFilter.Q.setTargetAtTime(3.0, t, 0.025);
-        } else {
-          colorFilter.type = 'allpass';
-        }
-      } catch (e) {}
-
-      // 3-Mode Touch XY FX Pad: Echo / Filter / Gate
-      try {
-        if (dspFxOn && dspFxType === 'Echo' && dspFxY > 0.03) {
-          delayNode.delayTime.setTargetAtTime(0.08 + dspFxX * 0.48, t, 0.03);
-          fbGain.gain.setTargetAtTime(Math.min(0.72, dspFxY * 0.72), t, 0.03);
-          wetGain.gain.setTargetAtTime(dspFxY * 0.85, t, 0.03);
-        } else {
-          fbGain.gain.setTargetAtTime(0.0, t, 0.04);
-          wetGain.gain.setTargetAtTime(0.0, t, 0.04);
-        }
-      } catch (e) {}
-
-      try {
-        if (dspFxOn && dspFxType === 'Filter' && dspFxY > 0.03) {
-          xyFilter.type = (dspFxX < 0.5) ? 'lowpass' : 'highpass';
-          var freq = 140 * Math.pow(85, dspFxX);
-          xyFilter.frequency.setTargetAtTime(freq, t, 0.02);
-          xyFilter.Q.setTargetAtTime(1.5 + dspFxY * 12.0, t, 0.02);
-        } else {
-          xyFilter.type = 'allpass';
-        }
-      } catch (e) {}
-
-      try {
-        if (dspFxOn && dspFxType === 'Gate' && dspFxY > 0.03) {
-          var rateHz = 2.0 + dspFxX * 14.0;
-          gateOsc.frequency.setTargetAtTime(rateHz, t, 0.02);
-          var depth = Math.min(0.49, dspFxY * 0.49);
-          gateGain.gain.setTargetAtTime(1.0 - depth, t, 0.02);
-          gateDepth.gain.setTargetAtTime(depth, t, 0.02);
-        } else {
-          gateGain.gain.setTargetAtTime(1.0, t, 0.03);
-          gateDepth.gain.setTargetAtTime(0.0, t, 0.03);
-        }
-      } catch (e) {}
-    }
-    var mp = getPlayer();
-    if (mp && typeof mp.setVolume === 'function') {
-      try { mp.setVolume(Math.round(dspGain * 100)); } catch (e) {}
-    }
-    if (v && !isAd() && !isBraking) {
-      v.muted = (dspGain <= 0.005);
-      try { v.playbackRate = dspRate; } catch (e) {}
-      try {
-        if ('preservesPitch' in v) v.preservesPitch = dspKeyLock;
-        if ('webkitPreservesPitch' in v) v.webkitPreservesPitch = dspKeyLock;
-      } catch (e) {}
-    }
-  }
-
-  function runVinylBrake() {
-    var v = getVideo();
-    if (!v || v.paused || isBraking) return;
-    isBraking = true;
-    wantPlay = false;
-    var startRate = v.playbackRate || dspRate || 1.0;
-    try {
-      if ('preservesPitch' in v) v.preservesPitch = false;
-      if ('webkitPreservesPitch' in v) v.webkitPreservesPitch = false;
-    } catch (e) {}
-    var step = 0;
-    var totalSteps = 15;
-    var tm = setInterval(function() {
-      step++;
-      var ratio = 1.0 - (step / totalSteps);
-      if (step >= totalSteps) {
-        clearInterval(tm);
-        try { v.pause(); } catch (e) {}
-        try { v.playbackRate = dspRate; } catch (e) {}
-        try {
-          if ('preservesPitch' in v) v.preservesPitch = dspKeyLock;
-          if ('webkitPreservesPitch' in v) v.webkitPreservesPitch = dspKeyLock;
-        } catch (e) {}
-        isBraking = false;
-      } else {
-        try { v.playbackRate = Math.max(0.08, startRate * ratio * ratio); } catch (e) {}
-      }
-    }, 48);
-  }
-
-  function readVU(v) {
-    if (!v || v.paused || v.ended || dspGain <= 0.01) return 0;
-    if (dspWired && analyser && vuBuf) {
-      try {
-        analyser.getByteTimeDomainData(vuBuf);
-        var sum = 0;
-        for (var i = 0; i < vuBuf.length; i++) {
-          var d = (vuBuf[i] - 128) / 128.0;
-          sum += d * d;
-        }
-        return Math.min(1, Math.sqrt(sum / vuBuf.length) * 3.4);
-      } catch (e) {}
-    }
-    return Math.min(1, (0.35 + 0.45 * Math.abs(Math.sin(Date.now() * 0.009))) * dspGain);
-  }
-
-  function runInitWait(vid, autoPlay) {
-    targetVid = vid || currentVid();
-    endedSentFor = '';
-    wantPlay = !!autoPlay;
-    isBraking = false;
-    var tries = 0;
-    var tm = setInterval(function() {
-      tries++;
-      forceLowVideoQuality();
-      var v = getVideo();
-      if (v) {
-        bindSimultaneousGuard(v);
-        ensureWebAudio(v);
-        applyDSPToNodes(v);
-        if (wantPlay && v.paused) { try { v.play(); } catch (e) {} }
-        else if (!wantPlay && !v.paused) { try { v.pause(); } catch (e) {} }
-        if ((wantPlay && !v.paused) || (!wantPlay && v.readyState >= 1) || tries > 22) {
-          clearInterval(tm);
-        }
-      }
-      if (tries > 28) clearInterval(tm);
-    }, 220);
-  }
-
-  window.addEventListener('message', function(ev) {
-    var data = ev.data;
-    if (!data || !data.__kmDeckMsg || !data.payload) return;
-    var m = data.payload;
-    var v = getVideo();
-    var mp = getPlayer();
-
-    if (m.action === 'init') {
-      dspRate = m.rate || 1.0;
-      dspKeyLock = !!m.keyLock;
-      runInitWait(m.vid, m.autoPlay);
-    } else if (m.action === 'load') {
-      targetVid = m.vid || '';
-      endedSentFor = '';
-      wantPlay = !!m.autoPlay;
-      isBraking = false;
-      dspRate = m.rate || 1.0;
-      dspKeyLock = !!m.keyLock;
-      loopOn = false;
-      if (mp && typeof mp.loadVideoById === 'function') {
-        try {
-          if (wantPlay) mp.loadVideoById(targetVid);
-          else if (typeof mp.cueVideoById === 'function') mp.cueVideoById(targetVid);
-          else {
-            mp.loadVideoById(targetVid);
-            setTimeout(function() { if (!wantPlay) { try { mp.pauseVideo(); } catch (e) {} } }, 400);
-          }
-          forceLowVideoQuality();
-          runInitWait(targetVid, wantPlay);
-          return;
-        } catch (e) {}
-      }
-      location.href = 'https://m.youtube.com/watch?v=' + encodeURIComponent(targetVid);
-    } else if (m.action === 'cmd') {
-      if (m.cmd === 'play') {
-        isBraking = false;
-        wantPlay = true;
-        if (v) {
-          bindSimultaneousGuard(v);
-          ensureWebAudio(v);
-          applyDSPToNodes(v);
-          if (v.paused) { try { v.play(); } catch (e) {} }
-        } else if (mp && typeof mp.playVideo === 'function') {
-          try { mp.playVideo(); } catch (e) {}
-        }
-      } else if (m.cmd === 'pause') {
-        isBraking = false;
-        wantPlay = false;
-        if (v && !v.paused) { try { v.pause(); } catch (e) {} }
-        if (mp && typeof mp.pauseVideo === 'function') { try { mp.pauseVideo(); } catch (e) {} }
-      }
-    } else if (m.action === 'brake') {
-      runVinylBrake();
-    } else if (m.action === 'seek') {
-      if (v && isFinite(m.sec)) { try { v.currentTime = m.sec; } catch (e) {} }
-      else if (mp && typeof mp.seekTo === 'function') { try { mp.seekTo(m.sec, true); } catch (e) {} }
-    } else if (m.action === 'loop') {
-      loopOn = !!m.on;
-      loopStart = m.start || 0;
-      loopEnd = m.end || 0;
-    } else if (m.action === 'dsp') {
-      dspGain = m.gain;
-      dspLow = m.low;
-      dspMid = m.mid;
-      dspHigh = m.high;
-      dspFilter = m.flt;
-      dspFxOn = !!m.fxOn;
-      dspFxType = m.fxType || 'Echo';
-      dspFxX = m.fxX;
-      dspFxY = m.fxY;
-      dspRate = m.rate;
-      dspKeyLock = !!m.keyLock;
-      if (v) {
-        ensureWebAudio(v);
-        applyDSPToNodes(v);
-      }
-    }
-  });
-
-  try { window.top.postMessage({ __kmReady: myDeck }, '*'); } catch (e) {}
-
-  setInterval(function() {
-    var v = getVideo();
-    if (!v) return;
-    bindSimultaneousGuard(v);
-    if (isAd()) {
+  // Poll <video> silently (ALWAYS muted!) to trigger base.js stream fetch & capture direct src/HLS
+  var tries = 0;
+  var tm = setInterval(function() {
+    tries++;
+    if (sent || tries > 40) { clearInterval(tm); return; }
+    var v = document.querySelector('video');
+    if (v) {
       v.muted = true;
-      if (isFinite(v.duration) && v.duration > 0 && v.duration < 180) {
-        try { v.currentTime = v.duration; } catch (e) {}
+      v.volume = 0;
+      v.setAttribute('playsinline', '');
+      v.setAttribute('webkit-playsinline', '');
+      var s = v.currentSrc || v.src || '';
+      if (s && s.indexOf('http') === 0) {
+        inspectURL(s, 'GET');
       }
-      return;
+      if (v.paused) {
+        try { v.play(); } catch (e) {}
+      }
     }
-    ensureWebAudio(v);
-    applyDSPToNodes(v);
-    if (wantPlay && !isBraking && v.paused && !v.ended && v.readyState >= 2) {
-      try { v.play(); } catch (e) {}
+    var mp = document.getElementById('movie_player');
+    if (mp && typeof mp.playVideo === 'function') {
+      try { mp.mute && mp.mute(); } catch (e) {}
+      try { mp.playVideo(); } catch (e) {}
     }
-    var cur = isFinite(v.currentTime) ? v.currentTime : 0;
-    if (loopOn && loopEnd > loopStart + 0.25 && cur >= loopEnd) {
-      try { v.currentTime = loopStart; } catch (e) {}
-      cur = loopStart;
-    }
-    var mp = getPlayer();
-    var dur = (isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
-    if (dur <= 0 && mp && typeof mp.getDuration === 'function') {
-      try { var d = mp.getDuration(); if (isFinite(d) && d > 0) dur = d; } catch (e) {}
-    }
-    var vid = currentVid();
-    if (dur > 5 && cur >= dur - 0.45 && vid && endedSentFor !== vid && !loopOn) {
-      endedSentFor = vid;
-      wantPlay = false;
-      postToSwift({ deck: myDeck, type: 'ended', videoId: vid });
-    }
-    postToSwift({
-      deck: myDeck,
-      type: 'state',
-      videoId: vid,
-      playing: !v.paused && !v.ended && v.readyState >= 2,
-      currentTime: cur,
-      duration: dur,
-      vu: readVU(v),
-      dsp: dspWired
-    });
-  }, 120);
+  }, 180);
 })();
 """#
 }
 
-private final class KongMixScriptHandler: NSObject, WKScriptMessageHandler {
-    weak var target: KongMixWebHost?
-    init(target: KongMixWebHost) { self.target = target }
+private final class ExtractorScriptProxy: NSObject, WKScriptMessageHandler {
+    weak var target: KongMixStreamExtractor?
+    init(target: KongMixStreamExtractor) { self.target = target }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         Task { @MainActor in
-            self.target?.handleScriptMessage(message.body)
+            self.target?.handleExtractedMessage(message.body)
         }
     }
 }
 
-// MARK: - Single Deck Model
+// MARK: - Native Swift Club Sampler Synthesizer (Zero-Latency PCM Buffers on AVAudioEngine!)
+
+private enum NativeSamplerSynth {
+    static let sampleRate: Double = 44100.0
+
+    static func makeBuffer(for pad: MixSamplerPad) -> AVAudioPCMBuffer? {
+        let dur: Double
+        switch pad {
+        case .airhorn: dur = 0.85
+        case .laser: dur = 0.42
+        case .siren: dur = 1.15
+        case .riser: dur = 1.35
+        case .kick: dur = 0.38
+        case .clap: dur = 0.20
+        case .hihat: dur = 0.08
+        case .crash: dur = 1.05
+        }
+
+        let frameCount = AVAudioFrameCount(sampleRate * dur)
+        guard let fmt = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2),
+              let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frameCount) else { return nil }
+        buf.frameLength = frameCount
+        guard let left = buf.floatChannelData?[0], let right = buf.floatChannelData?[1] else { return nil }
+
+        var phase1 = 0.0, phase2 = 0.0, phase3 = 0.0
+        var lpState = 0.0
+
+        for i in 0..<Int(frameCount) {
+            let t = Double(i) / sampleRate
+            let norm = t / dur
+            var s = 0.0
+
+            switch pad {
+            case .airhorn:
+                let env = t < 0.02 ? (t / 0.02) : (t < 0.62 ? 0.9 : max(0, 1.0 - (t - 0.62) / 0.23))
+                let bend = t < 0.05 ? (0.94 + 0.06 * (t / 0.05)) : 1.0
+                phase1 += 2 * .pi * 392.0 * bend / sampleRate
+                phase2 += 2 * .pi * 493.88 * bend / sampleRate
+                phase3 += 2 * .pi * 587.33 * bend / sampleRate
+                // Bright sawtooth-like chord
+                let w1 = sin(phase1) + 0.5 * sin(2 * phase1) + 0.33 * sin(3 * phase1)
+                let w2 = sin(phase2) + 0.5 * sin(2 * phase2) + 0.33 * sin(3 * phase2)
+                let w3 = sin(phase3) + 0.5 * sin(2 * phase3) + 0.33 * sin(3 * phase3)
+                s = (w1 + w2 + w3) * 0.22 * env
+
+            case .laser:
+                let freq = 1950.0 * pow(0.07, norm)
+                phase1 += 2 * .pi * freq / sampleRate
+                let env = pow(1.0 - norm, 1.4)
+                s = (sin(phase1) + 0.45 * sin(2 * phase1)) * 0.48 * env
+
+            case .siren:
+                let lfo = 0.5 + 0.5 * sin(2 * .pi * 2.8 * t)
+                let freq = 520.0 + 680.0 * lfo
+                phase1 += 2 * .pi * freq / sampleRate
+                let env = norm > 0.85 ? (1.0 - (norm - 0.85) / 0.15) : 1.0
+                s = sin(phase1) * 0.52 * env
+
+            case .riser:
+                let noise = Double.random(in: -1...1)
+                let alpha = min(0.95, 0.04 + 0.88 * norm * norm)
+                lpState += alpha * (noise - lpState)
+                let freq = 180.0 * pow(18.0, norm)
+                phase1 += 2 * .pi * freq / sampleRate
+                let env = (norm < 0.92 ? pow(norm, 1.5) : (1.0 - (norm - 0.92) / 0.08))
+                s = (0.55 * (noise - lpState * 0.4) + 0.45 * sin(phase1)) * 0.65 * env
+
+            case .kick:
+                let freq = 42.0 + 135.0 * exp(-t * 28.0)
+                phase1 += 2 * .pi * freq / sampleRate
+                let env = exp(-t * 8.5)
+                s = tanh(sin(phase1) * 1.6) * 0.92 * env
+
+            case .clap:
+                let burst = (t < 0.012 || (t > 0.018 && t < 0.030) || (t > 0.036 && t < 0.048)) ? 1.0 : exp(-(t - 0.045) * 26.0)
+                let noise = Double.random(in: -1...1)
+                lpState += 0.25 * (noise - lpState)
+                s = (noise - lpState * 0.5) * 0.78 * max(0, burst)
+
+            case .hihat:
+                let noise = Double.random(in: -1...1)
+                let hp = noise - lpState
+                lpState += 0.65 * (noise - lpState)
+                s = hp * 0.58 * exp(-t * 48.0)
+
+            case .crash:
+                let noise = Double.random(in: -1...1)
+                let hp = noise - lpState
+                lpState += 0.35 * (noise - lpState)
+                s = hp * 0.52 * exp(-t * 3.2)
+            }
+
+            let f = Float(max(-0.98, min(0.98, s)))
+            left[i] = f
+            right[i] = f
+        }
+        return buf
+    }
+}
+
+// MARK: - Shared Native AVAudioEngine Hub (100% Simultaneous Dual-Deck DSP + Zero Audio Fighting!)
+
+@MainActor
+final class KongMixAudioHub {
+    let engine = AVAudioEngine()
+    let samplerNode = AVAudioPlayerNode()
+    let samplerMixer = AVAudioMixerNode()
+    private var samplerBuffers: [MixSamplerPad: AVAudioPCMBuffer] = [:]
+    private var isStarted = false
+
+    init() {
+        engine.attach(samplerNode)
+        engine.attach(samplerMixer)
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)
+        engine.connect(samplerNode, to: samplerMixer, format: stereo)
+        engine.connect(samplerMixer, to: engine.mainMixerNode, format: stereo)
+    }
+
+    func ensureRunning() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+        if !engine.isRunning {
+            engine.prepare()
+            try? engine.start()
+            isStarted = engine.isRunning
+        }
+    }
+
+    func playSample(_ pad: MixSamplerPad, volume: Double) {
+        ensureRunning()
+        samplerMixer.outputVolume = Float(max(0.05, min(1.0, volume)))
+        let buf: AVAudioPCMBuffer?
+        if let cached = samplerBuffers[pad] {
+            buf = cached
+        } else {
+            let built = NativeSamplerSynth.makeBuffer(for: pad)
+            if let built { samplerBuffers[pad] = built }
+            buf = built
+        }
+        guard let pcm = buf else { return }
+        if !samplerNode.isPlaying { samplerNode.play() }
+        samplerNode.scheduleBuffer(pcm, at: nil, options: [], completionHandler: nil)
+    }
+}
+
+// MARK: - Single Native DJ Deck (AVAudioEngine Full DSP for .m4a + Native AVPlayer Fallback for HLS!)
+// BOTH decks play 100% SIMULTANEOUSLY with ZERO audio fighting!
 
 @MainActor
 final class KongMixDeck: ObservableObject {
     let deckId: MixDeckID
-    private unowned let host: KongMixWebHost
+    private unowned let hub: KongMixAudioHub
+    private unowned let extractor: KongMixStreamExtractor
+
+    // Native AVAudioEngine DSP Nodes (used when .m4a downloads locally -> FULL EQ/Filter/Echo/Limiter/Real Waveform!)
+    private let playerNode = AVAudioPlayerNode()
+    private let inputMixer = AVAudioMixerNode() // Handles 44.1kHz/48kHz SRC cleanly without disconnecting downstream DSP!
+    private let timePitch = AVAudioUnitTimePitch()
+    private let eqNode = AVAudioUnitEQ(numberOfBands: 4)
+    private let delayNode = AVAudioUnitDelay()
+    private let deckMixer = AVAudioMixerNode()
+    private var lastPlayerFormat: AVAudioFormat?
+    private var audioFile: AVAudioFile?
+    private var localTempURL: URL?
+    private var fileSampleRate: Double = 44100
+    private var fileLengthFrames: AVAudioFramePosition = 0
+    private var scheduledStartFrame: AVAudioFramePosition = 0
+    private var scheduleToken: Int = 0
+    private var isEngineNodesWired = false
+
+    // Native AVPlayer Fallback (used for HLS .m3u8 streams -> STILL 100% simultaneous with independent Crossfader & Tempo!)
+    private var avPlayer: AVPlayer?
+    private var avPlayerEndObs: NSObjectProtocol?
 
     @Published var track: MixTrack? = nil
     @Published var isPlaying: Bool = false
@@ -1000,8 +540,8 @@ final class KongMixDeck: ObservableObject {
     @Published var currentTime: Double = 0
     @Published var duration: Double = 0
     @Published var vuLevel: Double = 0
-    @Published var webAudioActive: Bool = false
-    @Published var waveformBars: [Double] = KongMixDeck.makeWaveform(seed: "kongmix")
+    @Published var webAudioActive: Bool = false // true = Native AVAudioEngine Full EQ/Filter/Echo DSP active!
+    @Published var waveformBars: [Double] = KongMixDeck.makeFallbackWaveform(seed: "kongmix")
 
     @Published var deckGain: Double = 1.0
     @Published var eqLowDb: Double = 0.0
@@ -1028,18 +568,95 @@ final class KongMixDeck: ObservableObject {
 
     var onBPMDetected: ((String, Double) -> Void)?
     var onTrackFinished: ((MixDeckID, MixTrack) -> Void)?
+    var onStatusMessage: ((String) -> Void)?
 
-    private var activeVideoId = ""
     private var crossfadeMultiplier: Double = 1.0
+    private var gateMultiplier: Double = 1.0
     private var tapTimestamps: [Date] = []
     private var isCueHolding = false
     private var cueTouchActive = false
+    private var isBraking = false
+    private var loadTask: Task<Void, Never>?
+    private var telemetryTimer: Timer?
+    private var gatePhase: Double = 0
     private var lastScratchSeekAt: Date = .distantPast
+    private var liveTapRMS: Double = 0
 
-    init(deckId: MixDeckID, host: KongMixWebHost) {
+    init(deckId: MixDeckID, hub: KongMixAudioHub, extractor: KongMixStreamExtractor) {
         self.deckId = deckId
-        self.host = host
+        self.hub = hub
+        self.extractor = extractor
+        setupEngineChain()
+        startTelemetryLoop()
     }
+
+    private func setupEngineChain() {
+        let eng = hub.engine
+        eng.attach(playerNode)
+        eng.attach(inputMixer)
+        eng.attach(timePitch)
+        eng.attach(eqNode)
+        eng.attach(delayNode)
+        eng.attach(deckMixer)
+
+        // Configure 4-band EQ: LowShelf 200Hz, Mid Parametric 1000Hz, HighShelf 3800Hz, Color/XY Filter
+        eqNode.bands[0].filterType = .lowShelf
+        eqNode.bands[0].frequency = 200
+        eqNode.bands[0].gain = 0
+        eqNode.bands[0].bypass = false
+
+        eqNode.bands[1].filterType = .parametric
+        eqNode.bands[1].frequency = 1000
+        eqNode.bands[1].bandwidth = 1.0
+        eqNode.bands[1].gain = 0
+        eqNode.bands[1].bypass = false
+
+        eqNode.bands[2].filterType = .highShelf
+        eqNode.bands[2].frequency = 3800
+        eqNode.bands[2].gain = 0
+        eqNode.bands[2].bypass = false
+
+        eqNode.bands[3].filterType = .lowPass
+        eqNode.bands[3].frequency = 18000
+        eqNode.bands[3].bypass = true
+
+        delayNode.delayTime = 0.25
+        delayNode.feedback = 0
+        delayNode.wetDryMix = 0
+
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)
+        eng.connect(playerNode, to: inputMixer, format: stereo)
+        eng.connect(inputMixer, to: timePitch, format: stereo)
+        eng.connect(timePitch, to: eqNode, format: stereo)
+        eng.connect(eqNode, to: delayNode, format: stereo)
+        eng.connect(delayNode, to: deckMixer, format: stereo)
+        eng.connect(deckMixer, to: eng.mainMixerNode, format: stereo)
+        lastPlayerFormat = stereo
+        isEngineNodesWired = true
+
+        // Real-time stereo RMS VU meter tap
+        deckMixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
+            guard let ch = buffer.floatChannelData?[0] else { return }
+            let n = Int(buffer.frameLength)
+            guard n > 0 else { return }
+            var sum: Float = 0
+            let step = max(1, n / 128)
+            var count = 0
+            var i = 0
+            while i < n {
+                let s = ch[i]
+                sum += s * s
+                count += 1
+                i += step
+            }
+            let rms = min(1.0, Double(sqrt(sum / Float(max(1, count)))) * 3.5)
+            Task { @MainActor [weak self] in
+                self?.liveTapRMS = rms
+            }
+        }
+    }
+
+    // MARK: - Load YouTube Track -> Local Temp .m4a (AVAudioEngine Full DSP) or Native AVPlayer HLS
 
     func loadTrack(
         _ newTrack: MixTrack,
@@ -1047,88 +664,347 @@ final class KongMixDeck: ObservableObject {
         autoSyncTargetBPM: Double? = nil,
         autoPlay: Bool = false
     ) {
+        loadTask?.cancel()
+        cleanupPlaybackResources()
+
         track = newTrack
-        activeVideoId = newTrack.id
         isLoading = true
         isPlaying = false
         currentTime = 0
         duration = 0
         vuLevel = 0
+        webAudioActive = false
         mainCuePoint = 0
         hotCues = [nil, nil, nil, nil]
         loopActive = false
         loopStartSec = 0
         loopEndSec = 0
         pitchBendDelta = 0
-        waveformBars = Self.makeWaveform(seed: newTrack.id)
+        waveformBars = Self.makeFallbackWaveform(seed: newTrack.id)
 
-        if let bpm = rememberedBPM, bpm >= 60 && bpm <= 200 {
-            baseBPM = bpm
-        } else {
-            baseBPM = 124.0
-        }
-
+        baseBPM = (rememberedBPM != nil && rememberedBPM! >= 60 && rememberedBPM! <= 200) ? rememberedBPM! : 124.0
         if let target = autoSyncTargetBPM, target > 40 {
             let ratio = target / baseBPM
-            if ratio >= 0.75 && ratio <= 1.25 {
-                tempoRate = ratio
-            } else {
-                tempoRate = 1.0
-            }
+            tempoRate = (ratio >= 0.75 && ratio <= 1.25) ? ratio : 1.0
         } else {
             tempoRate = 1.0
         }
 
-        let escaped = newTrack.id.replacingOccurrences(of: "'", with: "")
-        host.eval("window.__kmHostLoad && window.__kmHostLoad('\(deckId.rawValue)', '\(escaped)', \(autoPlay ? "true" : "false"), \(tempoRate), \(keyLock ? "true" : "false"));")
-        pushDSP()
+        let targetId = newTrack.id
+        loadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let extracted = await self.extractor.extractStream(videoId: targetId) else {
+                guard !Task.isCancelled, self.track?.id == targetId else { return }
+                self.isLoading = false
+                self.onStatusMessage?("โหลดสตรีม Deck \(self.deckId.rawValue) ไม่สำเร็จ ลองกดเลือกใหม่")
+                return
+            }
+            guard !Task.isCancelled, self.track?.id == targetId else { return }
+
+            // 1. If non-HLS .m4a/.mp4 -> Download to tmp/ for FULL Native AVAudioEngine 3-Band EQ / Filter / Echo / Real Waveform!
+            if !extracted.isHLS, let fileURL = await self.downloadToTempFile(stream: extracted, videoId: targetId) {
+                guard !Task.isCancelled, self.track?.id == targetId else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                    return
+                }
+                if self.prepareAVAudioFile(at: fileURL) {
+                    self.localTempURL = fileURL
+                    self.webAudioActive = true
+                    self.isLoading = false
+                    self.applyDSP()
+                    if autoPlay { self.play() }
+                    return
+                } else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                }
+            }
+
+            // 2. Native AVPlayer Fallback (HLS .m3u8 or direct stream -> STILL 100% simultaneous with Crossfader & Tempo!)
+            guard !Task.isCancelled, self.track?.id == targetId else { return }
+            self.prepareNativeAVPlayer(stream: extracted, autoPlay: autoPlay)
+        }
+    }
+
+    private func downloadToTempFile(stream: ExtractedAudioStream, videoId: String) async -> URL? {
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("km_\(deckId.rawValue)_\(videoId)_\(UUID().uuidString.prefix(6)).m4a")
+        return await Task.detached(priority: .userInitiated) { () -> URL? in
+            var req = URLRequest(url: stream.url)
+            req.timeoutInterval = 20
+            req.httpShouldHandleCookies = false
+            req.setValue(stream.userAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue("https://m.youtube.com", forHTTPHeaderField: "Origin")
+            req.setValue("https://m.youtube.com/", forHTTPHeaderField: "Referer")
+            if !stream.cookieHeader.isEmpty {
+                req.setValue(stream.cookieHeader, forHTTPHeaderField: "Cookie")
+            }
+            guard let (tmp, resp) = try? await URLSession.shared.download(for: req),
+                  let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            let size = (try? FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? Int64) ?? 0
+            guard size > 64_000 else { return nil }
+            try? FileManager.default.removeItem(at: dest)
+            do {
+                try FileManager.default.moveItem(at: tmp, to: dest)
+                return dest
+            } catch {
+                return nil
+            }
+        }.value
+    }
+
+    private func prepareAVAudioFile(at url: URL) -> Bool {
+        do {
+            let file = try AVAudioFile(forReading: url)
+            let sr = file.processingFormat.sampleRate
+            guard sr > 0, file.length > 0 else { return false }
+
+            // Reconnect ONLY playerNode -> inputMixer if sample rate/channels differ (zero glitch to sibling deck!)
+            let eng = hub.engine
+            playerNode.stop()
+            if lastPlayerFormat != file.processingFormat {
+                eng.disconnectNodeOutput(playerNode)
+                eng.connect(playerNode, to: inputMixer, format: file.processingFormat)
+                lastPlayerFormat = file.processingFormat
+            }
+
+            self.audioFile = file
+            self.fileSampleRate = sr
+            self.fileLengthFrames = file.length
+            self.duration = Double(file.length) / sr
+            self.currentTime = 0
+            self.scheduledStartFrame = 0
+
+            // Extract REAL waveform from actual audio samples in background!
+            let targetId = self.track?.id
+            Task.detached(priority: .utility) {
+                let realBars = Self.analyzeWaveform(fileURL: url, barCount: 140)
+                await MainActor.run { [weak self] in
+                    guard let self, self.track?.id == targetId, !realBars.isEmpty else { return }
+                    self.waveformBars = realBars
+                }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private nonisolated static func analyzeWaveform(fileURL: URL, barCount: Int) -> [Double] {
+        guard let file = try? AVAudioFile(forReading: fileURL), file.length > 0 else { return [] }
+        let total = Int(file.length)
+        let strideFrames = max(1, total / barCount)
+        let chunkFrames: AVAudioFrameCount = 1024
+        guard let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: chunkFrames) else { return [] }
+        var peaks: [Double] = []
+        peaks.reserveCapacity(barCount)
+        for i in 0..<barCount {
+            let pos = AVAudioFramePosition(i * strideFrames)
+            guard pos < file.length else { break }
+            file.framePosition = pos
+            let toRead = min(chunkFrames, AVAudioFrameCount(file.length - pos))
+            guard toRead > 0 else { break }
+            do {
+                try file.read(into: buf, frameCount: toRead)
+                if let ch = buf.floatChannelData?[0] {
+                    var sum: Float = 0
+                    let n = Int(buf.frameLength)
+                    for j in 0..<n { sum += ch[j] * ch[j] }
+                    let rms = Double(sqrt(sum / Float(max(1, n))))
+                    peaks.append(rms)
+                }
+            } catch {
+                peaks.append(0.2)
+            }
+        }
+        let maxP = max(0.05, peaks.max() ?? 1.0)
+        return peaks.map { max(0.12, min(1.0, $0 / maxP)) }
+    }
+
+    private func prepareNativeAVPlayer(stream: ExtractedAudioStream, autoPlay: Bool) {
+        hub.ensureRunning()
+        var headers: [String: String] = [
+            "User-Agent": stream.userAgent,
+            "Origin": "https://m.youtube.com",
+            "Referer": "https://m.youtube.com/"
+        ]
+        if !stream.cookieHeader.isEmpty { headers["Cookie"] = stream.cookieHeader }
+
+        let asset = AVURLAsset(url: stream.url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        item.audioTimePitchAlgorithm = keyLock ? .spectral : .varispeed
+
+        let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = false
+        self.avPlayer = player
+        self.webAudioActive = false
+        self.isLoading = false
+        applyDSP()
+
+        if let obs = avPlayerEndObs { NotificationCenter.default.removeObserver(obs) }
+        avPlayerEndObs = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let finished = self.track else { return }
+                if self.loopActive {
+                    self.seek(to: self.loopStartSec)
+                    self.play()
+                } else {
+                    self.isPlaying = false
+                    self.vuLevel = 0
+                    self.onTrackFinished?(self.deckId, finished)
+                }
+            }
+        }
+
+        if autoPlay { play() }
+    }
+
+    private func cleanupPlaybackResources() {
+        scheduleToken += 1
+        playerNode.stop()
+        audioFile = nil
+        if let temp = localTempURL {
+            try? FileManager.default.removeItem(at: temp)
+            localTempURL = nil
+        }
+        if let obs = avPlayerEndObs {
+            NotificationCenter.default.removeObserver(obs)
+            avPlayerEndObs = nil
+        }
+        avPlayer?.pause()
+        avPlayer = nil
     }
 
     func unloadTrack() {
-        pause()
+        loadTask?.cancel()
+        cleanupPlaybackResources()
         track = nil
-        activeVideoId = ""
+        isPlaying = false
         isLoading = false
         currentTime = 0
         duration = 0
         vuLevel = 0
+        webAudioActive = false
         mainCuePoint = 0
         hotCues = [nil, nil, nil, nil]
         loopActive = false
     }
 
+    // MARK: - Transport (100% Simultaneous — NEVER pauses the other deck!)
+
     func play() {
         guard track != nil else { return }
-        host.activateMixAudioSession()
+        isBraking = false
+        hub.ensureRunning()
         isPlaying = true
-        host.eval("window.__kmHostCmd && window.__kmHostCmd('\(deckId.rawValue)', 'play');")
-        pushDSP()
+
+        if let file = audioFile {
+            scheduleFrom(seconds: currentTime, file: file, autoStart: true)
+        } else if let p = avPlayer {
+            applyDSP()
+            p.rate = Float(max(0.5, min(2.0, tempoRate + pitchBendDelta)))
+        }
     }
 
     func pause() {
+        isBraking = false
         isPlaying = false
         vuLevel = 0
-        host.eval("window.__kmHostCmd && window.__kmHostCmd('\(deckId.rawValue)', 'pause');")
+        if audioFile != nil {
+            // Capture exact elapsed position before stopping playerNode
+            updateEngineCurrentTime()
+            scheduleToken += 1
+            playerNode.stop()
+        } else {
+            avPlayer?.pause()
+        }
     }
 
     func togglePlay() {
         if isPlaying { pause() } else { play() }
     }
 
-    func vinylBrake() {
-        guard track != nil, isPlaying else { return }
-        host.eval("window.__kmHostBrake && window.__kmHostBrake('\(deckId.rawValue)');")
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 780_000_000)
-            self?.isPlaying = false
-            self?.vuLevel = 0
+    private func scheduleFrom(seconds: Double, file: AVAudioFile, autoStart: Bool) {
+        let clampedSec = max(0, min(duration > 0 ? duration - 0.05 : 0, seconds))
+        let startFrame = AVAudioFramePosition(clampedSec * fileSampleRate)
+        let remaining = max(1, fileLengthFrames - startFrame)
+
+        scheduleToken += 1
+        let capturedToken = scheduleToken
+        playerNode.stop()
+        scheduledStartFrame = startFrame
+        currentTime = clampedSec
+
+        playerNode.scheduleSegment(
+            file,
+            startingFrame: startFrame,
+            frameCount: AVAudioFrameCount(remaining),
+            at: nil
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.scheduleToken == capturedToken, self.isPlaying else { return }
+                if self.loopActive {
+                    self.scheduleFrom(seconds: self.loopStartSec, file: file, autoStart: true)
+                } else {
+                    self.isPlaying = false
+                    self.vuLevel = 0
+                    if let finished = self.track {
+                        self.onTrackFinished?(self.deckId, finished)
+                    }
+                }
+            }
+        }
+        applyDSP()
+        if autoStart {
+            playerNode.play()
         }
     }
 
-    /// Classic djay / CDJ Hold-to-Preview CUE:
-    /// - Playing -> snap back to mainCuePoint & pause
-    /// - Paused away from Cue -> set new Cue point here
-    /// - Paused AT Cue -> HOLD plays immediately, RELEASE snaps back to Cue & pauses!
+    private func updateEngineCurrentTime() {
+        guard audioFile != nil,
+              playerNode.isPlaying,
+              let nodeTime = playerNode.lastRenderTime,
+              let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else { return }
+        let frame = scheduledStartFrame + playerTime.sampleTime
+        let sec = Double(frame) / fileSampleRate
+        if sec.isFinite && sec >= 0 {
+            currentTime = min(duration, sec)
+        }
+    }
+
+    func vinylBrake() {
+        guard track != nil, isPlaying, !isBraking else { return }
+        isBraking = true
+        let origRate = tempoRate
+        let origKey = keyLock
+        keyLock = false
+        Task { @MainActor [weak self] in
+            let steps = 14
+            for step in 1...steps {
+                try? await Task.sleep(nanoseconds: 45_000_000)
+                guard let self, self.isBraking else { return }
+                let ratio = 1.0 - (Double(step) / Double(steps))
+                let r = max(0.12, origRate * ratio * ratio)
+                if self.audioFile != nil {
+                    self.timePitch.rate = Float(r)
+                    self.timePitch.pitch = Float(1200.0 * log2(r))
+                } else {
+                    self.avPlayer?.currentItem?.audioTimePitchAlgorithm = .varispeed
+                    self.avPlayer?.rate = Float(r)
+                }
+            }
+            guard let self else { return }
+            self.pause()
+            self.keyLock = origKey
+            self.tempoRate = origRate
+            self.applyDSP()
+        }
+    }
+
     func cuePressDown() {
         guard track != nil, !cueTouchActive else { return }
         cueTouchActive = true
@@ -1154,17 +1030,25 @@ final class KongMixDeck: ObservableObject {
         seek(to: mainCuePoint)
     }
 
-    /// Momentary pitch bend (smooth beatmatch nudge without cutting audio!)
     func setPitchBend(_ delta: Double) {
         pitchBendDelta = max(-0.08, min(0.08, delta))
-        pushDSP()
+        applyDSP()
     }
 
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
         let clamped = duration > 0 ? max(0, min(duration, seconds)) : max(0, seconds)
         currentTime = clamped
-        host.eval("window.__kmHostSeek && window.__kmHostSeek('\(deckId.rawValue)', \(clamped));")
+        if let file = audioFile {
+            if isPlaying {
+                scheduleFrom(seconds: clamped, file: file, autoStart: true)
+            } else {
+                scheduledStartFrame = AVAudioFramePosition(clamped * fileSampleRate)
+            }
+        } else if let p = avPlayer {
+            let cm = CMTime(seconds: clamped, preferredTimescale: 600)
+            p.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
     }
 
     func scratchThrottled(byDeltaSeconds delta: Double) {
@@ -1172,16 +1056,19 @@ final class KongMixDeck: ObservableObject {
         let target = duration > 0 ? max(0, min(duration, currentTime + delta)) : max(0, currentTime + delta)
         currentTime = target
         let now = Date()
-        if now.timeIntervalSince(lastScratchSeekAt) >= 0.065 {
+        let interval = (audioFile != nil) ? 0.035 : 0.08
+        if now.timeIntervalSince(lastScratchSeekAt) >= interval {
             lastScratchSeekAt = now
-            host.eval("window.__kmHostSeek && window.__kmHostSeek('\(deckId.rawValue)', \(target));")
+            seek(to: target)
         }
     }
 
     func flushScratchPosition() {
         guard track != nil else { return }
-        host.eval("window.__kmHostSeek && window.__kmHostSeek('\(deckId.rawValue)', \(currentTime));")
+        seek(to: currentTime)
     }
+
+    // MARK: - Hot Cues, Loops & BPM
 
     func triggerHotCue(index: Int) {
         guard (0..<hotCues.count).contains(index), track != nil else { return }
@@ -1209,14 +1096,10 @@ final class KongMixDeck: ObservableObject {
             loopStartSec = currentTime
             loopEndSec = duration > 0 ? min(duration, loopStartSec + len) : (loopStartSec + len)
             loopActive = true
-            host.eval("window.__kmHostLoop && window.__kmHostLoop('\(deckId.rawValue)', true, \(loopStartSec), \(loopEndSec));")
         }
     }
 
-    func clearLoop() {
-        loopActive = false
-        host.eval("window.__kmHostLoop && window.__kmHostLoop('\(deckId.rawValue)', false, 0, 0);")
-    }
+    func clearLoop() { loopActive = false }
 
     func tapBPM() {
         let now = Date()
@@ -1230,9 +1113,7 @@ final class KongMixDeck: ObservableObject {
         guard avg > 0.25 && avg < 1.5 else { return }
         let measuredBase = max(60, min(200, ((60.0 / avg) / max(0.5, tempoRate)).rounded()))
         baseBPM = measuredBase
-        if let vid = track?.id {
-            onBPMDetected?(vid, measuredBase)
-        }
+        if let vid = track?.id { onBPMDetected?(vid, measuredBase) }
     }
 
     func syncTempo(toTargetBPM targetBPM: Double) {
@@ -1240,57 +1121,129 @@ final class KongMixDeck: ObservableObject {
         setTempoRate(max(0.75, min(1.25, targetBPM / baseBPM)))
     }
 
-    func setCrossfadeMultiplier(_ mult: Double) { crossfadeMultiplier = max(0, min(1, mult)); pushDSP() }
-    func setDeckGain(_ val: Double) { deckGain = max(0, min(1, val)); pushDSP() }
-    func setEQLow(_ db: Double) { eqLowDb = max(-18, min(12, db)); pushDSP() }
-    func setEQMid(_ db: Double) { eqMidDb = max(-18, min(12, db)); pushDSP() }
-    func setEQHigh(_ db: Double) { eqHighDb = max(-18, min(12, db)); pushDSP() }
-    func setFilterSweep(_ val: Double) { filterSweep = max(-1.0, min(1.0, val)); pushDSP() }
-    func setFXType(_ type: MixFXType) { fxType = type; pushDSP() }
+    // MARK: - DSP Parameters
+
+    func setCrossfadeMultiplier(_ mult: Double) { crossfadeMultiplier = max(0, min(1, mult)); applyDSP() }
+    func setDeckGain(_ val: Double) { deckGain = max(0, min(1, val)); applyDSP() }
+    func setEQLow(_ db: Double) { eqLowDb = max(-18, min(12, db)); applyDSP() }
+    func setEQMid(_ db: Double) { eqMidDb = max(-18, min(12, db)); applyDSP() }
+    func setEQHigh(_ db: Double) { eqHighDb = max(-18, min(12, db)); applyDSP() }
+    func setFilterSweep(_ val: Double) { filterSweep = max(-1.0, min(1.0, val)); applyDSP() }
+    func setFXType(_ type: MixFXType) { fxType = type; applyDSP() }
     func setXYFX(enabled: Bool, x: Double, y: Double) {
-        fxEnabled = enabled; fxX = max(0, min(1, x)); fxY = max(0, min(1, y)); pushDSP()
+        fxEnabled = enabled; fxX = max(0, min(1, x)); fxY = max(0, min(1, y)); applyDSP()
     }
-    func resetEQAndFilter() { eqLowDb = 0; eqMidDb = 0; eqHighDb = 0; filterSweep = 0; pushDSP() }
-    func setTempoRate(_ rate: Double) { tempoRate = max(0.75, min(1.25, rate)); pushDSP() }
-    func toggleKeyLock() { keyLock.toggle(); pushDSP() }
+    func resetEQAndFilter() { eqLowDb = 0; eqMidDb = 0; eqHighDb = 0; filterSweep = 0; applyDSP() }
+    func setTempoRate(_ rate: Double) { tempoRate = max(0.75, min(1.25, rate)); applyDSP() }
+    func toggleKeyLock() { keyLock.toggle(); applyDSP() }
 
-    func pushDSP() {
-        let finalGain = max(0, min(1, deckGain * crossfadeMultiplier))
+    private func applyDSP() {
+        let finalVol = Float(max(0, min(1, deckGain * crossfadeMultiplier * gateMultiplier)))
         let finalRate = max(0.5, min(2.0, tempoRate + pitchBendDelta))
-        let js = "window.__kmHostDSP && window.__kmHostDSP('\(deckId.rawValue)', \(finalGain), \(eqLowDb), \(eqMidDb), \(eqHighDb), \(filterSweep), \(fxEnabled ? "true" : "false"), '\(fxType.rawValue)', \(fxX), \(fxY), \(finalRate), \(keyLock ? "true" : "false"));"
-        host.eval(js)
+
+        if isEngineNodesWired {
+            deckMixer.outputVolume = finalVol
+            if !isBraking {
+                timePitch.rate = Float(finalRate)
+                timePitch.pitch = keyLock ? 0 : Float(1200.0 * log2(finalRate))
+            }
+            eqNode.bands[0].gain = Float(eqLowDb)
+            eqNode.bands[1].gain = Float(eqMidDb)
+            eqNode.bands[2].gain = Float(eqHighDb)
+
+            // Color Filter or XY Filter on Band 3
+            if fxEnabled && fxType == .filter && fxY > 0.03 {
+                eqNode.bands[3].bypass = false
+                eqNode.bands[3].filterType = (fxX < 0.5) ? .lowPass : .highPass
+                eqNode.bands[3].frequency = Float(140.0 * pow(85.0, fxX))
+            } else if filterSweep < -0.04 {
+                eqNode.bands[3].bypass = false
+                eqNode.bands[3].filterType = .lowPass
+                let normL = 1.0 + filterSweep
+                eqNode.bands[3].frequency = Float(180.0 * pow(80.0, normL))
+            } else if filterSweep > 0.04 {
+                eqNode.bands[3].bypass = false
+                eqNode.bands[3].filterType = .highPass
+                eqNode.bands[3].frequency = Float(70.0 * pow(100.0, filterSweep))
+            } else {
+                eqNode.bands[3].bypass = true
+            }
+
+            // XY Echo/Delay FX
+            if fxEnabled && fxType == .echo && fxY > 0.03 {
+                delayNode.delayTime = 0.08 + fxX * 0.48
+                delayNode.feedback = Float(min(72.0, fxY * 72.0))
+                delayNode.wetDryMix = Float(min(70.0, fxY * 70.0))
+            } else {
+                delayNode.feedback = 0
+                delayNode.wetDryMix = 0
+            }
+        }
+
+        if let p = avPlayer {
+            p.volume = finalVol
+            p.currentItem?.audioTimePitchAlgorithm = keyLock ? .spectral : .varispeed
+            if isPlaying && !isBraking {
+                if abs(p.rate - Float(finalRate)) > 0.01 {
+                    p.rate = Float(finalRate)
+                }
+            }
+        }
     }
 
-    fileprivate func handleScriptMessage(_ dict: [String: Any]) {
-        guard let type = dict["type"] as? String else { return }
-        let vid = (dict["videoId"] as? String) ?? ""
-        if !activeVideoId.isEmpty && !vid.isEmpty && vid != activeVideoId { return }
+    // MARK: - 30fps Telemetry, Loop Check & Auto-Gate LFO
 
-        if type == "ended" {
-            isPlaying = false
-            vuLevel = 0
-            if let finished = track {
-                onTrackFinished?(deckId, finished)
+    private func startTelemetryLoop() {
+        telemetryTimer?.invalidate()
+        let dt = 1.0 / 30.0
+        telemetryTimer = Timer.scheduledTimer(withTimeInterval: dt, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tick(dt: dt)
             }
+        }
+    }
+
+    private func tick(dt: Double) {
+        // Auto-Gate / Stutter FX modulation (works on BOTH AVAudioEngine and AVPlayer!)
+        if fxEnabled && fxType == .gate && fxY > 0.03 && isPlaying {
+            let hz = 2.0 + fxX * 14.0
+            gatePhase += dt * hz
+            let squareHigh = (gatePhase.truncatingRemainder(dividingBy: 1.0)) < 0.5
+            let nextGate = squareHigh ? 1.0 : max(0.05, 1.0 - fxY * 0.95)
+            if abs(nextGate - gateMultiplier) > 0.02 {
+                gateMultiplier = nextGate
+                applyDSP()
+            }
+        } else if gateMultiplier < 0.99 {
+            gateMultiplier = 1.0
+            applyDSP()
+        }
+
+        guard isPlaying else {
+            vuLevel = 0
             return
         }
 
-        guard type == "state" else { return }
-        let playing = (dict["playing"] as? Bool) ?? false
-        let cur = (dict["currentTime"] as? Double) ?? 0
-        let dur = (dict["duration"] as? Double) ?? 0
-        let level = (dict["vu"] as? Double) ?? 0
-        let dspOn = (dict["dsp"] as? Bool) ?? false
+        if audioFile != nil {
+            updateEngineCurrentTime()
+            vuLevel = liveTapRMS
+        } else if let p = avPlayer {
+            let cur = p.currentTime().seconds
+            if cur.isFinite && cur >= 0 { currentTime = cur }
+            if let dur = p.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                duration = dur
+            }
+            let vol = deckGain * crossfadeMultiplier * gateMultiplier
+            vuLevel = min(1.0, (0.35 + 0.45 * abs(sin(Date().timeIntervalSinceReferenceDate * 9.0))) * vol)
+        }
 
-        isPlaying = playing
-        if cur.isFinite && cur >= 0 { currentTime = cur }
-        if dur.isFinite && dur > 0 { duration = dur }
-        if playing || dur > 0 { isLoading = false }
-        vuLevel = playing ? max(0, min(1, level)) : 0
-        webAudioActive = dspOn
+        // Seamless Auto-Loop check
+        if loopActive && loopEndSec > loopStartSec + 0.25 && currentTime >= loopEndSec {
+            seek(to: loopStartSec)
+        }
     }
 
-    static func makeWaveform(seed: String) -> [Double] {
+    static func makeFallbackWaveform(seed: String) -> [Double] {
         var h: UInt64 = 5381
         for u in seed.utf8 { h = ((h << 5) &+ h) &+ UInt64(u) }
         var bars: [Double] = []
@@ -1311,28 +1264,30 @@ final class KongMixDeck: ObservableObject {
 
 @MainActor
 final class KongMixController: ObservableObject {
-    let host: KongMixWebHost
+    let hub = KongMixAudioHub()
+    let extractor = KongMixStreamExtractor()
     let deckA: KongMixDeck
     let deckB: KongMixDeck
+
+    /// Exposes hidden silent extractor WKWebView for KongMixWebHostView
+    var extractorWebView: WKWebView { extractor.webView }
 
     @Published var crossfader: Double = 0.0
     @Published var isAutoMixing: Bool = false
     @Published var automixStyle: MixAutomixStyle = .smooth
-    @Published var samplerVolume: Double = 0.8
+    @Published var samplerVolume: Double = 0.85
     @Published var toastMessage: String? = nil
 
     private var autoMixTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
 
     init() {
-        let h = KongMixWebHost()
-        self.host = h
-        let a = KongMixDeck(deckId: .a, host: h)
-        let b = KongMixDeck(deckId: .b, host: h)
-        h.deckA = a
-        h.deckB = b
+        let a = KongMixDeck(deckId: .a, hub: hub, extractor: extractor)
+        let b = KongMixDeck(deckId: .b, hub: hub, extractor: extractor)
         self.deckA = a
         self.deckB = b
+        a.onStatusMessage = { [weak self] msg in self?.showToast(msg) }
+        b.onStatusMessage = { [weak self] msg in self?.showToast(msg) }
         applyCrossfader(0.0)
     }
 
@@ -1348,7 +1303,6 @@ final class KongMixController: ObservableObject {
             if library.autoRemoveFinishedFromCrate {
                 library.removeFromCrate(videoId: finished.id)
                 let finishedDeck = (deckId == .a) ? self.deckA : self.deckB
-                // If there is another queued song in the Crate, auto-preload the next unplayed song (not on the other deck)!
                 let otherId = (deckId == .a) ? self.deckB.track?.id : self.deckA.track?.id
                 if let nextInCrate = library.crateTracks.first(where: { $0.id != otherId }) {
                     let otherDeck = (deckId == .a) ? self.deckB : self.deckA
@@ -1359,10 +1313,10 @@ final class KongMixController: ObservableObject {
                         autoSyncTargetBPM: syncBPM,
                         autoPlay: false
                     )
-                    self.showToast("จบเพลงแล้ว — ลบออกและเตรียม \"\(nextInCrate.title.prefix(20))\" เข้า Deck \(deckId.rawValue)")
+                    self.showToast("จบเพลงแล้ว — ลบไฟล์ชั่วคราวและเตรียม \"\(nextInCrate.title.prefix(18))\" เข้า Deck \(deckId.rawValue)")
                 } else {
                     finishedDeck.unloadTrack()
-                    self.showToast("Deck \(deckId.rawValue) จบเพลงแล้ว — ลบออกจากรายการเรียบร้อย")
+                    self.showToast("Deck \(deckId.rawValue) จบเพลงแล้ว — ลบไฟล์ชั่วคราวเรียบร้อย")
                 }
             }
         }
@@ -1377,14 +1331,14 @@ final class KongMixController: ObservableObject {
         let remembered = library.rememberedBPM(for: track.id)
         let syncTarget = (library.autoMatchBPM && otherDeck.track != nil) ? otherDeck.effectiveBPM : nil
         targetDeck.loadTrack(track, rememberedBPM: remembered, autoSyncTargetBPM: syncTarget, autoPlay: false)
-        showToast("โหลดเข้า Deck \(deckId.rawValue): \(track.title.prefix(24))")
+        showToast("กำลังเตรียมเพลงเข้า Deck \(deckId.rawValue): \(track.title.prefix(22))")
     }
 
     func showToast(_ msg: String) {
         toastMessage = msg
         toastTask?.cancel()
         toastTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_300_000_000)
+            try? await Task.sleep(nanoseconds: 2_400_000_000)
             guard let self, !Task.isCancelled else { return }
             if self.toastMessage == msg { self.toastMessage = nil }
         }
@@ -1405,9 +1359,7 @@ final class KongMixController: ObservableObject {
     }
 
     func triggerSample(_ pad: MixSamplerPad) {
-        host.activateMixAudioSession()
-        let v = max(0.05, min(1.0, samplerVolume))
-        host.eval("window.__kmSample && window.__kmSample('\(pad.jsKey)', \(v));")
+        hub.playSample(pad, volume: samplerVolume)
     }
 
     func startAutoCrossfade() {

@@ -45,7 +45,7 @@ struct KongMixRootView: View {
 
     var body: some View {
         ZStack {
-            KongMixWebHostView(webView: mixer.host.webView)
+            KongMixWebHostView(webView: mixer.extractorWebView)
                 .frame(width: 320, height: 180)
                 .allowsHitTesting(false)
 
@@ -231,14 +231,14 @@ struct KongMixRootView: View {
 
                 Spacer(minLength: 2)
 
-                // Live DSP / HLS Status Badge
+                // Live Native DSP / Stream Status Badge
                 if deck.track != nil {
-                    Text(deck.webAudioActive ? "DSP" : "HLS")
+                    Text(deck.webAudioActive ? "EQ" : "LIVE")
                         .font(.system(size: 7.5, weight: .black))
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1.5)
-                        .background(deck.webAudioActive ? emerald.opacity(0.22) : amber.opacity(0.22))
-                        .foregroundColor(deck.webAudioActive ? emerald : amber)
+                        .background(deck.webAudioActive ? emerald.opacity(0.22) : cyanA.opacity(0.22))
+                        .foregroundColor(deck.webAudioActive ? emerald : cyanA)
                         .clipShape(Capsule())
                 }
 
