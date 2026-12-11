@@ -580,6 +580,8 @@ final class KongMixDeck: ObservableObject {
     private var telemetryTimer: Timer?
     private var gatePhase: Double = 0
     private var lastScratchSeekAt: Date = .distantPast
+    private var lastDSPDelayTime: TimeInterval = 0.25
+    private var lastFXDispatchAt: Date = .distantPast
     private var liveTapRMS: Double = 0
 
     init(deckId: MixDeckID, hub: KongMixAudioHub, extractor: KongMixStreamExtractor) {
@@ -1131,7 +1133,18 @@ final class KongMixDeck: ObservableObject {
     func setFilterSweep(_ val: Double) { filterSweep = max(-1.0, min(1.0, val)); applyDSP() }
     func setFXType(_ type: MixFXType) { fxType = type; applyDSP() }
     func setXYFX(enabled: Bool, x: Double, y: Double) {
-        fxEnabled = enabled; fxX = max(0, min(1, x)); fxY = max(0, min(1, y)); applyDSP()
+        let clampedX = max(0, min(1, x))
+        let clampedY = max(0, min(1, y))
+        let stateChanged = (fxEnabled != enabled)
+        fxEnabled = enabled
+        fxX = clampedX
+        fxY = clampedY
+        let now = Date()
+        // Throttle continuous drag DSP pushes to ~30Hz (immediate when turning ON/OFF)
+        if stateChanged || !enabled || now.timeIntervalSince(lastFXDispatchAt) >= 0.032 {
+            lastFXDispatchAt = now
+            applyDSP()
+        }
     }
     func resetEQAndFilter() { eqLowDb = 0; eqMidDb = 0; eqHighDb = 0; filterSweep = 0; applyDSP() }
     func setTempoRate(_ rate: Double) { tempoRate = max(0.75, min(1.25, rate)); applyDSP() }
@@ -1151,32 +1164,41 @@ final class KongMixDeck: ObservableObject {
             eqNode.bands[1].gain = Float(eqMidDb)
             eqNode.bands[2].gain = Float(eqHighDb)
 
-            // Color Filter or XY Filter on Band 3
+            // Color Filter or XY Filter on Band 3 (only change filterType/bypass when actually different!)
             if fxEnabled && fxType == .filter && fxY > 0.03 {
-                eqNode.bands[3].bypass = false
-                eqNode.bands[3].filterType = (fxX < 0.5) ? .lowPass : .highPass
+                let wantType: AVAudioUnitEQFilterType = (fxX < 0.5) ? .lowPass : .highPass
+                if eqNode.bands[3].filterType != wantType { eqNode.bands[3].filterType = wantType }
+                if eqNode.bands[3].bypass { eqNode.bands[3].bypass = false }
                 eqNode.bands[3].frequency = Float(140.0 * pow(85.0, fxX))
             } else if filterSweep < -0.04 {
-                eqNode.bands[3].bypass = false
-                eqNode.bands[3].filterType = .lowPass
+                if eqNode.bands[3].filterType != .lowPass { eqNode.bands[3].filterType = .lowPass }
+                if eqNode.bands[3].bypass { eqNode.bands[3].bypass = false }
                 let normL = 1.0 + filterSweep
                 eqNode.bands[3].frequency = Float(180.0 * pow(80.0, normL))
             } else if filterSweep > 0.04 {
-                eqNode.bands[3].bypass = false
-                eqNode.bands[3].filterType = .highPass
+                if eqNode.bands[3].filterType != .highPass { eqNode.bands[3].filterType = .highPass }
+                if eqNode.bands[3].bypass { eqNode.bands[3].bypass = false }
                 eqNode.bands[3].frequency = Float(70.0 * pow(100.0, filterSweep))
             } else {
-                eqNode.bands[3].bypass = true
+                if !eqNode.bands[3].bypass { eqNode.bands[3].bypass = true }
             }
 
-            // XY Echo/Delay FX
+            // XY Echo/Delay FX: Quantize delayTime to 4 musical BPM beat divisions (1/4, 1/2, 3/4, 1 beat)
+            // so Core Audio AVAudioUnitDelay NEVER reallocates its ring buffer 60x/sec while dragging!
             if fxEnabled && fxType == .echo && fxY > 0.03 {
-                delayNode.delayTime = 0.08 + fxX * 0.48
-                delayNode.feedback = Float(min(72.0, fxY * 72.0))
-                delayNode.wetDryMix = Float(min(70.0, fxY * 70.0))
+                let secPerBeat = 60.0 / max(60.0, effectiveBPM)
+                let divisions: [Double] = [0.25, 0.5, 0.75, 1.0]
+                let idx = min(divisions.count - 1, max(0, Int(fxX * Double(divisions.count))))
+                let targetDelay = max(0.08, min(0.95, secPerBeat * divisions[idx]))
+                if abs(targetDelay - lastDSPDelayTime) > 0.015 {
+                    lastDSPDelayTime = targetDelay
+                    delayNode.delayTime = targetDelay
+                }
+                delayNode.feedback = Float(min(68.0, fxY * 68.0))
+                delayNode.wetDryMix = Float(min(65.0, fxY * 65.0))
             } else {
-                delayNode.feedback = 0
-                delayNode.wetDryMix = 0
+                if delayNode.wetDryMix > 0 { delayNode.wetDryMix = 0 }
+                if delayNode.feedback > 0 { delayNode.feedback = 0 }
             }
         }
 

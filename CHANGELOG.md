@@ -1,5 +1,12 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## Kong MIX v1.2.2 (2026-12-11) — Lag-Free Touch XY FX Pad (BPM-Quantized Echo + Local 120fps Touch)
+- **แก้ปัญหา `XY FX` กดแล้วค้างๆ / กระตุก (`KongMixEngine.swift`, `KongMixRootView.swift`)**:
+  - Quantize ค่า `AVAudioUnitDelay.delayTime` ในโหมด `Echo` เป็นจังหวะดนตรี 4 ช่วง (`1/4`, `1/2`, `3/4`, `1` Beat ตาม BPM) เพื่อไม่ให้ Core Audio รีเซ็ตบัฟเฟอร์ Delay ถี่ 120 ครั้ง/วิ ขณะลากนิ้ว + Throttle การอัปเดต DSP ที่ 30Hz และไม่เขียนทับ `filterType`/`bypass` ซ้ำซ้อน
+  - แยก `MixXYFXPadView` ใช้ `@State` คุมจุดสัมผัสแบบ 120fps ในตัวเอง + `highPriorityGesture` ไม่ให้หลุดค้าง + แยกปุ่ม `HOLD` ราย Deck + เพิ่มปุ่ม **`OFF`** ตัดเอฟเฟกต์ทันที
+
+---
+
 ## Kong MIX v1.2.1 (2026-12-11) — Silky-Smooth Rotary Knobs, Vertical Faders & Pitch Sliders
 - **ปรับปุ่ม Knob และ Fader ทุกตัวให้หมุนง่าย สมูทติดนิ้ว 60fps (`KongMixRootView.swift`)**:
   - เปลี่ยน `MixRotaryKnob` (`HI / MID / LOW / FLT`) เป็น `highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global))` และถอด `.onTapGesture(count: 2)` ที่แย่ง Gesture ออก (ย้ายมาตรวจดับเบิลแท็ปรีเซ็ตใน `onEnded` แทน — หายหน่วง 100%)

@@ -30,7 +30,6 @@ struct KongMixRootView: View {
     @State private var pickerDeck: MixDeckID? = nil
     @State private var pickerCrateMode: Bool = false
     @State private var fxTargetDeck: MixDeckID = .a
-    @State private var fxHold: Bool = false
     @State private var showSignOutConfirm: Bool = false
 
     private let bgDark = Color(red: 9/255, green: 10/255, blue: 13/255)
@@ -993,79 +992,7 @@ struct KongMixRootView: View {
     }
 
     private func deckXYFXPanel(deck: KongMixDeck, accent: Color) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 4) {
-                ForEach(MixFXType.allCases) { t in
-                    let active = (deck.fxType == t)
-                    Button { deck.setFXType(t) } label: {
-                        Text(t.rawValue)
-                            .font(.system(size: 9.5, weight: .black))
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(active ? accent : bgPanel)
-                            .foregroundColor(active ? .black : textMuted)
-                            .clipShape(Capsule())
-                    }
-                }
-                Spacer()
-                Button {
-                    fxHold.toggle()
-                    if !fxHold { deck.setXYFX(enabled: false, x: deck.fxX, y: 0) }
-                } label: {
-                    Text("HOLD")
-                        .font(.system(size: 9, weight: .black))
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(fxHold ? amber : bgPanel)
-                        .foregroundColor(fxHold ? .black : textMuted)
-                        .clipShape(Capsule())
-                }
-            }
-            GeometryReader { geo in
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(LinearGradient(colors: [bgPanel, accent.opacity(deck.fxEnabled ? 0.30 : 0.08)], startPoint: .bottomLeading, endPoint: .topTrailing))
-                    Path { p in
-                        for i in 1..<4 {
-                            let x = geo.size.width * CGFloat(i) / 4
-                            p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: geo.size.height))
-                        }
-                        for j in 1..<3 {
-                            let y = geo.size.height * CGFloat(j) / 3
-                            p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: geo.size.width, y: y))
-                        }
-                    }
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.7)
-
-                    if deck.fxEnabled {
-                        let px = CGFloat(deck.fxX) * geo.size.width
-                        let py = CGFloat(1.0 - deck.fxY) * geo.size.height
-                        Circle().fill(accent.opacity(0.35)).frame(width: 46, height: 46).position(x: px, y: py)
-                        Circle().fill(accent).frame(width: 16, height: 16).overlay(Circle().stroke(.white, lineWidth: 2)).position(x: px, y: py)
-                    } else {
-                        VStack(spacing: 2) {
-                            Text(deck.fxType.rawValue.uppercased())
-                                .font(.system(size: 11, weight: .black))
-                                .foregroundColor(accent.opacity(0.8))
-                            Text(deck.fxType.subtitle)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundColor(textMuted)
-                        }
-                    }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(deck.fxEnabled ? accent : border, lineWidth: 1))
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { val in
-                            let nx = max(0, min(1, Double(val.location.x / max(1, geo.size.width))))
-                            let ny = max(0, min(1, Double(1.0 - val.location.y / max(1, geo.size.height))))
-                            deck.setXYFX(enabled: true, x: nx, y: ny)
-                        }
-                        .onEnded { _ in
-                            if !fxHold { deck.setXYFX(enabled: false, x: deck.fxX, y: 0) }
-                        }
-                )
-            }
-        }
+        MixXYFXPadView(deck: deck, accent: accent, bgPanel: bgPanel, border: border, amber: amber, textMuted: textMuted)
     }
 
     private func deckHalfSamplerPanel(isDeckA: Bool) -> some View {
@@ -1131,6 +1058,156 @@ struct KongMixRootView: View {
 private struct MixPickerItem: Identifiable {
     let deckId: MixDeckID?
     var id: String { deckId?.rawValue ?? "CRATE" }
+}
+
+// MARK: - Lag-Free Dedicated Touch XY FX Pad (Local 120fps Crosshair + High-Priority Gesture + Per-Deck Hold + Instant OFF)
+
+private struct MixXYFXPadView: View {
+    @ObservedObject var deck: KongMixDeck
+    let accent: Color
+    let bgPanel: Color
+    let border: Color
+    let amber: Color
+    let textMuted: Color
+
+    @State private var holdMode: Bool = false
+    @State private var localX: Double = 0.5
+    @State private var localY: Double = 0.0
+    @State private var isTouching: Bool = false
+
+    private var active: Bool { isTouching || (holdMode && deck.fxEnabled) }
+
+    private var echoBeatLabel: String {
+        let labels = ["1/4 BEAT", "1/2 BEAT", "3/4 BEAT", "1 BEAT"]
+        let idx = min(labels.count - 1, max(0, Int(localX * Double(labels.count))))
+        return labels[idx]
+    }
+
+    var body: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 4) {
+                ForEach(MixFXType.allCases) { t in
+                    let sel = (deck.fxType == t)
+                    Button { deck.setFXType(t) } label: {
+                        Text(t.rawValue)
+                            .font(.system(size: 9.5, weight: .black))
+                            .padding(.horizontal, 8).padding(.vertical, 3.5)
+                            .background(sel ? accent : bgPanel)
+                            .foregroundColor(sel ? .black : textMuted)
+                            .clipShape(Capsule())
+                    }
+                }
+                Spacer()
+                if deck.fxEnabled {
+                    Button {
+                        holdMode = false
+                        isTouching = false
+                        deck.setXYFX(enabled: false, x: localX, y: 0)
+                    } label: {
+                        Text("OFF")
+                            .font(.system(size: 9, weight: .black))
+                            .padding(.horizontal, 7).padding(.vertical, 3.5)
+                            .background(Color.red.opacity(0.28))
+                            .foregroundColor(.red)
+                            .clipShape(Capsule())
+                    }
+                }
+                Button {
+                    holdMode.toggle()
+                    if !holdMode {
+                        isTouching = false
+                        deck.setXYFX(enabled: false, x: localX, y: 0)
+                    }
+                } label: {
+                    Text("HOLD")
+                        .font(.system(size: 9, weight: .black))
+                        .padding(.horizontal, 7).padding(.vertical, 3.5)
+                        .background(holdMode ? amber : bgPanel)
+                        .foregroundColor(holdMode ? .black : textMuted)
+                        .clipShape(Capsule())
+                }
+            }
+
+            GeometryReader { geo in
+                let w = max(1, geo.size.width)
+                let h = max(1, geo.size.height)
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(LinearGradient(colors: [bgPanel, accent.opacity(active ? 0.30 : 0.08)], startPoint: .bottomLeading, endPoint: .topTrailing))
+
+                    Path { p in
+                        for i in 1..<4 {
+                            let x = w * CGFloat(i) / 4
+                            p.move(to: CGPoint(x: x, y: 0)); p.addLine(to: CGPoint(x: x, y: h))
+                        }
+                        for j in 1..<3 {
+                            let y = h * CGFloat(j) / 3
+                            p.move(to: CGPoint(x: 0, y: y)); p.addLine(to: CGPoint(x: w, y: y))
+                        }
+                    }
+                    .stroke(Color.white.opacity(0.08), lineWidth: 0.7)
+
+                    if active {
+                        let px = CGFloat(localX) * w
+                        let py = CGFloat(1.0 - localY) * h
+                        Circle().fill(accent.opacity(0.32)).frame(width: 48, height: 48).position(x: px, y: py)
+                        Circle().fill(accent).frame(width: 18, height: 18).overlay(Circle().stroke(.white, lineWidth: 2)).position(x: px, y: py)
+                        VStack {
+                            HStack {
+                                Text(deck.fxType == .echo ? "\(echoBeatLabel) • \(Int(localY * 100))%" : "\(deck.fxType.rawValue.uppercased()) • \(Int(localY * 100))%")
+                                    .font(.system(size: 9.5, weight: .black))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 7).padding(.vertical, 2.5)
+                                    .background(Color.black.opacity(0.75))
+                                    .foregroundColor(accent)
+                                    .clipShape(Capsule())
+                                Spacer()
+                            }
+                            Spacer()
+                        }
+                        .padding(6)
+                        .allowsHitTesting(false)
+                    } else {
+                        VStack(spacing: 2) {
+                            Text(deck.fxType.rawValue.uppercased())
+                                .font(.system(size: 11, weight: .black))
+                                .foregroundColor(accent.opacity(0.85))
+                            Text(deck.fxType.subtitle)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(textMuted)
+                        }
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(active ? accent : border, lineWidth: 1.1))
+                .contentShape(Rectangle())
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                        .onChanged { val in
+                            let nx = max(0, min(1, Double(val.location.x / w)))
+                            let ny = max(0, min(1, Double(1.0 - val.location.y / h)))
+                            isTouching = true
+                            localX = nx
+                            localY = ny
+                            deck.setXYFX(enabled: true, x: nx, y: ny)
+                        }
+                        .onEnded { _ in
+                            isTouching = false
+                            if !holdMode {
+                                localY = 0
+                                deck.setXYFX(enabled: false, x: localX, y: 0)
+                            }
+                        }
+                )
+            }
+        }
+        .onDisappear {
+            if !holdMode && deck.fxEnabled {
+                isTouching = false
+                deck.setXYFX(enabled: false, x: localX, y: 0)
+            }
+        }
+    }
 }
 
 // MARK: - Silky-Smooth Hardware Rotary Knob (Global-Space Drag + Center-0 Detent + Haptic + Floating Readout + No Tap-Conflict!)
