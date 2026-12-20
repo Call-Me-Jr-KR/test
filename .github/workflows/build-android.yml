@@ -68,6 +68,7 @@ jobs:
           else
             gh release create "$TAG" KONG_TUBE_Android.apk \
               --target "${{ github.sha }}" \
+              --latest=false \
               --title "KONG_TUBE Android (Car Edition) v${APP_VER}" \
               --notes "KONG_TUBE Android (Car Edition) v${APP_VER} — แอปดูวิดีโอ/ฟังเพลง YouTube ไร้โฆษณาสำหรับจอแอนดรอยด์ติดรถ (Android 6.0+ / แนวนอน + แนวตั้ง / ค้นหาด้วยเสียง / เล่นพื้นหลังพร้อม Maps / คุมปุ่มพวงมาลัย / ล็อกอิน YouTube / SponsorBlock)"
           fi
