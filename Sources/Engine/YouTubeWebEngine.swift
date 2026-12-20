@@ -5,6 +5,15 @@ import WebKit
 
 @MainActor
 final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    struct PlaybackSnapshot {
+        let playing: Bool
+        let ended: Bool
+        let playerState: Int
+        let currentTime: Double
+        let duration: Double
+        let videoId: String
+    }
+
     let webView: WKWebView
 
     var onStateUpdate: ((Bool, Double, Double, String, String) -> Void)?
@@ -15,6 +24,9 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     private var hasLoadedYouTubeOrigin = false
     private var activeVideoId: String = ""
     private var desiredSpeed: Double = 1.0
+    private var activeTrackConfirmedPlaying = false
+    private var userPausedEngine = false
+    private var loadFallbackTask: Task<Void, Never>?
     private var weakHandler: WeakScriptHandler?
 
     private static let mobileSafariUA =
@@ -63,7 +75,11 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     func loadVideo(videoId: String, speed: Double) {
         activeVideoId = videoId
         desiredSpeed = speed
+        activeTrackConfirmedPlaying = false
+        userPausedEngine = false
         let escapedId = videoId.replacingOccurrences(of: "'", with: "")
+
+        scheduleLoadFallbackWatchdog(videoId: escapedId, speed: speed)
 
         let isOnYouTube = (webView.url?.host?.lowercased().contains("youtube.com") == true)
         if hasLoadedYouTubeOrigin && isOnYouTube {
@@ -72,7 +88,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             let js = "window.__kongLoadVideo && window.__kongLoadVideo('\(escapedId)', \(speed));"
             webView.evaluateJavaScript(js) { [weak self] result, error in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.activeVideoId == escapedId else { return }
                     let handled = (result as? Bool) == true
                     if error != nil || !handled {
                         self.loadWatchPageDirectly(videoId: escapedId)
@@ -84,6 +100,39 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
+    /// Guarantees track switches NEVER stall silently if `m.youtube.com`'s `loadVideoById`
+    /// fails, gets cued/paused, or hits CarPlay autoplay gates.
+    private func scheduleLoadFallbackWatchdog(videoId: String, speed: Double) {
+        loadFallbackTask?.cancel()
+        loadFallbackTask = Task { @MainActor [weak self] in
+            // Stage 1 (3.2s): verify SPA switch actually loaded `videoId`; if not, trigger ytm-app SPA navigation
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            guard let self, !Task.isCancelled,
+                  self.activeVideoId == videoId,
+                  !self.activeTrackConfirmedPlaying,
+                  !self.userPausedEngine else { return }
+            let jsVerify = "window.__kongVerifyOrNavigate && window.__kongVerifyOrNavigate('\(videoId)', \(speed));"
+            self.webView.evaluateJavaScript(jsVerify, completionHandler: nil)
+
+            // Stage 2 (6.8s total): if still not playing, do a clean direct watch page load
+            try? await Task.sleep(nanoseconds: 3_600_000_000)
+            guard !Task.isCancelled,
+                  self.activeVideoId == videoId,
+                  !self.activeTrackConfirmedPlaying,
+                  !self.userPausedEngine else { return }
+            self.loadWatchPageDirectly(videoId: videoId)
+
+            // Stage 3 (11.5s total): if loaded but CarPlay/WebKit paused autoplay, force muted->unmuted kick
+            try? await Task.sleep(nanoseconds: 4_700_000_000)
+            guard !Task.isCancelled,
+                  self.activeVideoId == videoId,
+                  !self.activeTrackConfirmedPlaying,
+                  !self.userPausedEngine else { return }
+            let jsForce = "window.__kongForcePlay && window.__kongForcePlay(\(speed));"
+            self.webView.evaluateJavaScript(jsForce, completionHandler: nil)
+        }
+    }
+
     private func loadWatchPageDirectly(videoId: String) {
         guard let url = URL(string: "https://m.youtube.com/watch?v=\(videoId)") else { return }
         var req = URLRequest(url: url)
@@ -92,16 +141,23 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     }
 
     func play() {
+        userPausedEngine = false
         webView.evaluateJavaScript("window.__kongCmd && window.__kongCmd('play', \(desiredSpeed));", completionHandler: nil)
     }
 
     func pause() {
+        userPausedEngine = true
+        loadFallbackTask?.cancel()
         webView.evaluateJavaScript("window.__kongCmd && window.__kongCmd('pause', \(desiredSpeed));", completionHandler: nil)
     }
 
     func seek(to seconds: Double) {
         guard seconds.isFinite && seconds >= 0 else { return }
         webView.evaluateJavaScript("window.__kongSeek && window.__kongSeek(\(seconds));", completionHandler: nil)
+    }
+
+    func resetEndedState() {
+        webView.evaluateJavaScript("window.__kongResetEnded && window.__kongResetEnded();", completionHandler: nil)
     }
 
     func setPlaybackSpeed(_ speed: Double) {
@@ -126,6 +182,32 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
     func notifyAppBackground(_ isBackground: Bool) {
         webView.evaluateJavaScript("window.__kongSetBackground && window.__kongSetBackground(\(isBackground ? "true" : "false"));", completionHandler: nil)
+    }
+
+    func notifyAudioRouteChanged(isCarPlay: Bool) {
+        let flag = isCarPlay ? "true" : "false"
+        webView.evaluateJavaScript("window.__kongOnRouteChanged && window.__kongOnRouteChanged(\(flag), \(desiredSpeed));", completionHandler: nil)
+    }
+
+    func queryPlaybackSnapshot() async -> PlaybackSnapshot? {
+        await withCheckedContinuation { continuation in
+            let js = "window.__kongSnapshot ? window.__kongSnapshot() : null;"
+            webView.evaluateJavaScript(js) { result, _ in
+                guard let dict = result as? [String: Any] else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let snap = PlaybackSnapshot(
+                    playing: (dict["playing"] as? NSNumber)?.boolValue ?? false,
+                    ended: (dict["ended"] as? NSNumber)?.boolValue ?? false,
+                    playerState: (dict["playerState"] as? NSNumber)?.intValue ?? -1,
+                    currentTime: (dict["currentTime"] as? NSNumber)?.doubleValue ?? 0,
+                    duration: (dict["duration"] as? NSNumber)?.doubleValue ?? 0,
+                    videoId: (dict["videoId"] as? String) ?? ""
+                )
+                continuation.resume(returning: snap)
+            }
+        }
     }
 
     func clearCache() {
@@ -161,6 +243,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         hasLoadedYouTubeOrigin = false
+        activeTrackConfirmedPlaying = false
         if !activeVideoId.isEmpty {
             loadWatchPageDirectly(videoId: activeVideoId)
         }
@@ -189,12 +272,22 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
             let dur = (dict["duration"] as? Double) ?? 0
             let vid = (dict["videoId"] as? String) ?? ""
             let title = (dict["title"] as? String) ?? ""
+            if playing && (vid.isEmpty || vid == activeVideoId) && cur > 0.05 {
+                activeTrackConfirmedPlaying = true
+                loadFallbackTask?.cancel()
+            }
             onStateUpdate?(playing, cur, dur, vid, title)
         case "ended":
             let vid = (dict["videoId"] as? String) ?? activeVideoId
             onTrackEnded?(vid)
         case "remote":
             if let cmd = dict["cmd"] as? String {
+                if cmd == "paused_sync" || cmd == "pause" {
+                    userPausedEngine = true
+                    loadFallbackTask?.cancel()
+                } else if cmd == "playing_sync" || cmd == "play" {
+                    userPausedEngine = false
+                }
                 onRemoteCommand?(cmd)
             }
         default:
@@ -232,7 +325,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
     }
 
-    // MARK: - Injected JavaScript (Ad Pruner + Ad Auto-Skip + SPA Track Switch + Background Guard)
+    // MARK: - Injected JavaScript (Ad Pruner + Ad Auto-Skip + Reliable SPA Auto-Next + CarPlay Guard)
 
     private static let injectedJavaScript = #"""
 (function() {
@@ -245,6 +338,11 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
   var desiredSpeed = 1.0;
   var targetVideoId = '';
   var endedSentForId = '';
+  var loadStartedAt = 0;
+  var startupGuardUntil = 0;
+  var routeGuardUntil = 0;
+  var hasProgressedForTarget = false;
+  var lastPosStateAt = 0;
   var kickstartTimer = null;
   var wasAdPlaying = false;
   var mediaSessionWired = false;
@@ -348,8 +446,25 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     return document.getElementById('movie_player');
   }
 
-  function currentUrlVideoId() {
-    // 1. Live video ID from #movie_player (updates immediately on SPA loadVideoById even when location.href stays on old track!)
+  function getPlayerState(mp) {
+    try {
+      if (mp && typeof mp.getPlayerState === 'function') {
+        var st = mp.getPlayerState();
+        if (typeof st === 'number') return st;
+      }
+    } catch (e) {}
+    return -1;
+  }
+
+  function disableYouTubeAutonav(mp) {
+    try {
+      if (mp && typeof mp.setAutonav === 'function') {
+        mp.setAutonav(false);
+      }
+    } catch (e) {}
+  }
+
+  function livePlayerVideoId() {
     try {
       var mp = getPlayer();
       if (mp && typeof mp.getVideoData === 'function') {
@@ -359,9 +474,13 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         }
       }
     } catch (e) {}
-    // 2. Explicit targetVideoId set by __kongLoadVideo / __kongKickstart
+    return '';
+  }
+
+  function currentUrlVideoId() {
+    var live = livePlayerVideoId();
+    if (live) return live;
     if (targetVideoId && targetVideoId.length === 11) return targetVideoId;
-    // 3. Fallback to URL ?v= param
     try {
       var m = location.href.match(/[?&]v=([A-Za-z0-9_-]{11})/);
       if (m) return m[1];
@@ -371,7 +490,6 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
 
   function isAdPlaying() {
     // CRITICAL: Only trust #movie_player's live ad-showing/ad-interrupting class!
-    // Never query static .ytp-ad-player-overlay divs which stay in DOM during normal songs.
     var mp = getPlayer();
     if (mp && (mp.classList.contains('ad-showing') || mp.classList.contains('ad-interrupting'))) {
       return true;
@@ -386,6 +504,66 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     return false;
   }
 
+  function dismissConsentAndUnmute() {
+    var unmute = document.querySelector('.ytp-unmute, .ytp-unmute-inner, button[aria-label*="Unmute"], button[aria-label*="เปิดเสียง"]');
+    if (unmute) { try { unmute.click(); } catch (e) {} }
+    var v = getVideo();
+    if (v && v.muted && !isAdPlaying()) {
+      v.muted = false;
+      v.volume = 1.0;
+    }
+  }
+
+  // Promise-safe playback starter with CarPlay / iOS WebKit autoplay recovery
+  function safePlay(v, mp, preferPlayer) {
+    if (userPaused) return;
+    if (!v) v = getVideo();
+    if (!mp) mp = getPlayer();
+    if (v) {
+      v.setAttribute('playsinline', '');
+      v.setAttribute('webkit-playsinline', '');
+      v.playsInline = true;
+      if (!isAdPlaying()) {
+        try { v.playbackRate = desiredSpeed; } catch (e) {}
+      }
+    }
+    if (preferPlayer && mp && typeof mp.playVideo === 'function') {
+      try { mp.playVideo(); } catch (e) {}
+    }
+    if (!v) return;
+    try {
+      if (!isAdPlaying()) {
+        v.muted = false;
+        v.volume = 1.0;
+      }
+      var playPromise = v.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(function() {
+          if (userPaused) return;
+          // CarPlay / iOS WebKit route-switch gate fallback: brief muted play -> immediate unmute
+          try {
+            v.muted = true;
+            var p2 = v.play();
+            if (p2 && typeof p2.then === 'function') {
+              p2.then(function() {
+                setTimeout(function() {
+                  if (!isAdPlaying()) {
+                    v.muted = false;
+                    v.volume = 1.0;
+                  }
+                }, 140);
+              }).catch(function() {
+                if (mp && typeof mp.playVideo === 'function') {
+                  try { mp.playVideo(); } catch (e2) {}
+                }
+              });
+            }
+          } catch (e1) {}
+        });
+      }
+    } catch (e) {}
+  }
+
   function skipAnyAd() {
     var adNow = isAdPlaying();
     var v = getVideo();
@@ -395,7 +573,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         v.muted = false;
         try { v.playbackRate = desiredSpeed; } catch (e) {}
         if (!userPaused && v.paused && !v.ended) {
-          try { v.play(); } catch (e) {}
+          safePlay(v, getPlayer(), false);
         }
       }
       return false;
@@ -418,14 +596,24 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     return true;
   }
 
-  function dismissConsentAndUnmute() {
-    var unmute = document.querySelector('.ytp-unmute, .ytp-unmute-inner, button[aria-label*="Unmute"], button[aria-label*="เปิดเสียง"]');
-    if (unmute) { try { unmute.click(); } catch (e) {} }
-    var v = getVideo();
-    if (v && v.muted && !isAdPlaying()) {
-      v.muted = false;
-      v.volume = 1.0;
+  function canEmitEndedFor(vid) {
+    if (!vid || endedSentForId === vid) return false;
+    if (targetVideoId && vid !== targetVideoId) return false;
+    if (isAdPlaying()) return false;
+    // CRITICAL: Prevent stale end-of-track values from previous video from triggering an instant
+    // cascade skip while the new video is still loading!
+    var elapsedSinceLoad = Date.now() - loadStartedAt;
+    if (!hasProgressedForTarget && elapsedSinceLoad < 4500) {
+      return false;
     }
+    return true;
+  }
+
+  function emitEnded(vid) {
+    if (!canEmitEndedFor(vid)) return false;
+    endedSentForId = vid;
+    post({ type: 'ended', videoId: vid });
+    return true;
   }
 
   function bindVideoGuards(v) {
@@ -433,6 +621,7 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     v.__kongBound = true;
     v.setAttribute('playsinline', '');
     v.setAttribute('webkit-playsinline', '');
+    v.playsInline = true;
 
     v.addEventListener('playing', function() {
       wireMediaSession();
@@ -441,13 +630,14 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     });
 
     v.addEventListener('pause', function() {
-      // Only auto-resume iOS WebKit's synthetic pause during the brief (~2.2s) lock-screen transition window!
-      // Outside that window, respect Lock Screen / AirPods / CarPlay pauses immediately.
-      var inLockTransition = isBackground && (Date.now() - bgEnteredAt) < 2200;
-      if (!userPaused && inLockTransition && !v.ended && !isAdPlaying()) {
-        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 90);
-        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 300);
-        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { try { v.play(); } catch (e) {} } }, 700);
+      var now = Date.now();
+      var inLockTransition = isBackground && (now - bgEnteredAt) < 2500;
+      var inRouteTransition = now < routeGuardUntil;
+      var inStartupWindow = now < startupGuardUntil;
+      if (!userPaused && (inLockTransition || inRouteTransition || inStartupWindow) && !v.ended && !isAdPlaying()) {
+        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { safePlay(v, getPlayer(), false); } }, 120);
+        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { safePlay(v, getPlayer(), true); } }, 420);
+        setTimeout(function() { if (!userPaused && v.paused && !v.ended) { safePlay(v, getPlayer(), false); } }, 900);
       } else if (userPaused) {
         try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; } catch (e) {}
       }
@@ -456,70 +646,22 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     v.addEventListener('ended', function() {
       if (isAdPlaying()) return;
       var vid = currentUrlVideoId();
-      if (vid && endedSentForId !== vid) {
-        endedSentForId = vid;
-        post({ type: 'ended', videoId: vid });
-      }
+      emitEnded(vid);
     });
   }
 
-  function kickstart(speed, expectedVid) {
-    if (speed) desiredSpeed = speed;
-    if (expectedVid) targetVideoId = expectedVid;
-    userPaused = false;
-    injectCleanCSS();
-    if (kickstartTimer) clearInterval(kickstartTimer);
-    var attempts = 0;
-    kickstartTimer = setInterval(function() {
-      attempts++;
-      injectCleanCSS();
-      if (skipAnyAd()) return;
+  // Ensure playsinline is enforced the instant YouTube creates any <video> element (important for CarPlay!)
+  try {
+    var obs = new MutationObserver(function() {
       var v = getVideo();
-      if (v) {
+      if (v && !v.__kongBound) {
         bindVideoGuards(v);
-        dismissConsentAndUnmute();
-        if (Math.abs(v.playbackRate - desiredSpeed) > 0.02) {
-          try { v.playbackRate = desiredSpeed; } catch (e) {}
-        }
-        var curVid = currentUrlVideoId();
-        var vidMatches = !expectedVid || curVid === expectedVid;
-        if (v.paused && !userPaused) {
-          var p = getPlayer();
-          if (p && typeof p.playVideo === 'function' && attempts % 2 === 1) {
-            try { p.playVideo(); } catch (e) {}
-          } else {
-            try { v.play(); } catch (e) {}
-          }
-        }
-        if (!v.paused && v.readyState >= 2 && vidMatches && v.currentTime > 0.1) {
-          clearInterval(kickstartTimer);
-          kickstartTimer = null;
-        }
       }
-      if (attempts > 28) {
-        clearInterval(kickstartTimer);
-        kickstartTimer = null;
-      }
-    }, 350);
-  }
+    });
+    obs.observe(document.documentElement || document, { childList: true, subtree: true });
+  } catch (e) {}
 
-  // 4. In-Place SPA Track Loader (Zero Page Reload -> Works While Screen Is Locked!)
-  window.__kongLoadVideo = function(videoId, speed) {
-    targetVideoId = videoId || '';
-    endedSentForId = '';
-    userPaused = false;
-    if (speed) desiredSpeed = speed;
-
-    try {
-      var mp = getPlayer();
-      if (mp && typeof mp.loadVideoById === 'function') {
-        mp.loadVideoById(videoId);
-        kickstart(desiredSpeed, videoId);
-        return true;
-      }
-    } catch (e) {}
-
-    // Fallback: trigger m.youtube.com native SPA router via synthetic internal anchor click
+  function triggerSpaAnchor(videoId) {
     try {
       var app = document.querySelector('ytm-app') || document.body;
       if (app) {
@@ -528,18 +670,181 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
         a.style.display = 'none';
         app.appendChild(a);
         a.click();
-        setTimeout(function() { try { a.remove(); } catch (e) {} }, 100);
-        kickstart(desiredSpeed, videoId);
+        setTimeout(function() { try { a.remove(); } catch (e) {} }, 120);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function kickstart(speed, expectedVid) {
+    if (speed) desiredSpeed = speed;
+    if (expectedVid) targetVideoId = expectedVid;
+    userPaused = false;
+    startupGuardUntil = Date.now() + 4500;
+    injectCleanCSS();
+    if (kickstartTimer) clearInterval(kickstartTimer);
+    var attempts = 0;
+    var spaFallbackTried = false;
+    kickstartTimer = setInterval(function() {
+      attempts++;
+      injectCleanCSS();
+      if (skipAnyAd()) return;
+      var v = getVideo();
+      var mp = getPlayer();
+      disableYouTubeAutonav(mp);
+      if (v) {
+        bindVideoGuards(v);
+        dismissConsentAndUnmute();
+        if (Math.abs(v.playbackRate - desiredSpeed) > 0.02) {
+          try { v.playbackRate = desiredSpeed; } catch (e) {}
+        }
+        var liveVid = livePlayerVideoId();
+        var vidMatches = !expectedVid || !liveVid || liveVid === expectedVid;
+        var pState = getPlayerState(mp);
+
+        // If loadVideoById didn't switch the video after ~1.75s, trigger m.youtube.com SPA anchor router
+        if (expectedVid && liveVid && liveVid !== expectedVid && attempts >= 5 && !spaFallbackTried) {
+          spaFallbackTried = true;
+          triggerSpaAnchor(expectedVid);
+          return;
+        }
+
+        // Wait while player is switching to expectedVid or actively buffering (state 3)
+        if (vidMatches && pState !== 3 && v.paused && !userPaused) {
+          safePlay(v, mp, attempts % 2 === 1);
+        }
+
+        if (!v.paused && !v.ended && v.readyState >= 2 && vidMatches && v.currentTime > 0.1) {
+          hasProgressedForTarget = true;
+          clearInterval(kickstartTimer);
+          kickstartTimer = null;
+        }
+      }
+      if (attempts > 32) {
+        clearInterval(kickstartTimer);
+        kickstartTimer = null;
+      }
+    }, 350);
+  }
+
+  // 4. In-Place SPA Track Loader (Zero Page Reload -> Works While Screen Is Locked & On CarPlay!)
+  window.__kongLoadVideo = function(videoId, speed) {
+    targetVideoId = videoId || '';
+    endedSentForId = '';
+    hasProgressedForTarget = false;
+    loadStartedAt = Date.now();
+    startupGuardUntil = Date.now() + 4500;
+    userPaused = false;
+    if (speed) desiredSpeed = speed;
+
+    try {
+      var mp = getPlayer();
+      disableYouTubeAutonav(mp);
+      if (mp && typeof mp.loadVideoById === 'function') {
+        // Object syntax with startSeconds: 0 is more reliable than bare string on m.youtube.com
+        mp.loadVideoById({ videoId: videoId, startSeconds: 0 });
+        setTimeout(function() {
+          if (targetVideoId === videoId && !userPaused) {
+            kickstart(desiredSpeed, videoId);
+          }
+        }, 250);
         return true;
       }
     } catch (e) {}
 
+    if (triggerSpaAnchor(videoId)) {
+      kickstart(desiredSpeed, videoId);
+      return true;
+    }
     return false;
+  };
+
+  window.__kongVerifyOrNavigate = function(videoId, speed) {
+    if (userPaused || (videoId && targetVideoId && targetVideoId !== videoId)) return;
+    if (speed) desiredSpeed = speed;
+    var liveVid = livePlayerVideoId();
+    var v = getVideo();
+    var mp = getPlayer();
+    if (videoId && liveVid && liveVid !== videoId) {
+      // loadVideoById silently stalled on previous track -> force SPA router navigation
+      triggerSpaAnchor(videoId);
+      kickstart(desiredSpeed, videoId);
+      return;
+    }
+    if (v && (v.paused || v.ended)) {
+      if (mp && typeof mp.loadVideoById === 'function' && v.ended) {
+        try { mp.loadVideoById({ videoId: videoId, startSeconds: 0 }); } catch (e) {}
+      }
+      safePlay(v, mp, true);
+      kickstart(desiredSpeed, videoId);
+    }
+  };
+
+  window.__kongForcePlay = function(speed) {
+    if (userPaused) return;
+    if (speed) desiredSpeed = speed;
+    startupGuardUntil = Date.now() + 3500;
+    var v = getVideo();
+    var mp = getPlayer();
+    safePlay(v, mp, true);
   };
 
   window.__kongKickstart = function(speed, expectedVid) {
     endedSentForId = '';
+    hasProgressedForTarget = false;
+    loadStartedAt = Date.now();
     kickstart(speed, expectedVid);
+  };
+
+  window.__kongResetEnded = function() {
+    endedSentForId = '';
+    hasProgressedForTarget = false;
+    loadStartedAt = Date.now();
+    startupGuardUntil = Date.now() + 3000;
+  };
+
+  window.__kongOnRouteChanged = function(isCarPlay, speed) {
+    if (speed) desiredSpeed = speed;
+    routeGuardUntil = Date.now() + 4000;
+    if (userPaused) return;
+    var v = getVideo();
+    var mp = getPlayer();
+    if (!v) return;
+    var retry = function(prefer) {
+      if (userPaused) return;
+      var vidEl = getVideo();
+      if (vidEl && vidEl.paused && !vidEl.ended && !isAdPlaying()) {
+        safePlay(vidEl, getPlayer(), prefer);
+      }
+    };
+    retry(true);
+    setTimeout(function() { retry(false); }, 350);
+    setTimeout(function() { retry(true); }, 950);
+    if (isCarPlay) {
+      setTimeout(function() { retry(false); }, 1800);
+    }
+  };
+
+  window.__kongSnapshot = function() {
+    var v = getVideo();
+    var mp = getPlayer();
+    var cur = (v && isFinite(v.currentTime) && v.currentTime >= 0) ? v.currentTime : 0;
+    var dur = (v && isFinite(v.duration) && v.duration > 0) ? v.duration : 0;
+    if (dur <= 0 && mp && typeof mp.getDuration === 'function') {
+      try {
+        var md = mp.getDuration();
+        if (isFinite(md) && md > 0) dur = md;
+      } catch (e) {}
+    }
+    return {
+      playing: !!(v && !v.paused && !v.ended && v.readyState >= 2),
+      ended: !!(v && v.ended),
+      playerState: getPlayerState(mp),
+      currentTime: cur,
+      duration: dur,
+      videoId: currentUrlVideoId()
+    };
   };
 
   window.__kongCmd = function(cmd, speed) {
@@ -548,18 +853,13 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     var mp = getPlayer();
     if (cmd === 'play') {
       userPaused = false;
+      startupGuardUntil = Date.now() + 2500;
       dismissConsentAndUnmute();
       if (v && !v.paused && !v.ended) {
-        // Already playing — do NOT call playVideo()/v.play() again (prevents audio glitch/stutter!)
         try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
         return;
       }
-      if (v) {
-        try { v.playbackRate = desiredSpeed; } catch (e) {}
-        try { v.play(); } catch (e) {}
-      } else if (mp && typeof mp.playVideo === 'function') {
-        try { mp.playVideo(); } catch (e) {}
-      }
+      safePlay(v, mp, !v);
       try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
     } else if (cmd === 'pause') {
       userPaused = true;
@@ -572,6 +872,9 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
   window.__kongSeek = function(sec) {
     var v = getVideo();
     var mp = getPlayer();
+    if (sec <= 1.0) {
+      endedSentForId = '';
+    }
     if (mp && typeof mp.seekTo === 'function') {
       try { mp.seekTo(sec, true); } catch (e) {}
     }
@@ -599,13 +902,13 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
       if (!userPaused) {
         var v = getVideo();
         if (v && v.paused && !v.ended) {
-          try { v.play(); } catch (e) {}
+          safePlay(v, getPlayer(), false);
         }
       }
     }
   };
 
-  // 5. Lock navigator.mediaSession so Lock Screen & Control Center ALWAYS show Prev/Next Track (NEVER -10s/+10s!)
+  // 5. Lock navigator.mediaSession so Lock Screen, Control Center & CarPlay ALWAYS show Prev/Next Track
   //    AND execute play/pause SYNCHRONOUSLY inside WebKit's blessed remote-command handler!
   var origSetActionHandler = null;
   function applyKongMediaHandlers() {
@@ -613,14 +916,9 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     try {
       origSetActionHandler('play', function() {
         userPaused = false;
+        startupGuardUntil = Date.now() + 2500;
         dismissConsentAndUnmute();
-        var mp = getPlayer();
-        var v = getVideo();
-        if (mp && typeof mp.playVideo === 'function') { try { mp.playVideo(); } catch (e) {} }
-        if (v) {
-          try { v.playbackRate = desiredSpeed; } catch (e) {}
-          try { v.play(); } catch (e) {}
-        }
+        safePlay(getVideo(), getPlayer(), true);
         try { navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
         post({ type: 'remote', cmd: 'playing_sync' });
       });
@@ -646,7 +944,6 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
           window.__kongSeek(details.seekTime);
         }
       });
-      // Explicitly disable -10s / +10s skip buttons so iOS displays Previous / Next Track!
       origSetActionHandler('seekforward', null);
       origSetActionHandler('seekbackward', null);
     } catch (e) {}
@@ -660,7 +957,6 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
       origSetActionHandler = navigator.mediaSession.setActionHandler.bind(navigator.mediaSession);
       applyKongMediaHandlers();
 
-      // Intercept YouTube base.js so it can NEVER overwrite nexttrack/previoustrack or re-enable +/-10s!
       navigator.mediaSession.setActionHandler = function(action, handler) {
         if (action === 'seekforward' || action === 'seekbackward') {
           try { origSetActionHandler(action, null); } catch (e) {}
@@ -690,10 +986,9 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     } catch (e) {}
   };
 
-  // Wire immediately at document start BEFORE YouTube base.js loads!
   wireMediaSession();
 
-  // 6. Main 450ms Telemetry & Ad-Killer Loop
+  // 6. Main 450ms Telemetry, End-of-Track & Ad-Killer Loop
   setInterval(function() {
     injectCleanCSS();
     wireMediaSession();
@@ -704,6 +999,9 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     bindVideoGuards(v);
 
     var mp = getPlayer();
+    disableYouTubeAutonav(mp);
+    var pState = getPlayerState(mp);
+
     var cur = (isFinite(v.currentTime) && v.currentTime >= 0) ? v.currentTime : 0;
     if (cur <= 0 && mp && typeof mp.getCurrentTime === 'function') {
       try {
@@ -721,11 +1019,34 @@ final class YouTubeWebEngine: NSObject, ObservableObject, WKNavigationDelegate, 
     var playing = !v.paused && !v.ended && v.readyState >= 2;
     var vid = currentUrlVideoId();
 
-    // Prevent YouTube's own autonav from hijacking our playlist order when near end
-    if (dur > 5 && cur >= dur - 0.55 && vid && endedSentForId !== vid) {
-      endedSentForId = vid;
-      post({ type: 'ended', videoId: vid });
+    // Mark that the newly requested video has genuinely progressed (prevents stale previous-track end cascade!)
+    if ((!targetVideoId || vid === targetVideoId) && !v.ended && dur > 3) {
+      if ((cur > 0.2 && cur < dur - 1.5) || (playing && cur < dur - 1.0)) {
+        hasProgressedForTarget = true;
+      }
+    }
+
+    // Multi-signal reliable end-of-track detection (handles HLS duration rounding + YouTube ENDED state 0)
+    var nearEnd = (dur > 5 && cur >= dur - 0.65);
+    var hlsEarlyStop = (dur > 5 && cur >= dur - 1.8 && v.paused && !userPaused && hasProgressedForTarget);
+    if ((v.ended || pState === 0 || nearEnd || hlsEarlyStop) && canEmitEndedFor(vid)) {
+      emitEnded(vid);
       return;
+    }
+
+    // Sync MediaSession position state for CarPlay / Lock Screen scrubber
+    var now = Date.now();
+    if (now - lastPosStateAt >= 2000 && dur > 0 && isFinite(dur) && isFinite(cur)) {
+      lastPosStateAt = now;
+      try {
+        if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function') {
+          navigator.mediaSession.setPositionState({
+            duration: dur,
+            playbackRate: desiredSpeed || 1.0,
+            position: Math.max(0, Math.min(dur, cur))
+          });
+        }
+      } catch (e) {}
     }
 
     var rawTitle = '';

@@ -1,5 +1,19 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## KONG_TUBE v3.3.1 (2026-12-20) — Fix Auto-Next (Playlist & Single Track) + CarPlay Video Playback
+- **แก้ปัญหาเพลงจบแล้วไม่เล่นเพลงถัดไป ทั้งเพลย์ลิสต์และเพลงธรรมดา (`YouTubeWebEngine.swift`, `PlayerController.swift`)**:
+  - **กัน Stale-End Cascade ระหว่างเปลี่ยนเพลงแบบ SPA:** เพิ่มตัวเช็ก `hasProgressedForTarget` + `loadStartedAt` ป้องกันค่า `currentTime/duration` ของเพลงเดิมที่จบไปแล้วไปทริกเกอร์ `ended` ซ้ำให้เพลงใหม่ระหว่างที่ `loadVideoById` กำลังโหลด
+  - **ตรวจจับจบเพลงครบทุกสัญญาณ (รองรับ iOS HLS):** เช็กทั้ง `v.ended`, `mp.getPlayerState() === 0`, `cur >= dur - 0.65`, และเคส HLS ที่หยุดก่อนจบ 1–1.8 วิ พร้อมปิด YouTube Autonav (`mp.setAutonav(false)`) ไม่ให้แย่งคิวเพลง
+  - **เพิ่ม 3-Stage Load Fallback Watchdog ฝั่ง Swift:** หาก `mp.loadVideoById({ videoId, startSeconds: 0 })` ค้างเงียบ จะสลับไปใช้ SPA Router (`ytm-app`) ที่ 3.2 วิ → โหลดหน้า watch ตรงที่ 6.8 วิ → สั่ง force play ที่ 11.5 วิ
+  - **อัปเกรด Native End-of-Track Watchdog:** ตั้ง Watchdog ครอบคลุมทั้งเพลง (ไม่ใช่แค่ 5 วิสุดท้าย), คำนวณตามความเร็วเล่นจริง (`playbackSpeed`), และตรวจสอบสถานะจริงผ่าน `queryPlaybackSnapshot()` ก่อนข้ามเพลง กันข้ามก่อนเวลาและรับประกันการเล่นต่อแม้ล็อกหน้าจอหรือต่อ CarPlay
+  - **แก้ Repeat 1 & คิวว่าง:** รีเซ็ตสถานะจบเพลงใน JS (`resetEndedState()`) เมื่อวนซ้ำเพลงเดียว และเพิ่ม fallback จากเพลย์ลิสต์/ประวัติฟังล่าสุดเมื่อ API เพลงเกี่ยวข้องว่าง
+- **แก้ปัญหาต่อ CarPlay แล้ววิดีโอไม่ยอมเล่น (`AudioSessionManager.swift`, `YouTubeWebEngine.swift`, `PlayerController.swift`)**:
+  - **แก้ `AVAudioSession` ชนกันข้ามโปรเซสกับ `WKWebView` บน CarPlay:** ปรับ Category ฝั่งโปรเซสหลักเป็น `.playback` + `[.mixWithOthers]` (ซึ่งเปิด CarPlay/AirPlay/A2DP โดยอัตโนมัติ) และไม่เรียก `setActive(true)` แย่งสิทธิ์ `.carAudio` จากโปรเซส `WebContent` เมื่อเชื่อมต่อ CarPlay (รวมถึงไม่เปิด `silentPlayer` ซ้อนบน CarPlay)
+  - **แก้ Route Change & Interruption บน CarPlay:** ไม่สั่ง `pause()` เมื่อ `.oldDeviceUnavailable` เกิดจากการสลับเข้า `.carAudio`/อุปกรณ์ภายนอก, กู้การเล่นอัตโนมัติเมื่อต่อ CarPlay (`.newDeviceAvailable`/`.routeConfigurationChange`), หลัง Siri/Maps พูดจบ (`interruptionNotification .ended`), และ `mediaServicesWereResetNotification`
+  - **Promise-Safe `safePlay()` + Recovery Window:** จับ Promise rejection จาก `v.play()` แล้วกู้ด้วย muted-play → unmute ทันที พร้อมขยายช่วงกู้ synthetic pause ตอนเริ่มเล่นเพลงและตอนสลับเข้า CarPlay และซิงก์ `navigator.mediaSession.setPositionState` สำหรับหน้าจอ CarPlay
+
+---
+
 ## Kong MIX v2.0.1 (2026-12-11) — Pro Hardware UI Polish (Custom Crossfader, Clean 2-Tier Header, CDJ Play/Cue & Quick Guide)
 - **ยกระดับหน้าตาทั้งแอปให้ดูเรียบ โปร และใช้ง่ายกว่าเดิมมาก (`KongMixProComponents.swift`, `KongMixRootView.swift`)**:
   - **Custom DJ Hardware Crossfader (`MixHardwareCrossfader`)**: แทนที่ Slider มาตรฐาน iOS ด้วยราง Crossfader สไตล์ฮาร์ดแวร์ DJ แท้ๆ (รางสีดำพร้อมสเกลขีดวัด • แถบสีเรืองแสงฝั่ง A/B • หัวเลื่อนโลหะปัดเงา • จุด Snap กลาง `50/50` + แรงสั่น Haptic + แตะ 2 ทีรีเซ็ตกลาง)

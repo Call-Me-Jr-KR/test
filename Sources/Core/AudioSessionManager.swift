@@ -13,6 +13,8 @@ final class AudioSessionManager {
     var onPrevious: (() -> Void)?
     var onSeek: ((Double) -> Void)?
     var onRouteDisconnected: (() -> Void)?
+    var onAudioRouteRestored: ((Bool) -> Void)?
+    var onInterruptionEnded: ((Bool) -> Void)?
 
     private var remoteConfigured = false
     private var categoryConfigured = false
@@ -23,58 +25,134 @@ final class AudioSessionManager {
     private var cachedArtSource: UIImage?
     private var cachedMPArtwork: MPMediaItemArtwork?
 
+    var isCarPlayConnected: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
+    }
+
+    var hasExternalAudioOutput: Bool {
+        let externalTypes: Set<AVAudioSession.Port> = [
+            .carAudio, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE,
+            .headphones, .airPlay, .usbAudio, .HDMI, .lineOut
+        ]
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains { externalTypes.contains($0.portType) }
+    }
+
     private init() {
         let nc = NotificationCenter.default
-        // NOTE: Do NOT call engine.pause() on AVAudioSession.interruptionNotification!
-        // WKWebView plays audio in a separate WebContent process, which triggers .began on the
-        // main app process whenever WebKit takes audio focus. Pausing WKWebView here creates
-        // a 1-2 second self-killing loop! WebKit handles real phone-call interruptions natively.
+
+        // NOTE: WKWebView plays media in a separate WebContent process.
+        // Never pause WKWebView on .began (WebContent itself can trigger .began on the main process),
+        // and DO recover playback on .ended (e.g. after CarPlay connection, Siri, or Maps voice prompts).
         nc.addObserver(forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
             guard let info = note.userInfo,
                   let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
                   let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
-            if type == .began {
+            switch type {
+            case .began:
                 Task { @MainActor in
-                    // Only stop our silent keep-alive bridge; NEVER pause WKWebView!
                     self?.stopKeepAlive()
+                }
+            case .ended:
+                let optRaw = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+                let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume)
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.configureCategoryIfNeeded()
+                    self.onInterruptionEnded?(shouldResume || self.isCarPlayConnected)
+                }
+            @unknown default:
+                break
+            }
+        }
+
+        // Route changes: handle CarPlay connect/switch without false-pausing!
+        nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
+            guard let info = note.userInfo,
+                  let rawReason = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                switch reason {
+                case .oldDeviceUnavailable:
+                    self.stopKeepAlive()
+                    // If the new active route is CarPlay or another external device (e.g. Bluetooth -> CarPlay),
+                    // DO NOT pause! Instead trigger CarPlay/route recovery so WKWebView video keeps playing.
+                    if self.isCarPlayConnected || self.hasExternalAudioOutput {
+                        self.configureCategoryIfNeeded()
+                        self.onAudioRouteRestored?(self.isCarPlayConnected)
+                    } else {
+                        self.onRouteDisconnected?()
+                    }
+                case .newDeviceAvailable, .routeConfigurationChange, .categoryChange, .override:
+                    self.configureCategoryIfNeeded()
+                    self.onAudioRouteRestored?(self.isCarPlayConnected)
+                default:
+                    break
                 }
             }
         }
 
-        nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] note in
-            guard let info = note.userInfo,
-                  let rawReason = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable else { return }
+        // Media services reset can happen when plugging/unplugging CarPlay
+        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: AVAudioSession.sharedInstance(), queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.stopKeepAlive()
-                self?.onRouteDisconnected?()
+                guard let self else { return }
+                self.categoryConfigured = false
+                self.sessionActivated = false
+                self.silentPlayer = nil
+                self.configureCategoryIfNeeded(force: true)
+                self.onAudioRouteRestored?(self.isCarPlayConnected)
             }
         }
     }
 
-    func activateSession(forceCategory: Bool = false) {
+    /// Configures main-process AVAudioSession with .mixWithOthers so the host app NEVER steals
+    /// exclusive CarPlay (.carAudio) or system audio focus away from WKWebView's WebContent process!
+    /// WebContent itself uses `navigator.audioSession.type = 'playback'` and `navigator.mediaSession`.
+    func configureCategoryIfNeeded(force: Bool = false) {
         let session = AVAudioSession.sharedInstance()
-        do {
-            if !categoryConfigured || forceCategory {
-                try session.setCategory(.playback, mode: .default, options: [])
+        if !categoryConfigured || force {
+            do {
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
                 categoryConfigured = true
+            } catch {
+                categoryConfigured = false
             }
-            if !sessionActivated || forceCategory {
-                try session.setActive(true)
-                sessionActivated = true
-            }
-        } catch {
-            categoryConfigured = false
-            sessionActivated = false
         }
         setupRemoteCommandsIfNeeded()
         enforceTrackSkipButtons()
     }
 
+    func activateSession(forceCategory: Bool = false) {
+        configureCategoryIfNeeded(force: forceCategory)
+        // On CarPlay, avoid unnecessarily calling setActive(true) in the host process unless
+        // silentPlayer keep-alive actually needs it — let WebContent own the CarPlay audio route cleanly!
+        if isCarPlayConnected && !forceCategory {
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        if !sessionActivated || forceCategory {
+            do {
+                try session.setActive(true)
+                sessionActivated = true
+            } catch {
+                sessionActivated = false
+            }
+        }
+    }
+
     /// Runs a brief inaudible 1-LSB (-90dB) PCM loop ONLY during locked track transitions (auto-stops after 4s)
-    /// so iOS never suspends WKWebView between songs and silentPlayer NEVER fights active playback!
+    /// so iOS never suspends WKWebView between songs, while .mixWithOthers prevents fighting WebContent/CarPlay!
     func startKeepAlive() {
-        activateSession()
+        configureCategoryIfNeeded()
+        let session = AVAudioSession.sharedInstance()
+        if !sessionActivated {
+            do {
+                try session.setActive(true)
+                sessionActivated = true
+            } catch {
+                sessionActivated = false
+            }
+        }
         if silentPlayer == nil {
             silentPlayer = Self.makeSilentPlayer()
         }
@@ -101,9 +179,11 @@ final class AudioSessionManager {
     }
 
     func beginTransitionBackgroundTask(useSilentKeepAlive: Bool = false) {
-        activateSession()
+        configureCategoryIfNeeded()
         if useSilentKeepAlive {
             startKeepAlive()
+        } else if !isCarPlayConnected {
+            activateSession()
         }
         endTransitionBackgroundTask()
         bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "KONG_TUBE_TRANSITION") { [weak self] in
@@ -214,14 +294,16 @@ final class AudioSessionManager {
         }
         c.nextTrackCommand.addTarget { [weak self] _ in
             runMain {
-                self?.beginTransitionBackgroundTask(useSilentKeepAlive: UIApplication.shared.applicationState != .active)
+                let bg = UIApplication.shared.applicationState != .active
+                self?.beginTransitionBackgroundTask(useSilentKeepAlive: bg && !(self?.isCarPlayConnected ?? false))
                 self?.onNext?()
             }
             return .success
         }
         c.previousTrackCommand.addTarget { [weak self] _ in
             runMain {
-                self?.beginTransitionBackgroundTask(useSilentKeepAlive: UIApplication.shared.applicationState != .active)
+                let bg = UIApplication.shared.applicationState != .active
+                self?.beginTransitionBackgroundTask(useSilentKeepAlive: bg && !(self?.isCarPlayConnected ?? false))
                 self?.onPrevious?()
             }
             return .success

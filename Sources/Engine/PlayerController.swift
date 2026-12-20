@@ -43,9 +43,12 @@ final class PlayerController: ObservableObject {
     private var lastNowPlayingTrackId: String = ""
     private var lastNowPlayingState: Bool = false
     private var lastNowPlayingDuration: Double = 0
+    private var endWatchdogVideoId: String = ""
+    private var endWatchdogTargetFireDate: Date? = nil
 
     private var artworkTask: Task<Void, Never>?
     private var relatedTask: Task<Void, Never>?
+    private var nextFetchTask: Task<Void, Never>?
     private var sponsorTask: Task<Void, Never>?
     private var sponsorUndoHideTask: Task<Void, Never>?
     private var endWatchdogTask: Task<Void, Never>?
@@ -113,12 +116,11 @@ final class PlayerController: ObservableObject {
                 }
                 self.checkSponsorBlock(at: safeCur)
 
-                // Schedule native Swift end-of-track watchdog when <= 5s remain
-                if effectiveDur > 10 && !self.userExplicitlyPaused {
-                    let rem = effectiveDur - safeCur
-                    if rem <= 5.0 && rem > 0 {
-                        self.scheduleEndWatchdog(remaining: rem, videoId: active.id)
-                    }
+                // Always keep native Swift end-of-track watchdog armed for the full remaining duration
+                // (not just <= 5s!) so auto-next still fires even if iOS throttles JS timers while locked/CarPlay!
+                if effectiveDur > 5 && !active.isLive && !self.userExplicitlyPaused {
+                    let rem = max(0, effectiveDur - safeCur)
+                    self.scheduleEndWatchdog(remainingTrackSeconds: rem, videoId: active.id)
                 }
             }
 
@@ -155,12 +157,13 @@ final class PlayerController: ObservableObject {
             case "playing_sync":
                 self.userExplicitlyPaused = false
                 self.isPlaying = true
-                AudioSessionManager.shared.activateSession()
+                AudioSessionManager.shared.configureCategoryIfNeeded()
+                self.rescheduleEndWatchdogIfNeeded(force: true)
                 self.publishNowPlaying()
             case "paused_sync":
                 self.userExplicitlyPaused = true
                 self.isPlaying = false
-                self.endWatchdogTask?.cancel()
+                self.cancelEndWatchdog()
                 self.bgResumeTask?.cancel()
                 AudioSessionManager.shared.stopKeepAlive()
                 self.publishNowPlaying()
@@ -189,6 +192,16 @@ final class PlayerController: ObservableObject {
                 self?.pause()
             }
         }
+        audio.onAudioRouteRestored = { [weak self] isCarPlay in
+            guard let self, self.currentTrack != nil, !self.userExplicitlyPaused else { return }
+            self.engine.notifyAudioRouteChanged(isCarPlay: isCarPlay)
+            self.rescheduleEndWatchdogIfNeeded(force: true)
+        }
+        audio.onInterruptionEnded = { [weak self] shouldResume in
+            guard let self, shouldResume, self.currentTrack != nil, !self.userExplicitlyPaused else { return }
+            self.engine.notifyAudioRouteChanged(isCarPlay: AudioSessionManager.shared.isCarPlayConnected)
+            self.rescheduleEndWatchdogIfNeeded(force: true)
+        }
     }
 
     private func setupLifecycleObservers() {
@@ -197,7 +210,7 @@ final class PlayerController: ObservableObject {
             nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     guard let self, self.currentTrack != nil, !self.userExplicitlyPaused else { return }
-                    AudioSessionManager.shared.activateSession()
+                    AudioSessionManager.shared.configureCategoryIfNeeded()
                 }
             }
         )
@@ -220,8 +233,9 @@ final class PlayerController: ObservableObject {
     private func handleEnterBackground() {
         isAppInBackground = true
         guard currentTrack != nil && !userExplicitlyPaused else { return }
-        AudioSessionManager.shared.activateSession()
+        AudioSessionManager.shared.configureCategoryIfNeeded()
         engine.notifyAppBackground(true)
+        rescheduleEndWatchdogIfNeeded(force: true)
 
         // Safeguard resume kicks if iOS WebKit synthetically paused video on screen lock
         bgResumeTask?.cancel()
@@ -240,6 +254,8 @@ final class PlayerController: ObservableObject {
         engine.notifyAppBackground(false)
         if !isPlaying && userExplicitlyPaused {
             AudioSessionManager.shared.stopKeepAlive()
+        } else if currentTrack != nil && !userExplicitlyPaused {
+            rescheduleEndWatchdogIfNeeded(force: false)
         }
     }
 
@@ -256,8 +272,9 @@ final class PlayerController: ObservableObject {
             return
         }
 
-        endWatchdogTask?.cancel()
+        cancelEndWatchdog()
         relatedTask?.cancel()
+        nextFetchTask?.cancel()
         sponsorTask?.cancel()
         sponsorUndoHideTask?.cancel()
 
@@ -283,7 +300,8 @@ final class PlayerController: ObservableObject {
         }
 
         library.recordHistory(track)
-        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: isAppInBackground)
+        let shouldUseKeepAlive = isAppInBackground && !AudioSessionManager.shared.isCarPlayConnected
+        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: shouldUseKeepAlive)
         loadArtwork(from: track.thumbnailUrl)
         publishNowPlaying()
 
@@ -389,17 +407,18 @@ final class PlayerController: ObservableObject {
         if isAppInBackground {
             AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: false)
         } else {
-            AudioSessionManager.shared.activateSession()
+            AudioSessionManager.shared.configureCategoryIfNeeded()
         }
         engine.play()
         isPlaying = true
+        rescheduleEndWatchdogIfNeeded(force: true)
         publishNowPlaying()
     }
 
     func pause() {
         userExplicitlyPaused = true
         isPlaying = false
-        endWatchdogTask?.cancel()
+        cancelEndWatchdog()
         bgResumeTask?.cancel()
         engine.pause()
         AudioSessionManager.shared.stopKeepAlive()
@@ -416,13 +435,18 @@ final class PlayerController: ObservableObject {
         let clamped = max(0, min(duration, seconds))
         currentTime = clamped
         progress = clamped / duration
+        if clamped < duration - 2.0 {
+            handledEndForVideoId = ""
+        }
         engine.seek(to: clamped)
+        rescheduleEndWatchdogIfNeeded(force: true)
         publishNowPlaying()
     }
 
     func setSpeed(_ speed: Double) {
         settings.playbackSpeed = speed
         engine.setPlaybackSpeed(speed)
+        rescheduleEndWatchdogIfNeeded(force: true)
         publishNowPlaying()
     }
 
@@ -431,23 +455,65 @@ final class PlayerController: ObservableObject {
         showToast(settings.repeatMode.thaiLabel)
     }
 
-    // MARK: - Next / Previous / End-of-Track Watchdog
+    // MARK: - Next / Previous / Verified Native End-of-Track Watchdog
 
-    private func scheduleEndWatchdog(remaining: Double, videoId: String) {
+    private func cancelEndWatchdog() {
         endWatchdogTask?.cancel()
-        let wait = max(0.8, remaining + 0.8)
+        endWatchdogTask = nil
+        endWatchdogTargetFireDate = nil
+        endWatchdogVideoId = ""
+    }
+
+    private func rescheduleEndWatchdogIfNeeded(force: Bool) {
+        guard let active = currentTrack,
+              !active.isLive,
+              !userExplicitlyPaused,
+              duration > 5 else { return }
+        let rem = max(0, duration - currentTime)
+        scheduleEndWatchdog(remainingTrackSeconds: rem, videoId: active.id, force: force)
+    }
+
+    private func scheduleEndWatchdog(remainingTrackSeconds: Double, videoId: String, force: Bool = false) {
+        let speed = max(0.5, settings.playbackSpeed)
+        let realWait = max(1.0, (remainingTrackSeconds / speed) + 1.5)
+        let newFireDate = Date().addingTimeInterval(realWait)
+
+        if !force,
+           endWatchdogVideoId == videoId,
+           let existing = endWatchdogTargetFireDate,
+           abs(existing.timeIntervalSince(newFireDate)) < 2.0 {
+            return
+        }
+
+        endWatchdogTask?.cancel()
+        endWatchdogVideoId = videoId
+        endWatchdogTargetFireDate = newFireDate
+
         endWatchdogTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(realWait * 1_000_000_000))
             guard let self, !Task.isCancelled,
                   self.currentTrack?.id == videoId,
                   !self.userExplicitlyPaused,
                   self.handledEndForVideoId != videoId else { return }
+
+            // Verify actual playback state before advancing (prevents premature skip if track buffered)
+            if let snap = await self.engine.queryPlaybackSnapshot(),
+               (snap.videoId.isEmpty || snap.videoId == videoId) {
+                let actuallyEnded = snap.ended
+                    || snap.playerState == 0
+                    || (snap.duration > 5 && snap.currentTime >= snap.duration - 1.8)
+                if !actuallyEnded && snap.playing && snap.duration > 5 {
+                    let actualRem = max(0.5, snap.duration - snap.currentTime)
+                    self.scheduleEndWatchdog(remainingTrackSeconds: actualRem, videoId: videoId, force: true)
+                    return
+                }
+            }
             self.handleTrackEnded(videoId: videoId)
         }
     }
 
     private func handleTrackEnded(videoId: String) {
-        endWatchdogTask?.cancel()
+        cancelEndWatchdog()
         guard let active = currentTrack, active.id == videoId || videoId.isEmpty else { return }
         guard handledEndForVideoId != active.id else { return }
         handledEndForVideoId = active.id
@@ -461,18 +527,21 @@ final class PlayerController: ObservableObject {
 
         if settings.repeatMode == .one {
             handledEndForVideoId = ""
+            engine.resetEndedState()
             seek(to: 0)
             engine.play()
             return
         }
 
-        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: isAppInBackground)
+        let shouldUseKeepAlive = isAppInBackground && !AudioSessionManager.shared.isCarPlayConnected
+        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: shouldUseKeepAlive)
         playNext()
     }
 
     func playNext() {
-        guard currentTrack != nil else { return }
-        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: isAppInBackground)
+        guard let cur = currentTrack else { return }
+        let shouldUseKeepAlive = isAppInBackground && !AudioSessionManager.shared.isCarPlayConnected
+        AudioSessionManager.shared.beginTransitionBackgroundTask(useSilentKeepAlive: shouldUseKeepAlive)
 
         if !upNextQueue.isEmpty {
             let nextTrack: VideoTrack
@@ -482,7 +551,7 @@ final class PlayerController: ObservableObject {
             } else {
                 nextTrack = upNextQueue.removeFirst()
             }
-            if settings.repeatMode == .all, let cur = currentTrack {
+            if settings.repeatMode == .all {
                 upNextQueue.append(cur)
             }
             playTrack(nextTrack, keepQueue: true)
@@ -504,19 +573,37 @@ final class PlayerController: ObservableObject {
         }
 
         // Queue empty: fetch related tracks on the fly while keeping background audio alive!
-        if let cur = currentTrack {
-            let curId = cur.id
-            Task { [weak self] in
-                let related = await YouTubeSearchService.fetchRelated(videoId: curId)
-                await MainActor.run {
-                    guard let self, self.currentTrack?.id == curId else { return }
-                    if let first = related.first {
-                        self.upNextQueue = Array(related.dropFirst())
-                        self.playTrack(first, keepQueue: true)
-                    } else {
-                        self.pause()
-                    }
+        let curId = cur.id
+        isLoading = true
+        nextFetchTask?.cancel()
+        nextFetchTask = Task { [weak self] in
+            let related = await YouTubeSearchService.fetchRelated(videoId: curId)
+            await MainActor.run {
+                guard let self, !Task.isCancelled, self.currentTrack?.id == curId else { return }
+                if let first = related.first {
+                    self.upNextQueue = Array(related.dropFirst())
+                    self.playTrack(first, keepQueue: true)
+                    return
                 }
+                // Fallback if related API returned empty: loop active playlist / recent history / current track
+                if self.settings.repeatMode == .all {
+                    let pool = (self.library.activePlaylist.tracks + self.library.recentTracks)
+                        .filter { !$0.isPlaylist && $0.id != curId }
+                    if let fallback = pool.first {
+                        self.upNextQueue = Array(pool.dropFirst().prefix(15))
+                        self.playTrack(fallback, keepQueue: true)
+                        return
+                    }
+                    // Single-track playlist with repeat all -> replay cleanly
+                    self.handledEndForVideoId = ""
+                    self.engine.resetEndedState()
+                    self.seek(to: 0)
+                    self.engine.play()
+                    self.isLoading = false
+                    return
+                }
+                self.isLoading = false
+                self.pause()
             }
         }
     }
