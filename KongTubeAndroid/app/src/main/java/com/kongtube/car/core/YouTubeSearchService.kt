@@ -311,7 +311,11 @@ object YouTubeSearchService {
         when (node) {
             is JSONObject -> {
                 if (node.has("adSlotRenderer") || node.has("promotedSparklesWebRenderer") ||
-                    node.has("promotedVideoRenderer") || node.has("inFeedAdLayoutRenderer") ||
+                    node.has("promotedSparklesTextSearchRenderer") || node.has("promotedVideoRenderer") ||
+                    node.has("inFeedAdLayoutRenderer") || node.has("searchPyvRenderer") ||
+                    node.has("compactPromotedVideoRenderer") || node.has("bannerPromoRenderer") ||
+                    node.has("statementBannerRenderer") || node.has("displayAdRenderer") ||
+                    node.has("brandVideoSingletonRenderer") || node.has("videoDisplayFullButtonedAdRenderer") ||
                     node.has("reelItemRenderer") || node.has("shortsLockupViewModel")
                 ) return
 

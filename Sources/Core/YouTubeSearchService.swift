@@ -376,7 +376,11 @@ enum YouTubeSearchService {
     private static func collectVideos(from node: Any, into out: inout [VideoTrack], seen: inout Set<String>) {
         if let dict = node as? [String: Any] {
             if dict["adSlotRenderer"] != nil || dict["promotedSparklesWebRenderer"] != nil ||
-                dict["promotedVideoRenderer"] != nil || dict["inFeedAdLayoutRenderer"] != nil ||
+                dict["promotedSparklesTextSearchRenderer"] != nil || dict["promotedVideoRenderer"] != nil ||
+                dict["inFeedAdLayoutRenderer"] != nil || dict["searchPyvRenderer"] != nil ||
+                dict["compactPromotedVideoRenderer"] != nil || dict["bannerPromoRenderer"] != nil ||
+                dict["statementBannerRenderer"] != nil || dict["displayAdRenderer"] != nil ||
+                dict["brandVideoSingletonRenderer"] != nil || dict["videoDisplayFullButtonedAdRenderer"] != nil ||
                 dict["reelItemRenderer"] != nil || dict["shortsLockupViewModel"] != nil {
                 return
             }

@@ -1,5 +1,15 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## KONG_TUBE v3.3.3 & Android v1.0.4 (2026-12-20) — 2026 Anti-Ad & SSAI Shield Upgrade
+- **อุดช่องโหว่โฆษณา YouTube รุ่นใหม่ 2025–2026 ครบ 6 จุด (ทั้ง iOS `Sources/` และ Android `KongTubeAndroid/`)**:
+  - **ดัก `ytInitialPlayerResponse` & `ytInitialData` ตั้งแต่ `documentStart`:** ลบโฆษณาต้นคลิปที่ฝังใน HTML ก่อนตัวเล่นอ่านค่า ลดอาการวับภาพโฆษณาตอนเปิดคลิปแรก
+  - **ดัก `/youtubei/v1/ad_break` + `/get_midroll_info` ทั้ง `fetch` และ `XMLHttpRequest` (และ Android `shouldInterceptRequest`):** ตอบกลับ `200 {}` ทันทีใน 0ms ตัดโฆษณาคั่นกลางคลิปโดยไม่ให้ตัวเล่นหมุนค้าง
+  - **อัปเกรด `stripAdsDeep()` ลบแบบ Recursive:** ลบทั้ง `adPlacements`, `playerAds`, `adSlots`, `adBreakParams` ที่ซ้อนอยู่ใน `playerResponse`/`response` ของ SPA และลบ `enforcementMessageViewModel` / `bkaEnforcementMessageViewModel` (Anti-AdBlock wall)
+  - **ซ่อน Pause Ads + Shoppable/QR Overlay + ปุ่มข้ามรุ่นใหม่ + โฆษณายาวเกิน 3 นาที:** เพิ่ม CSS ซ่อน Pause Ads/Product Shelf/Companion/Anti-AdBlock dialog, ขยาย selector ปุ่มข้าม (`[id^="skip-button"] button`, `.ytp-ad-skip-button-slot button`) และรองรับการข้ามโฆษณายาวถึง 1 ชม. พร้อมตัวจับป้ายโฆษณา SSAI ที่มองเห็นจริง (เช็ก bounding box กัน false-positive)
+  - **ขยายตัวกรองการ์ดโฆษณาในฟีด Native Search (`YouTubeSearchService`):** กรองเพิ่ม `promotedSparklesTextSearchRenderer`, `searchPyvRenderer`, `compactPromotedVideoRenderer`, `bannerPromoRenderer`, `statementBannerRenderer`, `displayAdRenderer`, `brandVideoSingletonRenderer`, `videoDisplayFullButtonedAdRenderer`
+
+---
+
 ## KONG_TUBE v3.3.2 & Android v1.0.3 (2026-12-20) — 100% Pure YouTube Account Feeds & Playlists
 - **นำหมวดเพลงฮิตสำเร็จรูปทั้ง 6 หมวดออกทั้งหมด** (`เพลงไทยฮิต`, `สากลฮิต`, `Lo-Fi`, `K-Pop`, `Hip-Hop`, `EDM`) ทั้งบน **KONG_TUBE iOS** และ **KONG_TUBE Android**
 - **เปลี่ยนแถบหมวดหน้าแรกเป็นฟีดจากบัญชี YouTube ของคุณ 100% (`Models.swift`, `HomeView.swift`, `YouTubeSearchService.swift` & `KongTubeAndroid`)**:
