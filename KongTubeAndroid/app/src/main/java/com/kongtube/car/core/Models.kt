@@ -100,33 +100,24 @@ data class MusicCategory(
     val type: Type,
     val query: String = ""
 ) {
-    enum class Type { FOR_YOU, YT_HISTORY, YT_LIKED, YT_LIBRARY, SEARCH }
+    enum class Type { FOR_YOU, YT_SUBS, YT_LIBRARY, YT_LIKED, YT_HISTORY, YT_WATCH_LATER }
 
     companion object {
         val FOR_YOU = MusicCategory("for_you", "✨ สำหรับคุณ", Type.FOR_YOU)
-        val YT_HISTORY = MusicCategory("yt_history", "🕒 ประวัติ YouTube", Type.YT_HISTORY)
-        val YT_LIKED = MusicCategory("yt_liked", "❤️ ที่ถูกใจ", Type.YT_LIKED)
+        val YT_SUBS = MusicCategory("yt_subs", "📺 การติดตาม", Type.YT_SUBS)
         val YT_LIBRARY = MusicCategory("yt_library", "🎵 เพลย์ลิสต์ YT", Type.YT_LIBRARY)
+        val YT_LIKED = MusicCategory("yt_liked", "❤️ ที่ถูกใจ", Type.YT_LIKED)
+        val YT_HISTORY = MusicCategory("yt_history", "🕒 ประวัติ YT", Type.YT_HISTORY)
+        val YT_WATCH_LATER = MusicCategory("yt_wl", "🔖 ดูภายหลัง", Type.YT_WATCH_LATER)
 
-        fun categories(signedIn: Boolean): List<MusicCategory> {
-            val year = Calendar.getInstance().get(Calendar.YEAR)
-            val list = mutableListOf(FOR_YOU)
-            if (signedIn) {
-                list.addAll(listOf(YT_HISTORY, YT_LIKED, YT_LIBRARY))
-            }
-            list.addAll(
-                listOf(
-                    MusicCategory("thai", "🔥 เพลงไทยฮิต", Type.SEARCH, "เพลงไทย ฮิต ใหม่ล่าสุด $year"),
-                    MusicCategory("car", "🚗 เพลงขับรถ", Type.SEARCH, "เพลงฟังขับรถ เพลินๆ รวมเพลงฮิต $year"),
-                    MusicCategory("pop", "🌐 สากลฮิต", Type.SEARCH, "top pop hits music $year"),
-                    MusicCategory("lofi", "🎧 Lo-Fi / ชิล", Type.SEARCH, "lofi hip hop chill beats"),
-                    MusicCategory("kpop", "⚡ K-Pop", Type.SEARCH, "kpop hits playlist $year"),
-                    MusicCategory("hiphop", "🎤 Hip-Hop", Type.SEARCH, "thai hip hop rap music"),
-                    MusicCategory("edm", "🔊 EDM Bass", Type.SEARCH, "edm car music bass boosted mix")
-                )
-            )
-            return list
-        }
+        fun categories(@Suppress("UNUSED_PARAMETER") signedIn: Boolean): List<MusicCategory> = listOf(
+            FOR_YOU,
+            YT_SUBS,
+            YT_LIBRARY,
+            YT_LIKED,
+            YT_HISTORY,
+            YT_WATCH_LATER
+        )
     }
 }
 

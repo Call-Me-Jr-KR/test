@@ -1,5 +1,14 @@
 # บันทึกการเปลี่ยนแปลงและปรับปรุง (CHANGELOG) — KONG_TUBE & Kong MIX iOS
 
+## KONG_TUBE v3.3.2 & Android v1.0.3 (2026-12-20) — 100% Pure YouTube Account Feeds & Playlists
+- **นำหมวดเพลงฮิตสำเร็จรูปทั้ง 6 หมวดออกทั้งหมด** (`เพลงไทยฮิต`, `สากลฮิต`, `Lo-Fi`, `K-Pop`, `Hip-Hop`, `EDM`) ทั้งบน **KONG_TUBE iOS** และ **KONG_TUBE Android**
+- **เปลี่ยนแถบหมวดหน้าแรกเป็นฟีดจากบัญชี YouTube ของคุณ 100% (`Models.swift`, `HomeView.swift`, `YouTubeSearchService.swift` & `KongTubeAndroid`)**:
+  - `สำหรับคุณ` (`FEwhat_to_watch`) • `การติดตาม` (`FEsubscriptions`) • `เพลย์ลิสต์ YouTube` (`FElibrary`) • `ที่ถูกใจ` (`VLLL`) • `ประวัติ YouTube` (`FEhistory`) • `ดูภายหลัง` (`VLWL`)
+- **เพิ่มแท็บ `YouTube ของฉัน` ในหน้า `เพลย์ลิสต์` (`PlaylistView.swift`, `MainTabView.swift`)**:
+  - ดึงเพลย์ลิสต์ทั้งหมดจากบัญชี YouTube ของคุณ + ปุ่มลัด **วิดีโอที่ถูกใจ (`LL`)** และ **ดูภายหลัง (`WL`)** มากดเล่นได้ทันทีควบคู่กับเพลย์ลิสต์ในเครื่อง
+
+---
+
 ## KONG_TUBE v3.3.1 (2026-12-20) — Fix Auto-Next (Playlist & Single Track) + CarPlay Video Playback
 - **แก้ปัญหาเพลงจบแล้วไม่เล่นเพลงถัดไป ทั้งเพลย์ลิสต์และเพลงธรรมดา (`YouTubeWebEngine.swift`, `PlayerController.swift`)**:
   - **กัน Stale-End Cascade ระหว่างเปลี่ยนเพลงแบบ SPA:** เพิ่มตัวเช็ก `hasProgressedForTarget` + `loadStartedAt` ป้องกันค่า `currentTime/duration` ของเพลงเดิมที่จบไปแล้วไปทริกเกอร์ `ended` ซ้ำให้เพลงใหม่ระหว่างที่ `loadVideoById` กำลังโหลด

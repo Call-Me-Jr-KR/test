@@ -46,7 +46,7 @@ struct MainTabView: View {
                         .opacity(activeTab == .home ? 1 : 0)
                         .allowsHitTesting(activeTab == .home)
 
-                    PlaylistView(player: player, library: library)
+                    PlaylistView(player: player, library: library, auth: auth)
                         .opacity(activeTab == .playlists ? 1 : 0)
                         .allowsHitTesting(activeTab == .playlists)
 

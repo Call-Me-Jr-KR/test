@@ -489,7 +489,17 @@ class MainActivity : AppCompatActivity() {
             Tab.HOME -> {
                 adapter.submit(homeTracks, curId, TrackAdapter.ActionStyle.ENQUEUE)
                 txtEmpty.visibility = if (homeTracks.isEmpty() && progressList.visibility != View.VISIBLE) View.VISIBLE else View.GONE
-                if (homeTracks.isEmpty()) txtEmpty.text = "ไม่พบรายการเพลง — ลองค้นหาหรือเปลี่ยนหมวด"
+                if (homeTracks.isEmpty()) {
+                    if (!isSearchMode && !YouTubeAuthService.isSignedIn) {
+                        txtEmpty.text = "แตะที่นี่เพื่อเข้าสู่ระบบบัญชี Google / YouTube\nเพื่อดึงเพลง วิดีโอ การติดตาม และเพลย์ลิสต์ของคุณ"
+                        txtEmpty.setOnClickListener {
+                            loginLauncher.launch(Intent(this, GoogleLoginActivity::class.java))
+                        }
+                    } else {
+                        txtEmpty.text = "ไม่พบรายการเพลง — ลองค้นหาหรือเปลี่ยนหมวด"
+                        txtEmpty.setOnClickListener(null)
+                    }
+                }
             }
             Tab.PLAYLISTS -> {
                 val list = library.activePlaylist.tracks
@@ -635,10 +645,16 @@ class MainActivity : AppCompatActivity() {
                                 YouTubeSearchService.fetchLocalPersonalizedFeed(library.recentTracks)
                             }
                         }
-                        MusicCategory.Type.YT_HISTORY -> YouTubeSearchService.fetchBrowseFeed("FEhistory")
-                        MusicCategory.Type.YT_LIKED -> YouTubeSearchService.fetchBrowseFeed("VLLL")
-                        MusicCategory.Type.YT_LIBRARY -> YouTubeSearchService.fetchBrowseFeed("FElibrary")
-                        MusicCategory.Type.SEARCH -> YouTubeSearchService.search(selectedCategory.query)
+                        MusicCategory.Type.YT_SUBS ->
+                            if (YouTubeAuthService.isSignedIn) YouTubeSearchService.fetchBrowseFeed("FEsubscriptions") else emptyList()
+                        MusicCategory.Type.YT_LIBRARY ->
+                            if (YouTubeAuthService.isSignedIn) YouTubeSearchService.fetchBrowseFeed("FElibrary") else emptyList()
+                        MusicCategory.Type.YT_LIKED ->
+                            if (YouTubeAuthService.isSignedIn) YouTubeSearchService.fetchBrowseFeed("VLLL") else emptyList()
+                        MusicCategory.Type.YT_HISTORY ->
+                            if (YouTubeAuthService.isSignedIn) YouTubeSearchService.fetchBrowseFeed("FEhistory") else emptyList()
+                        MusicCategory.Type.YT_WATCH_LATER ->
+                            if (YouTubeAuthService.isSignedIn) YouTubeSearchService.fetchBrowseFeed("VLWL") else emptyList()
                     }
                 }
             }.getOrElse {

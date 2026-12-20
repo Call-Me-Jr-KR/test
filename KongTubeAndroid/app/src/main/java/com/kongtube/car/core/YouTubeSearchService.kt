@@ -141,8 +141,10 @@ object YouTubeSearchService {
 
         if (out.isEmpty()) {
             val fallbackUrls = when (browseId) {
+                "FEsubscriptions" -> listOf("https://www.youtube.com/feed/subscriptions")
                 "FEhistory" -> listOf("https://www.youtube.com/feed/history")
                 "VLLL" -> listOf("https://www.youtube.com/playlist?list=LL")
+                "VLWL" -> listOf("https://www.youtube.com/playlist?list=WL")
                 "FElibrary" -> listOf("https://www.youtube.com/feed/playlists", "https://www.youtube.com/feed/you")
                 else -> listOf("https://www.youtube.com/")
             }
@@ -165,8 +167,7 @@ object YouTubeSearchService {
         withContext(Dispatchers.IO) {
             val seeds = recentTracks.filter { !it.isPlaylist }.take(3)
             if (seeds.isEmpty()) {
-                val year = Calendar.getInstance().get(Calendar.YEAR)
-                return@withContext runCatching { search("เพลงไทย ฮิต ใหม่ล่าสุด $year") }.getOrDefault(emptyList())
+                return@withContext emptyList()
             }
             val out = mutableListOf<VideoTrack>()
             val seen = seeds.map { it.id }.toHashSet()

@@ -75,6 +75,31 @@ struct HomeView: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 60)
+                        } else if !isSearchMode && !auth.isSignedIn && tracks.isEmpty {
+                            VStack(spacing: 12) {
+                                Image(systemName: "person.crop.circle.badge.checkmark")
+                                    .font(.system(size: 40))
+                                    .foregroundColor(crimson)
+                                Text("เข้าสู่ระบบบัญชี YouTube ของคุณ")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(.white)
+                                Text("ดึงหน้าสำหรับคุณ ช่องที่ติดตาม เพลย์ลิสต์ ที่ถูกใจ ประวัติ และดูภายหลัง จากบัญชี YouTube ของคุณโดยตรง")
+                                    .font(.system(size: 12.5))
+                                    .foregroundColor(textMuted)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.horizontal, 28)
+                                Button("เข้าสู่ระบบด้วยบัญชี Google") {
+                                    auth.showLoginSheet = true
+                                }
+                                .font(.system(size: 13.5, weight: .bold))
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 10)
+                                .background(crimson)
+                                .foregroundColor(.white)
+                                .clipShape(Capsule())
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 52)
                         } else if let err = errorMsg, tracks.isEmpty {
                             VStack(spacing: 10) {
                                 Image(systemName: "wifi.exclamationmark")
@@ -154,11 +179,10 @@ struct HomeView: View {
         }
         .onChange(of: auth.isSignedIn) { signedIn in
             if signedIn {
-                selectedCategory = MusicCategory.forYouCategory
                 isSearchMode = false
                 reloadCurrentFeed()
             } else {
-                if selectedCategory.source == .ytHistory || selectedCategory.source == .ytLiked || selectedCategory.source == .ytLibrary {
+                if selectedCategory.source != .forYou {
                     selectedCategory = MusicCategory.forYouCategory
                 }
                 reloadCurrentFeed()
@@ -315,10 +339,7 @@ struct HomeView: View {
     }
 
     private func isPersonalizedCategory(_ cat: MusicCategory) -> Bool {
-        switch cat.source {
-        case .forYou, .ytHistory, .ytLiked, .ytLibrary: return true
-        case .search: return false
-        }
+        true
     }
 
     private var recentSection: some View {
@@ -507,14 +528,16 @@ struct HomeView: View {
                     } else {
                         res = await YouTubeSearchService.fetchLocalPersonalizedFeed(recentTracks: library.recentTracks)
                     }
-                case .ytHistory:
-                    res = try await YouTubeSearchService.fetchBrowseFeed(browseId: "FEhistory")
-                case .ytLiked:
-                    res = try await YouTubeSearchService.fetchBrowseFeed(browseId: "VLLL")
+                case .ytSubscriptions:
+                    res = auth.isSignedIn ? try await YouTubeSearchService.fetchBrowseFeed(browseId: "FEsubscriptions") : []
                 case .ytLibrary:
-                    res = try await YouTubeSearchService.fetchBrowseFeed(browseId: "FElibrary")
-                case .search(let q):
-                    res = try await YouTubeSearchService.search(query: q)
+                    res = auth.isSignedIn ? try await YouTubeSearchService.fetchBrowseFeed(browseId: "FElibrary") : []
+                case .ytLiked:
+                    res = auth.isSignedIn ? try await YouTubeSearchService.fetchBrowseFeed(browseId: "VLLL") : []
+                case .ytHistory:
+                    res = auth.isSignedIn ? try await YouTubeSearchService.fetchBrowseFeed(browseId: "FEhistory") : []
+                case .ytWatchLater:
+                    res = auth.isSignedIn ? try await YouTubeSearchService.fetchBrowseFeed(browseId: "VLWL") : []
                 }
             }
             guard !Task.isCancelled else { return }

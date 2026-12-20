@@ -185,10 +185,14 @@ enum YouTubeSearchService {
         if out.isEmpty {
             let fallbackURLs: [String]
             switch browseId {
+            case "FEsubscriptions":
+                fallbackURLs = ["https://www.youtube.com/feed/subscriptions"]
             case "FEhistory":
                 fallbackURLs = ["https://www.youtube.com/feed/history"]
             case "VLLL":
                 fallbackURLs = ["https://www.youtube.com/playlist?list=LL"]
+            case "VLWL":
+                fallbackURLs = ["https://www.youtube.com/playlist?list=WL"]
             case "FElibrary":
                 fallbackURLs = ["https://www.youtube.com/feed/playlists", "https://www.youtube.com/feed/you"]
             default:
@@ -279,12 +283,11 @@ enum YouTubeSearchService {
         return nil
     }
 
-    /// Guest fallback "For You" feed built from the user's local listening history
+    /// Guest fallback "For You" feed built strictly from the user's own local listening history (no generic hit presets)
     static func fetchLocalPersonalizedFeed(recentTracks: [VideoTrack]) async -> [VideoTrack] {
         let seeds = Array(recentTracks.filter { !$0.isPlaylist }.prefix(3))
         guard !seeds.isEmpty else {
-            let year = Calendar.current.component(.year, from: Date())
-            return (try? await search(query: "เพลงไทย ฮิต ใหม่ล่าสุด \(year)")) ?? []
+            return []
         }
         var out: [VideoTrack] = []
         var seen = Set(seeds.map(\.id))
