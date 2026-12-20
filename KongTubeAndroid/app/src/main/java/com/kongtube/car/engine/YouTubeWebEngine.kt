@@ -304,6 +304,7 @@ class YouTubeWebEngine(appContext: Context) {
                             val vid = obj.optString("videoId", activeVideoId)
                             onTrackEnded?.invoke(vid)
                         }
+                        else -> Unit
                     }
                 }
             }
