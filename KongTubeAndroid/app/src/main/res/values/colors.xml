@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_dark">#0E0E10</color>
+    <color name="bg_panel">#151519</color>
+    <color name="bg_card">#1C1C22</color>
+    <color name="bg_chip">#282830</color>
+    <color name="border">#30303A</color>
+    <color name="crimson">#F9243C</color>
+    <color name="crimson_dark">#3B141B</color>
+    <color name="emerald">#4ADE80</color>
+    <color name="emerald_dark">#143420</color>
+    <color name="amber">#FBBF24</color>
+    <color name="amber_dark">#3C2C10</color>
+    <color name="text_primary">#FFFFFF</color>
+    <color name="text_muted">#A6A6B0</color>
+</resources>

@@ -7,8 +7,10 @@ on:
       - 'ota/**'
       - 'KongMusicPlus/**'
       - 'KongMix/**'
+      - 'KongTubeAndroid/**'
       - '.github/workflows/build-kong-dylib.yml'
       - '.github/workflows/build-kong-mix.yml'
+      - '.github/workflows/build-android.yml'
       - '*.md'
   workflow_dispatch:
 
